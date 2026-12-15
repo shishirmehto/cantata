@@ -10,19 +10,42 @@ import Testing
 @Suite struct SpokenReplyTests {
     static let reply = "I typed hello"
 
+    /// Ends a render once. macOS 27 no longer hands `write` an empty buffer
+    /// at the end: it sends the last samples, calls the delegate's didFinish
+    /// and drops the callback. Waiting for the empty buffer alone leaked the
+    /// continuation and hung the whole test run.
+    final class RenderEnd: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: CheckedContinuation<Void, Never>?
+
+        init(_ done: CheckedContinuation<Void, Never>) { self.done = done }
+
+        func finish() {
+            lock.lock()
+            let d = done
+            done = nil
+            lock.unlock()
+            d?.resume()
+        }
+
+        func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { finish() }
+        func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { finish() }
+    }
+
     /// Renders `u` and returns (frames, sample rate, peak 0...1).
     static func render(_ u: AVSpeechUtterance, to path: String?) async -> (frames: Int, rate: Double, peak: Float) {
         let synth = AVSpeechSynthesizer()
         var frames = 0, rate = 0.0
         var peak: Float = 0
         var file: AVAudioFile?
+        var end: RenderEnd?
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            var finished = false
+            let e = RenderEnd(done)
+            end = e
+            synth.delegate = e
             synth.write(u) { buffer in
-                guard !finished else { return }
                 guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
-                    finished = true  // an empty buffer marks the end
-                    done.resume()
+                    e.finish()  // older systems mark the end with an empty buffer
                     return
                 }
                 frames += Int(pcm.frameLength)
@@ -41,6 +64,8 @@ import Testing
                 }
             }
         }
+        // The delegate is weak: keep both alive until the render has ended.
+        withExtendedLifetime((synth, end)) {}
         return (frames, rate, peak)
     }
 
