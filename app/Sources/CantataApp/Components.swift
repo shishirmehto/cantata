@@ -5,12 +5,12 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
-/// The Drop as a brand mark.
-struct DropMark: View {
+/// The Cue as a brand mark.
+struct CueMark: View {
     var size: CGFloat = 16
     var body: some View {
-        DropShape().fill(Theme.Gradient.body(for: .idle))
-            .overlay(DropShape().stroke(.white.opacity(0.9), lineWidth: 1))
+        CueShape().fill(Theme.Gradient.body(for: .idle))
+            .overlay(CueShape().stroke(.white.opacity(0.9), lineWidth: 1))
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -26,7 +26,7 @@ struct Keycap: View {
             .padding(.horizontal, 6)
             .frame(height: 20)
             .background(RoundedRectangle(cornerRadius: 5).fill(P.surface))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(lit ? P.canopy : P.hairlineStrong, lineWidth: lit ? 1.5 : 0.5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(lit ? P.accent : P.hairlineStrong, lineWidth: lit ? 1.5 : 0.5))
     }
 }
 
@@ -91,11 +91,11 @@ struct StepGlyph: View {
         ZStack {
             switch status {
             case .done:
-                Circle().fill(P.canopySoft)
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
+                Circle().fill(P.accentSoft)
+                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.accent)
             case .active:
-                Circle().fill(P.canopySoft)
-                Circle().fill(P.canopy).frame(width: 6, height: 6)
+                Circle().fill(P.accentSoft)
+                Circle().fill(P.accent).frame(width: 6, height: 6)
                     .opacity(Theme.Motion.reduce ? 1 : 0.5 + 0.5 * cos(time * 4))
             case .waiting:
                 Circle().stroke(P.hold, lineWidth: 2).padding(2)
@@ -131,8 +131,8 @@ struct PrimaryButton: ButtonStyle {
             .padding(.horizontal, 12)
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button)
-                .fill(LinearGradient(colors: [P.canopyHi, configuration.isPressed ? P.canopyDeep : P.canopy], startPoint: .top, endPoint: .bottom)))
-            .shadow(color: P.canopy.opacity(0.35), radius: 4, y: 2)
+                .fill(LinearGradient(colors: [P.accentHi, configuration.isPressed ? P.accentDeep : P.accent], startPoint: .top, endPoint: .bottom)))
+            .shadow(color: P.accent.opacity(0.35), radius: 4, y: 2)
     }
 }
 
@@ -156,16 +156,16 @@ struct LinkButton: ButtonStyle {
     }
 }
 
-/// Switch tinted Canopy in every window state (the system switch greys out
+/// Switch tinted with the accent in every window state (the system switch greys out
 /// in inactive windows, which reads as "off").
-struct CanopySwitch: ToggleStyle {
+struct AccentSwitch: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack {
             configuration.label
             Spacer()
             Button { configuration.isOn.toggle() } label: {
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                    Capsule().fill(configuration.isOn ? P.canopy : P.ink.opacity(0.12)).frame(width: 32, height: 19)
+                    Capsule().fill(configuration.isOn ? P.accent : P.ink.opacity(0.12)).frame(width: 32, height: 19)
                     Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5).frame(width: 17, height: 17).padding(1)
                 }
                 .animation(Theme.Motion.snappy, value: configuration.isOn)

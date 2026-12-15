@@ -10,7 +10,7 @@ public struct DemoStageView: View {
 
     public var body: some View {
         ZStack {
-            Theme.Gradient.altitude
+            Theme.Gradient.dusk
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 6) {
                     Circle().fill(Color(nsColor: NSColor(hex: 0xFF5F57))).frame(width: 11, height: 11)

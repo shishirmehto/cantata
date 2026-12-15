@@ -320,7 +320,7 @@ final class AppState: ObservableObject {
     /// Remembered for a few seconds: the popover's model card asks on every redraw.
     static let keyPresence = KeyPresence(lookup: { KeychainStore.has(account: $0) })
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
-    /// no input tap, no Drop flight and no voice, so its dry run asks for no
+    /// no input tap, no Cue flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
     var quietSessions = false
     var pendingText: [PendingText] = []

@@ -10,7 +10,7 @@ private let paper = Color(nsColor: NSColor(hex: 0xFFFFFF))
 private let paperInk = Color(nsColor: NSColor(hex: 0x15171C))
 private let paperInk2 = Color(nsColor: NSColor(hex: 0x50555F))
 private let paperLine = Color(nsColor: NSColor(hex: 0xD5D8DE))
-private let orange = Color(nsColor: NSColor(hex: 0xC93C12))
+private let violet = Color(nsColor: NSColor(hex: 0x5A3DD8))
 
 /// White chip on the sky, with an optional selected ring and check.
 private struct SkyChip: View {
@@ -21,12 +21,12 @@ private struct SkyChip: View {
         HStack(spacing: 6) {
             if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
             Text(text).font(.system(size: 13, weight: .semibold))
-            if on { Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(orange) }
+            if on { Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(violet) }
         }
         .foregroundStyle(paperInk)
         .padding(.horizontal, 13).frame(height: 32)
         .background(Capsule().fill(paper.opacity(on ? 1 : 0.88)))
-        .overlay(Capsule().stroke(on ? orange : Color.clear, lineWidth: 2))
+        .overlay(Capsule().stroke(on ? violet : Color.clear, lineWidth: 2))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
         .fixedSize()
     }
@@ -211,7 +211,7 @@ struct ModesArt: View {
                     Text("Search").font(.system(size: 12, weight: .semibold)).foregroundStyle(paperInk)
                         .padding(.horizontal, 10).frame(height: 24)
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.06)))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(orange, lineWidth: 2).padding(-5))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(violet, lineWidth: 2).padding(-5))
                         .padding(16)
                 }
                 BuddyView(state: .idle).scaleEffect(1.7).offset(x: 92, y: 64)
@@ -229,7 +229,7 @@ struct ModesArt: View {
     }
 }
 
-/// The practice directory with the Drop doing the search (first try).
+/// The practice directory with the Cue doing the search (first try).
 struct PracticeStage: View {
     let phase: GuidePhase
 
@@ -237,7 +237,7 @@ struct PracticeStage: View {
     // (header 14 + 17, gap 10, field 28 high).
     static let card = CGRect(x: 150, y: 22, width: 380, height: 126)
     static let field = CGPoint(x: 150 + 16 + 150, y: 22 + 14 + 17 + 10 + 14)
-    /// Near the button's right edge, so the Drop does not hide its label.
+    /// Near the button's right edge, so the Cue does not hide its label.
     static let search = CGPoint(x: 150 + 16 + 230 + 8 + 66, y: 22 + 14 + 17 + 10 + 20)
     static let rest = CGPoint(x: 610, y: 116)
 
@@ -280,12 +280,12 @@ struct PracticeStage: View {
                     }
                     .padding(.horizontal, 9).frame(width: 230, height: 28)
                     .background(RoundedRectangle(cornerRadius: 7).fill(paper))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .clickField || phase == .typing ? orange : paperLine,
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .clickField || phase == .typing ? violet : paperLine,
                                                                       lineWidth: phase == .clickField || phase == .typing ? 2 : 1))
                     Text("Search").font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk)
                         .frame(width: 76, height: 28)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: NSColor(hex: 0xEEF0F3))))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .pressSearch ? orange : paperLine,
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .pressSearch ? violet : paperLine,
                                                                           lineWidth: phase == .pressSearch ? 2 : 1))
                 }
                 HStack(spacing: 6) {
@@ -310,14 +310,14 @@ struct PracticeStage: View {
                     .fixedSize()
                     .offset(x: 470, y: 64)
             }
-            // The Drop's tip sits on the target.
+            // The Cue's tip sits on the target.
             BuddyView(state: buddy).scaleEffect(1.4)
                 .frame(width: 28, height: 28)
                 .offset(x: target.x - 4, y: target.y - 4)
             if phase.running && phase != .asked {
                 Text(phase.caption).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).frame(height: 26)
-                    .background(Capsule().fill(orange))
+                    .background(Capsule().fill(violet))
                     .fixedSize()
                     .offset(x: target.x + 30, y: target.y + 22)
             }

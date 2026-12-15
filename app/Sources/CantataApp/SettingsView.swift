@@ -10,7 +10,7 @@ struct SettingsView: View {
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
-            case .voice: return ("mic.fill", P.canopy)
+            case .voice: return ("mic.fill", P.accent)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
             case .shortcuts: return ("command", .gray)
@@ -55,14 +55,14 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .toggleStyle(CanopySwitch())
+            .toggleStyle(AccentSwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
                 Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.top, 14)
             }
         }
-        .tint(P.canopy)
+        .tint(P.accent)
         .frame(width: 700, height: 520)
     }
 
@@ -537,7 +537,7 @@ struct SettingsView: View {
         Form {
             Section {
                 HStack(spacing: 12) {
-                    DropMark(size: 36)
+                    CueMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Cantata").font(T.title)
                         Text("Version \(Cantata.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
