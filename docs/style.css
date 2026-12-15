@@ -1,35 +1,35 @@
 /* Cantata site. No web fonts, no scripts: system fonts, light and dark. */
 :root {
-  --bg: #fbfaf8;
+  --bg: #faf9fc;
   --surface: #ffffff;
   --ink: #16171b;
   --muted: #5d6069;
-  --line: #e7e4df;
-  --accent: #ec5a2c;
+  --line: #e6e3ec;
+  --accent: #5a3dd8;
   --accent-ink: #ffffff;
   --code-bg: #16171b;
   --code-ink: #f2f1ee;
-  --mark: #fff1ea;
+  --mark: #f0ecff;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #111215;
-    --surface: #17181c;
+    --bg: #110e1c;
+    --surface: #181524;
     --ink: #eeedea;
     --muted: #a3a5ad;
-    --line: #2a2c32;
-    --accent: #ff7a45;
+    --line: #2b2738;
+    --accent: #a897ff;
     --accent-ink: #16171b;
     --code-bg: #0b0c0e;
     --code-ink: #eeedea;
-    --mark: #2a1a13;
+    --mark: #241c40;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #111215; --surface: #17181c; --ink: #eeedea; --muted: #a3a5ad; --line: #2a2c32;
-  --accent: #ff7a45; --accent-ink: #16171b; --code-bg: #0b0c0e; --code-ink: #eeedea; --mark: #2a1a13;
+  --bg: #110e1c; --surface: #181524; --ink: #eeedea; --muted: #a3a5ad; --line: #2b2738;
+  --accent: #a897ff; --accent-ink: #16171b; --code-bg: #0b0c0e; --code-ink: #eeedea; --mark: #241c40;
   color-scheme: dark;
 }
 
