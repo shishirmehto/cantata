@@ -1256,8 +1256,23 @@ def _running_apps() -> list[tuple[str, str]]:
     return out
 
 
+def _argv_text(arg: str) -> str:
+    """Cantata.app passes UTF-8 arguments, but Python decodes argv with the
+    locale's encoding. Under a C or Latin-1 locale on Linux, "réponds" then
+    arrives as surrogates or mojibake and fails the plain-text check. Read the
+    raw bytes as UTF-8 when they are; keep the locale's reading otherwise."""
+    try:
+        return os.fsencode(arg).decode("utf-8")
+    except UnicodeError:
+        return arg
+
+
 def cmd_notes(args) -> int:
     from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+
+    for name in ("app", "text"):
+        if isinstance(getattr(args, name, None), str):
+            setattr(args, name, _argv_text(getattr(args, name)))
 
     try:
         cfg = _config_from_args(args)
