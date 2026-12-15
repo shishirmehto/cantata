@@ -13,7 +13,7 @@ enum DrawMetrics {
     static let cardWidth: CGFloat = 260
     static let answerWidth: CGFloat = 380
     static let answerMaxHeight: CGFloat = 420
-    /// The Cantata mark (an "F" disc) that starts every label, pill and text,
+    /// The Cantata mark (a disc with three voice bars) that starts every label, pill and text,
     /// so no drawn word passes for the system's or another app's. Its width
     /// with the gap after it.
     static let mark: CGFloat = 14
@@ -310,13 +310,15 @@ enum DrawRenderer {
                at: CGPoint(x: p.x + DrawMetrics.markSpan, y: p.y), anchor: .leading)
     }
 
-    /// The Cantata mark: a small disc with an "F", the same on every drawn word.
+    /// The Cantata mark: a small disc with the Cue's three voice bars, the same on every drawn word.
     static func mark(at p: CGPoint, disc: Color, ink: Color, in c: inout GraphicsContext) {
         let d = DrawMetrics.mark
         let r = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
         c.fill(Path(ellipseIn: r), with: .color(disc))
-        let f = c.resolve(Text("F").font(.system(size: 9.5, weight: .heavy, design: .rounded)).foregroundColor(ink))
-        c.draw(f, at: p)
+        for (dx, h) in [(-3.2, 4.2), (0.0, 7.6), (3.2, 5.2)] as [(CGFloat, CGFloat)] {
+            let bar = CGRect(x: p.x + dx - 0.8, y: p.y - h / 2, width: 1.6, height: h)
+            c.fill(Path(roundedRect: bar, cornerRadius: 0.8), with: .color(ink))
+        }
     }
 
     static func badge(_ item: DrawItem, in c: inout GraphicsContext, progress k: Double, reduce: Bool, bounds: CGRect? = nil) {
