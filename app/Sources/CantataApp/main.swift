@@ -5,7 +5,7 @@ import CantataClient
 import CantataCore
 import SwiftUI
 
-// Cantata: menu-bar app. The Drop lives on screen; this shell is the quiet
+// Cantata: menu-bar app. The Cue lives on screen; this shell is the quiet
 // utility around it (popover, onboarding, settings, history).
 //
 //   Cantata.app                      normal launch
@@ -347,7 +347,7 @@ enum AppWindows {
     }
 }
 
-/// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
+/// Menu-bar icon: template Cue outline, with a violet dot during tasks or microphone capture.
 enum StatusIcon {
     static func image(running: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
@@ -355,16 +355,23 @@ enum StatusIcon {
             let k: CGFloat = 14 / 28
             let p = NSBezierPath()
             func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: 2 + x * k, y: 2 + y * k) }
+            // The Cue outline: tail tip (3, 3), rounded bubble 6.5...25.5, radius 7.
             p.move(to: pt(3, 3))
-            p.line(to: pt(18.43, 7.34))
-            p.appendArc(withCenter: pt(16, 16), radius: 9 * k, startAngle: atan2(7.34 - 16, 18.43 - 16) * 180 / .pi,
-                        endAngle: atan2(18.43 - 16, 7.34 - 16) * 180 / .pi, clockwise: false)
+            p.line(to: pt(13, 6.5))
+            p.line(to: pt(18.5, 6.5))
+            p.appendArc(withCenter: pt(18.5, 13.5), radius: 7 * k, startAngle: -90, endAngle: 0, clockwise: false)
+            p.line(to: pt(25.5, 18.5))
+            p.appendArc(withCenter: pt(18.5, 18.5), radius: 7 * k, startAngle: 0, endAngle: 90, clockwise: false)
+            p.line(to: pt(13.5, 25.5))
+            p.appendArc(withCenter: pt(13.5, 18.5), radius: 7 * k, startAngle: 90, endAngle: 180, clockwise: false)
+            p.line(to: pt(6.5, 13))
             p.close()
+            p.lineJoinStyle = .round
             p.lineWidth = 1.4
             NSColor.black.setStroke()
             p.stroke()
             if running {
-                NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
+                NSColor(srgbRed: 0.416, green: 0.298, blue: 0.961, alpha: 1).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
             }
             return true
@@ -402,7 +409,7 @@ final class Hotkey {
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: id),
+        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x434E_5441), id: id),
                                          GetApplicationEventTarget(), 0, &ref)
         registered = status == noErr
     }

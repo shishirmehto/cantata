@@ -13,10 +13,11 @@ public enum Theme {
     }
 
     public enum Palette {
-        public static let canopy = dynamic(0xFF6233, 0xFF7246)
-        public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
-        public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
+        /// Nocturne violet, the Cantata accent.
+        public static let accent = dynamic(0x6A4CF5, 0x8A72FF)
+        public static let accentHi = dynamic(0x9A86FF, 0xA897FF)
+        public static let accentDeep = dynamic(0x4F33D6, 0x6A52F0)
+        public static let accentSoft = dynamic(0x6A4CF5, 0x8A72FF, la: 0.12, da: 0.18)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
@@ -30,7 +31,7 @@ public enum Theme {
         public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
         public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
-        public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
+        public static let nocturne = Color(nsColor: NSColor(hex: 0x140F2B))
     }
 
     public enum Gradient {
@@ -38,15 +39,15 @@ public enum Theme {
             switch s {
             case .waiting, .paused: return [Palette.hold.opacity(0.85), Palette.hold, Palette.holdDeep]
             case .error: return [Palette.cutaway.opacity(0.85), Palette.cutaway, Palette.cutaway]
-            default: return [Palette.canopyHi, Palette.canopy, Palette.canopyDeep]
+            default: return [Palette.accentHi, Palette.accent, Palette.accentDeep]
             }
         }
         public static func body(for s: BuddyState) -> LinearGradient {
             LinearGradient(colors: colors(for: s), startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        /// Altitude: high (cool) to horizon (warm), for onboarding art.
-        public static let altitude = LinearGradient(
-            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
+        /// Dusk: evening violet down to a rose horizon, for onboarding art.
+        public static let dusk = LinearGradient(
+            colors: [Color(nsColor: NSColor(hex: 0xB9AEF0)), Color(nsColor: NSColor(hex: 0xDCD5F5)), Color(nsColor: NSColor(hex: 0xF3DDEB)), Color(nsColor: NSColor(hex: 0xEDBFD8))],
             startPoint: .top, endPoint: .bottom)
     }
 
@@ -116,7 +117,7 @@ public enum Theme {
     }
 }
 
-/// What the Drop shows. One mapping from protocol labels, in one place.
+/// What the Cue shows. One mapping from protocol labels, in one place.
 public enum BuddyState: String, CaseIterable, Sendable {
     case idle, listening, thinking, working, waiting, paused, error, done
 
@@ -149,7 +150,7 @@ public enum BuddyState: String, CaseIterable, Sendable {
         case .waiting, .paused: return Theme.Palette.hold
         case .error: return Theme.Palette.cutaway
         case .done: return Theme.Palette.landed
-        default: return Theme.Palette.canopy
+        default: return Theme.Palette.accent
         }
     }
 }

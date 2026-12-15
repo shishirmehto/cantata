@@ -96,8 +96,8 @@ public enum DrawShots {
             tip = c
         }
         let view = ZStack(alignment: .topLeading) {
-            LinearGradient(colors: s.dark ? [Color(white: 0.16), Theme.Palette.stratos] : [Color(red: 0.80, green: 0.86, blue: 0.95),
-                                                                                         Color(red: 0.97, green: 0.84, blue: 0.75)],
+            LinearGradient(colors: s.dark ? [Color(white: 0.16), Theme.Palette.nocturne] : [Color(red: 0.84, green: 0.81, blue: 0.96),
+                                                                                         Color(red: 0.96, green: 0.86, blue: 0.91)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             FixtureWindow(image: fixture, scale: scale, dark: s.dark)
                 .offset(x: windowOrigin.x, y: windowOrigin.y)
@@ -107,7 +107,7 @@ public enum DrawShots {
                 Canvas { ctx, _ in
                     for (p, d, a) in trail {
                         ctx.fill(Path(ellipseIn: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)),
-                                 with: .color(Theme.Palette.canopy.opacity(a)))
+                                 with: .color(Theme.Palette.accent.opacity(a)))
                     }
                 }
                 BuddyView(state: .working, time: s.time)

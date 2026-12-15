@@ -48,7 +48,7 @@ struct HistoryView: View {
                 Text(query.isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
             }
         }
-        .tint(P.canopy)
+        .tint(P.accent)
         .frame(width: 780, height: 520)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
@@ -118,7 +118,7 @@ struct HistoryView: View {
     }
 
     static let clockNames = ["See", "Send", "Think", "Act", "App", "Check"]
-    static let clockColors: [Color] = [P.ink3, P.ink3.opacity(0.5), P.canopy, P.canopyHi.opacity(0.6), P.sky, P.sky.opacity(0.45)]
+    static let clockColors: [Color] = [P.ink3, P.ink3.opacity(0.5), P.accent, P.accentHi.opacity(0.6), P.sky, P.sky.opacity(0.45)]
 
     var legend: some View {
         HStack(spacing: 12) {
@@ -146,7 +146,7 @@ struct HistoryView: View {
                 Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
             }
             .frame(width: 170, alignment: .leading)
-            Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
+            Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.accent : P.cutaway)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 1) {
                     ForEach(0..<6) { i in

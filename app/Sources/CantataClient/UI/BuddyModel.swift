@@ -232,7 +232,7 @@ public final class BuddyModel: ObservableObject {
 
     var tracePath: (points: [CGPoint], start: Double, duration: Double)?
 
-    /// Async variant for the executor: returns once the Drop has landed.
+    /// Async variant for the executor: returns once the Cue has landed.
     public func flyAndLand(to target: CGPoint) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { self.fly(to: target) { c.resume() } }

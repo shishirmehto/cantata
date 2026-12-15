@@ -1,21 +1,40 @@
 import SwiftUI
 
-/// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
+/// The Cue: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
 /// at (3, 3), which is the hotspot.
-public struct DropShape: Shape {
+public struct CueShape: Shape {
     public init() {}
+    /// The Cue: a rounded speech bubble whose tail is the pointer. 28 x 28 box,
+    /// tail tip at (3, 3), bubble centred on (16, 16) so glyphs and the
+    /// scale/tilt anchors stay where the overlay expects them.
     public func path(in rect: CGRect) -> Path {
         let k = rect.width / 28
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * k, y: rect.minY + y * k) }
+        let lo: CGFloat = 6.5, hi: CGFloat = 25.5, r: CGFloat = 7
         var path = Path()
         path.move(to: p(3, 3))
-        path.addLine(to: p(18.43, 7.34))
-        let c = p(16, 16)
-        let a0 = atan2(7.34 - 16, 18.43 - 16)
-        let a1 = atan2(18.43 - 16, 7.34 - 16)
-        path.addArc(center: c, radius: 9 * k, startAngle: .radians(a0), endAngle: .radians(a1), clockwise: false)
+        path.addLine(to: p(13, lo))
+        path.addLine(to: p(hi - r, lo))
+        path.addArc(center: p(hi - r, lo + r), radius: r * k, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: p(hi, hi - r))
+        path.addArc(center: p(hi - r, hi - r), radius: r * k, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: p(lo + r, hi))
+        path.addArc(center: p(lo + r, hi - r), radius: r * k, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        path.addLine(to: p(lo, 13))
         path.closeSubpath()
         return path
+    }
+}
+
+/// Three voice bars, the Cue's resting glyph (28 x 28 box).
+struct VoiceBars: View {
+    var body: some View {
+        ZStack {
+            Capsule().frame(width: 2.2, height: 6).position(x: 12.5, y: 16.2)
+            Capsule().frame(width: 2.2, height: 11.2).position(x: 16, y: 16.2)
+            Capsule().frame(width: 2.2, height: 7.6).position(x: 19.5, y: 16.2)
+        }
+        .frame(width: 28, height: 28)
     }
 }
 
@@ -64,8 +83,8 @@ public struct BuddyView: View {
         switch state {
         case .waiting, .paused: return (Theme.Palette.hold.opacity(0.45), 7, 4)
         case .error: return (Theme.Palette.cutaway.opacity(0.4), 6, 4)
-        case .working: return (Theme.Palette.canopy.opacity(0.55), 10, 6)
-        default: return (Theme.Palette.canopy.opacity(0.40), 6, 4)
+        case .working: return (Theme.Palette.accent.opacity(0.55), 10, 6)
+        default: return (Theme.Palette.accent.opacity(0.40), 6, 4)
         }
     }
 
@@ -74,13 +93,13 @@ public struct BuddyView: View {
         ZStack {
             if state == .listening {
                 let lv = micLevel
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.6)
+                Circle().stroke(Theme.Palette.accent, lineWidth: 1.6)
                     .frame(width: 22, height: 22)
                     .scaleEffect(reduce ? 1.3 : 1 + lv * 0.9)
                     .opacity(reduce ? 0.2 + lv * 0.5 : 0.55)
                     .position(x: 16, y: 16)
                 if !reduce {
-                    Circle().stroke(Theme.Palette.canopy, lineWidth: 1.2)
+                    Circle().stroke(Theme.Palette.accent, lineWidth: 1.2)
                         .frame(width: 22, height: 22)
                         .scaleEffect(1.3 + lv * 1.3)
                         .opacity(0.22)
@@ -95,17 +114,17 @@ public struct BuddyView: View {
                     .position(x: 16, y: 16)
             }
             // Two stacked fills so state colour crossfades instead of interpolating gradients.
-            DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
-            DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
+            CueShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesAccent ? 1 : 0)
+            CueShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesAccent ? 0 : 1)
             if state == .thinking {
-                ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(DropShape())
+                ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(CueShape())
             }
-            Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
-                .rotationEffect(.degrees(-45)).position(x: 12.5, y: 12.5)
+            VoiceBars().foregroundStyle(.white.opacity(0.9))
+                .opacity(state.showsVoiceBars ? 1 : 0)
             if Theme.Accessibility.increaseContrast {
-                DropShape().stroke(Theme.Palette.ink.opacity(0.6), lineWidth: 2.6)
+                CueShape().stroke(Theme.Palette.ink.opacity(0.6), lineWidth: 2.6)
             }
-            DropShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
+            CueShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
             BuddyGlyph(state: state)
         }
         .frame(width: 28, height: 28)
@@ -119,7 +138,9 @@ public struct BuddyView: View {
 }
 
 extension BuddyState {
-    var usesCanopy: Bool { !(self == .waiting || self == .paused || self == .error) }
+    var usesAccent: Bool { !(self == .waiting || self == .paused || self == .error) }
+    /// The voice bars rest inside the Cue unless a state glyph takes the spot.
+    var showsVoiceBars: Bool { !(self == .waiting || self == .paused || self == .error || self == .done) }
 }
 
 /// A light band sweeping across at 115 degrees every 1.1 s.
@@ -230,7 +251,7 @@ public struct ConfirmPill: View {
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
             Button("Now", action: onApprove)
-                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
+                .buttonStyle(PillTextButton(color: Theme.Palette.accent, filled: false))
                 .keyboardShortcut(.defaultAction)
         }
         .padding(.leading, 6)
@@ -292,7 +313,7 @@ public struct SpeechBubble: View {
                 .font(Theme.Typography.bubble)
                 .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
             if bubble.style == .transcript {
-                Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
+                Rectangle().fill(Theme.Palette.accent).frame(width: 1.5, height: 15)
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }

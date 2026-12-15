@@ -62,14 +62,14 @@ struct OverlayRootView: View {
                     for d in pose.trail {
                         let p = local(d.point)
                         ctx.fill(Path(ellipseIn: CGRect(x: p.x - d.size / 2, y: p.y - d.size / 2, width: d.size, height: d.size)),
-                                 with: .color(Theme.Palette.canopy.opacity(d.alpha)))
+                                 with: .color(Theme.Palette.accent.opacity(d.alpha)))
                     }
                 }
                 .allowsHitTesting(false)
             }
             if let r = model.ripple {
                 let k = max(0, (pose.time - r.time) / 0.6)
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
+                Circle().stroke(Theme.Palette.accent, lineWidth: 2)
                     .frame(width: 26, height: 26)
                     .scaleEffect(0.4 + 1.2 * k)
                     .opacity(max(0, 0.7 * (1 - k)))

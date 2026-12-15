@@ -69,7 +69,7 @@ import Testing
         s.pump()
         await waitUntil { !done.isEmpty }
         let first = try #require(done.first)
-        // The executor's answer comes back while the Drop is still on its way.
+        // The executor's answer comes back while the Cue is still on its way.
         #expect(first.out.error == "no_target_app")
         #expect(first.flying || Theme.Motion.reduce)
         #expect(s.executor.postedCount == 0)

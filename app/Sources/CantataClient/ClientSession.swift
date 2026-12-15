@@ -706,7 +706,7 @@ public final class ClientSession {
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
-        let color = Theme.Palette.canopy
+        let color = Theme.Palette.accent
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
                            until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
                            clip: inkClip(m)))
@@ -937,7 +937,7 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        // The action runs now; the Drop flies to the target alongside it.
+        // The action runs now; the Cue flies to the target alongside it.
         if let pt = command.point, let m = mapping, let o = overlay, config.flyToTargets {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))

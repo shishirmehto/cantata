@@ -197,9 +197,9 @@ Live mode is a preview. Results with real models are still being measured, and t
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/cantata-app-popover-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/cantata-app-popover-light.png">
-    <img src="assets/cantata-app-popover-light.png" alt="The Cantata menu-bar popover: a field to ask Cantata to do something with a Control-Space hint, the Dry-run, Background and Drive mode switch, and a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds, and a Stop button." width="360">
+    <img src="assets/cantata-app-popover-light.png" alt="The Cantata menu-bar popover: a field to ask Cantata to do something, a hold Control-Space to talk hint, the Live switch, the Dry-run, Background, Drive and Guide mode switch, a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds and a Stop button, and recent tasks." width="360">
   </picture>
-  <img src="assets/cantata-app-onboarding-light.png" alt="Cantata onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
+  <img src="assets/cantata-app-onboarding-light.png" alt="Cantata onboarding, step 1 of 6: Pick your model, with cards for a ChatGPT plan, an OpenAI key, other providers and a fully local model, each saying who gets your data, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
 Cantata for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Cantata brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
