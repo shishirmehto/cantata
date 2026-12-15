@@ -2,9 +2,9 @@ import asyncio
 
 import httpx
 
-from freefall.providers import _http
-from freefall.providers.base import Message
-from freefall.providers.openai_compatible import OpenAICompatibleProvider
+from cantata.providers import _http
+from cantata.providers.base import Message
+from cantata.providers.openai_compatible import OpenAICompatibleProvider
 
 
 def collect(monkeypatch, body: str) -> list[str]:

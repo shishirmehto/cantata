@@ -3,9 +3,9 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use cantata_client_core::backend::AxAction;
+use cantata_client_core::privacy::{AxNode, TargetBinding};
+use cantata_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -265,7 +265,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use cantata_client_core::privacy::element_table;
 
     #[test]
     fn a_document_is_not_a_text_field() {

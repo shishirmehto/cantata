@@ -451,7 +451,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
-name = "freefall-client-core"
+name = "cantata-client-core"
 version = "0.2.0"
 dependencies = [
  "serde",
@@ -460,10 +460,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-linux"
+name = "cantata-linux"
 version = "0.2.0"
 dependencies = [
- "freefall-client-core",
+ "cantata-client-core",
  "jpeg-encoder",
  "pipewire",
  "serde",
@@ -473,10 +473,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-windows"
+name = "cantata-windows"
 version = "0.2.0"
 dependencies = [
- "freefall-client-core",
+ "cantata-client-core",
  "windows",
 ]
 

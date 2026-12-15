@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from freefall import cli, providers
-from freefall.act import backend
-from freefall.act.quartz import DryRunBackend
-from freefall.capture import backends, displays
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.telemetry import read_run
-from freefall.types import DisplayGeometry
+from cantata import cli, providers
+from cantata.act import backend
+from cantata.act.quartz import DryRunBackend
+from cantata.capture import backends, displays
+from cantata.config import Config
+from cantata.providers.fake import FakeProvider
+from cantata.telemetry import read_run
+from cantata.types import DisplayGeometry
 
 
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])

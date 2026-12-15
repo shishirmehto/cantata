@@ -7,9 +7,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from freefall.config import Config
-from freefall.server.session import Session
-from freefall.types import Frame
+from cantata.config import Config
+from cantata.server.session import Session
+from cantata.types import Frame
 
 QUESTION = {"name": "q", "kind": "predicate", "instructions": "Is a dialog open?"}
 

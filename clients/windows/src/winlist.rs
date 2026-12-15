@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use cantata_client_core::privacy::{TargetBinding, WindowInfo};
 
 /// A FILETIME (100 ns ticks since 1601) as one number: the process creation
 /// time that pins a pid to one process instance.
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
-        assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
+        assert!(exe_matches(r"C:\x\cantata-fixture.exe", "cantata-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));
         assert!(!exe_matches(r"C:\x\a.exe", ""));
         let a = TargetBinding { pid: 1, start_time: 5 };

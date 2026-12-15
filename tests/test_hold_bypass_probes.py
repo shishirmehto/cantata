@@ -13,12 +13,12 @@ import asyncio
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
-from freefall.server.dispatch import WireGate
-from freefall.server.session import Session
+from cantata.commands import parse_line
+from cantata.config import Config
+from cantata.decide.fake import FakeDecider
+from cantata.safety.gate import SafetyGate
+from cantata.server.dispatch import WireGate
+from cantata.server.session import Session
 
 MAC_SPLITS = [
     # public #332's own cases

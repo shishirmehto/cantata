@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from freefall.decide.base import Question
-from freefall.decide.jev import JevDecider
-from freefall.decide.openai_decisions import OpenAIDecisions
-from freefall.decide.structured import StructuredDecider
-from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
-from freefall.providers.openai_realtime import OpenAIRealtime
-from freefall.providers.openai_responses import OpenAIResponses
+from cantata.decide.base import Question
+from cantata.decide.jev import JevDecider
+from cantata.decide.openai_decisions import OpenAIDecisions
+from cantata.decide.structured import StructuredDecider
+from cantata.providers.base import Frame, Message, ProviderError, ToolSpec
+from cantata.providers.openai_realtime import OpenAIRealtime
+from cantata.providers.openai_responses import OpenAIResponses
 
 FRAME = Frame(b"abc", 2, 1, 0)
 QUESTIONS = [
@@ -27,7 +27,7 @@ def mock_http(handler):
     # Decisions uses the pooled client from providers._http; Jev opens its own.
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("freefall.decide.openai_decisions.client", return_value=client),
+        patch("cantata.decide.openai_decisions.client", return_value=client),
     ):
         yield client
 
@@ -104,9 +104,9 @@ class AdapterTests(IsolatedAsyncioTestCase):
         self.assertEqual(result[0].probability, 0.7)
 
     def test_jev_openrouter_spec_is_opt_in(self):
-        from freefall.cli import _key_vendor
-        from freefall.config import Config
-        from freefall.decide import get_decider
+        from cantata.cli import _key_vendor
+        from cantata.config import Config
+        from cantata.decide import get_decider
 
         d = get_decider("jev:openrouter:typesafe/jev-1.14", Config())
         self.assertTrue(d.openrouter)
@@ -179,7 +179,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
             '{"type":"response.output_text.delta","delta":"OK"}',
             '{"type":"response.done","response":{"status":"completed"}}',
         ]
-        with patch("freefall.providers.openai_realtime.connect") as connect:
+        with patch("cantata.providers.openai_realtime.connect") as connect:
             connect.return_value.__aenter__.return_value = ws
             stream = OpenAIRealtime(api_key="test").stream([], images=[FRAME], audio=audio())
             self.assertEqual([x async for x in stream], ["OK"])

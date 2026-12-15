@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// FixtureApp: a tiny, deterministic target for Freefall's input tests.
+// FixtureApp: a tiny, deterministic target for Cantata's input tests.
 // A search field, a Search button, a result label, and a Send button that asks
 // for confirmation. Every control has an accessibility identifier so tests can
 // read state back through AX. It never activates itself, so tests can prove
@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// `FixtureApp --render out.png [--dark]`: draw the window's content offscreen
 /// (never shown, nothing on screen read) after a search for "invoice", and
 /// write the controls' frames (points, top-left) to out.json. Used by
-/// `freefall-client draw-shots` to put drawings over the fixture in screenshots.
+/// `cantata-client draw-shots` to put drawings over the fixture in screenshots.
 func renderFixture(to path: String, dark: Bool) -> Int32 {
     _ = NSApplication.shared
     let model = FixtureModel()

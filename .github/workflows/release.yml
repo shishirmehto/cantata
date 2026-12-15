@@ -1,10 +1,10 @@
 # On a v* tag: build the downloads whose build scripts are in the tree, then
 # a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
-#   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
-#   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
-#   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (needs the
-#                                   FREEFALL_PY_URL and FREEFALL_PY_SHA256 repository variables)
+#   Cantata-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
+#   Cantata-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
+#   Cantata-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (needs the
+#                                   CANTATA_PY_URL and CANTATA_PY_SHA256 repository variables)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
 # environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
@@ -71,13 +71,13 @@ jobs:
         run: |
           umask 077
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
-          echo "FREEFALL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-      - name: Build Freefall.dmg (ad-hoc unless signing secrets exist)
+          echo "CANTATA_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Build Cantata.dmg (ad-hoc unless signing secrets exist)
         if: steps.has.outputs.dmg == 'true'
         env:
-          FREEFALL_SIGN_ID: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_SIGN_ID || '' }}
-          FREEFALL_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
-          FREEFALL_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
+          CANTATA_SIGN_ID: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_SIGN_ID || '' }}
+          CANTATA_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
+          CANTATA_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
         run: scripts/build_dmg.sh
       - name: Mount it and prove the app runs its bundled brain
         if: steps.has.outputs.dmg == 'true'
@@ -86,12 +86,12 @@ jobs:
         if: steps.has.outputs.dmg == 'true'
         run: |
           mkdir -p out
-          cp dist/Freefall.dmg out/Freefall-macOS.dmg
+          cp dist/Cantata.dmg out/Cantata-macOS.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: steps.has.outputs.dmg == 'true'
         with:
           name: release-dmg
-          path: out/Freefall-macOS.dmg
+          path: out/Cantata-macOS.dmg
           if-no-files-found: error
           retention-days: 7
       - name: Remove the keychain and key
@@ -128,12 +128,12 @@ jobs:
         run: |
           clients/linux/packaging/build-appimage.sh
           mkdir -p out
-          cp .scratch/appimage/Freefall-x86_64.AppImage out/Freefall-linux-x86_64.AppImage
+          cp .scratch/appimage/Cantata-x86_64.AppImage out/Cantata-linux-x86_64.AppImage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: steps.has.outputs.appimage == 'true'
         with:
           name: release-appimage
-          path: out/Freefall-linux-x86_64.AppImage
+          path: out/Cantata-linux-x86_64.AppImage
           if-no-files-found: error
           retention-days: 7
 
@@ -141,7 +141,7 @@ jobs:
     name: msi
     runs-on: windows-latest
     timeout-minutes: 60
-    if: vars.FREEFALL_PY_URL != '' && vars.FREEFALL_PY_SHA256 != ''
+    if: vars.CANTATA_PY_URL != '' && vars.CANTATA_PY_SHA256 != ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -154,19 +154,19 @@ jobs:
       - name: Build the MSI
         shell: pwsh
         env:
-          PY_URL: ${{ vars.FREEFALL_PY_URL }}
-          PY_SHA256: ${{ vars.FREEFALL_PY_SHA256 }}
+          PY_URL: ${{ vars.CANTATA_PY_URL }}
+          PY_SHA256: ${{ vars.CANTATA_PY_SHA256 }}
           TAG: ${{ github.ref_name }}
         run: |
           if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)') { throw "tag $env:TAG is not vMAJOR.MINOR.PATCH" }
           $version = $Matches[1]
           clients/windows/packaging/build-msi.ps1 -PythonUrl "$env:PY_URL" -PythonSha256 "$env:PY_SHA256" -Version $version
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item "clients/windows/packaging/out/Freefall-$version-x64.msi" out/Freefall-windows-x64.msi
+          Copy-Item "clients/windows/packaging/out/Cantata-$version-x64.msi" out/Cantata-windows-x64.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-msi
-          path: out/Freefall-windows-x64.msi
+          path: out/Cantata-windows-x64.msi
           if-no-files-found: error
           retention-days: 7
 
@@ -194,17 +194,17 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir -p assets
-          if [ -f packaging/homebrew/freefall.rb ] && [ -f assets/Freefall-macOS.dmg ]; then
-            sum="$(sha256sum assets/Freefall-macOS.dmg | cut -d' ' -f1)"
-            python3 scripts/ci/fill_cask.py packaging/homebrew/freefall.rb "${TAG#v}" "$sum" assets/freefall.rb
-            echo "Homebrew cask: freefall.rb, version ${TAG#v}, sha256 $sum (copy it to the tap)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f packaging/homebrew/cantata.rb ] && [ -f assets/Cantata-macOS.dmg ]; then
+            sum="$(sha256sum assets/Cantata-macOS.dmg | cut -d' ' -f1)"
+            python3 scripts/ci/fill_cask.py packaging/homebrew/cantata.rb "${TAG#v}" "$sum" assets/cantata.rb
+            echo "Homebrew cask: cantata.rb, version ${TAG#v}, sha256 $sum (copy it to the tap)" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::notice::no packaging/homebrew/freefall.rb or no DMG: no cask in this release"
+            echo "::notice::no packaging/homebrew/cantata.rb or no DMG: no cask in this release"
           fi
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > assets/freefall-sbom.spdx.json
+        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > assets/cantata-sbom.spdx.json
       - name: SHA256SUMS
         working-directory: assets
         run: |
@@ -223,6 +223,6 @@ jobs:
           d=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           case "$d" in
             true) gh release upload "$TAG" assets/* --clobber ;;
-            none) gh release create "$TAG" assets/* --draft --verify-tag --generate-notes --title "Freefall $TAG" ;;
+            none) gh release create "$TAG" assets/* --draft --verify-tag --generate-notes --title "Cantata $TAG" ;;
             *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
           esac

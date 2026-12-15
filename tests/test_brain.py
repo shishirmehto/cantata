@@ -1,15 +1,15 @@
 import asyncio
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig, timing_table
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
+from cantata.act.executor import Executor
+from cantata.act.quartz import DryRunBackend
+from cantata.brain import Brain, BrainConfig, timing_table
+from cantata.capture.ring import FrameRing
+from cantata.clock import SessionClock
+from cantata.decide.fake import FakeDecider
+from cantata.providers.fake import FakeProvider
+from cantata.safety.gate import SafetyGate
+from cantata.safety.killswitch import KillSwitch
+from cantata.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -252,7 +252,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
 
 
 def test_missing_step_done_probability_is_unverified():
-    from freefall.decide.base import Answer
+    from cantata.decide.base import Answer
 
     class NoProbability(FakeDecider):
         async def decide(self, questions, **kwargs):

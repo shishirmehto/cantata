@@ -5,10 +5,10 @@ import math
 
 import pytest
 
-from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
-from freefall.audio.sources import resample, wav_chunks
-from freefall.cli import build_parser, main
-from freefall.decide.fake import FakeDecider
+from cantata.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
+from cantata.audio.sources import resample, wav_chunks
+from cantata.cli import build_parser, main
+from cantata.decide.fake import FakeDecider
 
 RATE = 16000
 
@@ -169,8 +169,8 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
     the source is a stub that raises."""
     import types
 
-    from freefall import audio, cli
-    from freefall.config import Config
+    from cantata import audio, cli
+    from cantata.config import Config
 
     async def broken_mic(*_a, **_k):
         raise RuntimeError("live mic needs the voice extra")
@@ -204,11 +204,11 @@ def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected)
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import load_config
+    from cantata.audio import stt as stt_mod
+    from cantata.config import load_config
 
-    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
-    monkeypatch.delenv("FREEFALL_OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("CANTATA_STT_LANGUAGE", raising=False)
+    monkeypatch.delenv("CANTATA_OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     config_file = tmp_path / "config.toml"
     config_file.write_text(setting, encoding="utf-8")
@@ -246,8 +246,8 @@ def test_gemini_stt_mocked(monkeypatch):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from cantata.audio import stt as stt_mod
+    from cantata.config import Config
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     seen = {}
@@ -279,8 +279,8 @@ def _stt_capture(monkeypatch, spec, env=None):
 
     import httpx
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from cantata.audio import stt as stt_mod
+    from cantata.config import Config
 
     for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -328,8 +328,8 @@ def test_deepseek_stt_mocked(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from cantata.audio import stt as stt_mod
+    from cantata.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []
@@ -361,8 +361,8 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
     import httpx
     import pytest
 
-    from freefall.audio import stt as stt_mod
-    from freefall.config import Config
+    from cantata.audio import stt as stt_mod
+    from cantata.config import Config
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     seen = []

@@ -10,10 +10,10 @@ import asyncio
 
 import pytest
 
-from freefall.act.executor import ExecResult
-from freefall.config import Config
-from freefall.decide import get_decider
-from freefall.point.dexter import PointResult
+from cantata.act.executor import ExecResult
+from cantata.config import Config
+from cantata.decide import get_decider
+from cantata.point.dexter import PointResult
 
 from test_brain import make
 

@@ -20,11 +20,11 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
+from cantata.commands import parse_line
+from cantata.decide.fake import FakeDecider
+from cantata.elements import parse_table
+from cantata.providers.fake import FakeProvider
+from cantata.safety.gate import SafetyGate
 
 from test_elements import client, payload
 from test_server import send
@@ -49,9 +49,9 @@ async def replay(monkeypatch, elements, script, task="Tidy up.", focus=None, mod
     """Run `task`; the fake planner writes `script`, every risk question
     scores 0.1, and the client reports `focus` as its ax_focus. Returns the
     lines the client ran and the confirmation summaries, refusing each one."""
-    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    monkeypatch.setenv("CANTATA_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     planner = FakeProvider(script=[script])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("cantata.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     async with client(decider="fake", mode=mode, platform=platform) as (ws, s):
         await send(ws, "ax.elements", **payload(*elements))

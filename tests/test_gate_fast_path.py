@@ -14,11 +14,11 @@ import json
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate, fast_name_ok, plain_line
+from cantata.commands import parse_line
+from cantata.decide.fake import FakeDecider
+from cantata.elements import parse_table
+from cantata.providers.fake import FakeProvider
+from cantata.safety.gate import SafetyGate, fast_name_ok, plain_line
 
 from test_elements import FIELD, SEARCH, SEND, client, payload
 from test_server import send
@@ -298,9 +298,9 @@ def test_held_keys_turn_typing_into_chords_and_are_never_fast():
 def wire_gate_verdicts(reported, lines, gate_held=()):
     """App-client gate (WireGate): the client reports `reported` held, the
     gate itself approved `gate_held`. Verdicts after `finalize`."""
-    from freefall.config import Config
-    from freefall.server.dispatch import WireGate
-    from freefall.server.session import Session
+    from cantata.config import Config
+    from cantata.server.dispatch import WireGate
+    from cantata.server.session import Session
 
     async def go():
         s = Session(Config(decider="fake"))
@@ -377,7 +377,7 @@ def test_fast_path_off_and_risk_check_off():
 
 
 def test_config_default_and_untrusted_cwd_config():
-    from freefall.config import CWD_CONFIG_UNTRUSTED, Config
+    from cantata.config import CWD_CONFIG_UNTRUSTED, Config
 
     assert Config().risk_fast_path is True
     assert "risk_fast_path" in CWD_CONFIG_UNTRUSTED
@@ -388,9 +388,9 @@ async def run_task(monkeypatch, script):
     """Fake planner writes `script` against FIELD/SEARCH/SEND; returns
     (lines the client ran, first line of each risk question)."""
     decider = FakeDecider({"risk": 0, "step_done": 1.0})
-    monkeypatch.setattr("freefall.decide.fake.create", lambda *_: decider)
+    monkeypatch.setattr("cantata.decide.fake.create", lambda *_: decider)
     planner = FakeProvider(script=[script, 'done "stopped"\n'])
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("cantata.server.session.get_provider", lambda *_: planner)
     ran = []
     async with client(decider="fake") as (ws, s):
         await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))

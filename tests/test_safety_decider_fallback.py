@@ -22,10 +22,10 @@ import asyncio
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.base import Answer
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate, normalized_score
+from cantata.commands import parse_line
+from cantata.decide.base import Answer
+from cantata.decide.fake import FakeDecider
+from cantata.safety.gate import SafetyGate, normalized_score
 
 
 class _StubDecider:

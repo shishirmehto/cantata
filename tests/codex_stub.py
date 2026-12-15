@@ -1,8 +1,8 @@
 """A stand-in for the Codex CLI, for tests only. No model, no network.
 
-Speaks the parts of the CLI Freefall uses: `features list`, `login status`,
+Speaks the parts of the CLI Cantata uses: `features list`, `login status`,
 `mcp list --json`, and `app-server` (JSON-RPC over stdio, one JSON object per
-line). It refuses to run unless Freefall's lockdown is on the wire: shell
+line). It refuses to run unless Cantata's lockdown is on the wire: shell
 disabled on the command line, MCP servers disabled, and every thread
 read-only, never-approve, ephemeral, with exactly one dynamic tool.
 
@@ -124,7 +124,7 @@ def locked_down(p):
         and p.get("approvalPolicy") == "never"
         and p.get("ephemeral") is True
         and len(tools) == 1
-        and tools[0].get("name") == "freefall_commands"
+        and tools[0].get("name") == "cantata_commands"
         and (p.get("config") or {}).get("web_search") == "disabled"
     )
 
@@ -244,7 +244,7 @@ def serve():
                             "item": {
                                 "type": "dynamicToolCall",
                                 "id": "d1",
-                                "tool": "freefall_commands",
+                                "tool": "cantata_commands",
                                 "arguments": {"lines": lines},
                                 "status": "inProgress",
                             },
@@ -258,12 +258,12 @@ def serve():
                         "params": {
                             **base,
                             "callId": "call_1",
-                            "tool": "freefall_commands",
+                            "tool": "cantata_commands",
                             "arguments": {"lines": lines},
                         },
                     }
                 )
-                while True:  # wait for Freefall's answer to the tool call
+                while True:  # wait for Cantata's answer to the tool call
                     reply = read()
                     if reply.get("id") == next_req and "method" not in reply:
                         break

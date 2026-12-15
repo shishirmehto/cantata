@@ -2,8 +2,8 @@ from codecs import BOM_UTF8
 
 import pytest
 
-from freefall.cli import main
-from freefall.telemetry import read_run
+from cantata.cli import main
+from cantata.telemetry import read_run
 
 
 def test_replay_accepts_powershell_utf8_without_changing_event_text(tmp_path, capsys):
