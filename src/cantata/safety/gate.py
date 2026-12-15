@@ -418,8 +418,17 @@ class SafetyGate:
 
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
-        if any(c <= keys for c in self.confirm_combos):
-            return Verdict("confirm", f"deletes: {combo}")
+        # Delete and Forward Delete count as one key here. normalize_key reads
+        # "delete" as Forward Delete when the brain runs on Windows, whatever
+        # the client's platform, so matching only the exact name let a macOS
+        # client's Cmd+Delete through from a Windows brain.
+        delete_keys = {"delete", "forwarddelete"}
+        deleting = keys | delete_keys if keys & delete_keys else keys
+        for c in self.confirm_combos:
+            if c <= deleting:
+                # Name the delete key as the matched rule does, in the client's terms.
+                named = (keys - delete_keys) | (c & delete_keys) if c & delete_keys else keys
+                return Verdict("confirm", f"deletes: {'+'.join(sorted(named))}")
         if any(c <= keys for c in self.send_combos):
             return Verdict("confirm", f"sends: {combo}")
         return None
