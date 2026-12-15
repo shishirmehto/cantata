@@ -354,7 +354,7 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
+        provider = d.string(forKey: "provider") ?? "Anthropic"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
