@@ -61,7 +61,8 @@ extension AppState {
     }
 
     /// Look for the Codex CLI and ask it whether it is signed in. Runs only
-    /// `codex login status`; its output becomes a category and is dropped.
+    /// `codex --version` (to skip a broken copy) and `codex login status`;
+    /// the output becomes a category and is dropped.
     /// Codex's own credential files are never opened.
     func checkChatGPTPlan() {
         let env = ProcessInfo.processInfo.environment
@@ -70,10 +71,17 @@ extension AppState {
             let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
                 .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
             let result: ChatGPTPlan.SignIn
+            func childEnv(_ codex: String) -> [String: String] {
+                ChatGPTPlan.childEnvironment(env, codex: codex, home: home, nvmBins: nvm)
+            }
             if let codex = ChatGPTPlan.find(path: env["PATH"], home: home, explicit: env["CANTATA_CODEX_BIN"],
-                                            nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) }) {
-                result = Self.loginStatus(codex, env: ChatGPTPlan.childEnvironment(env, codex: codex, home: home,
-                                                                                   nvmBins: nvm), home: home)
+                                            nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) },
+                                            runs: { Self.run($0, ["--version"], env: childEnv($0), home: home)?.0 == 0 }) {
+                if let (code, text) = Self.run(codex, ["login", "status"], env: childEnv(codex), home: home) {
+                    result = ChatGPTPlan.classify(exitCode: code, output: text)
+                } else {
+                    result = .unknown
+                }
             } else {
                 result = .missing
             }
@@ -81,22 +89,25 @@ extension AppState {
         }
     }
 
-    private static func loginStatus(_ codex: String, env: [String: String], home: String) -> ChatGPTPlan.SignIn {
+    /// Exit code and combined output of one Codex command, or nil when it did
+    /// not start or took over 10 seconds.
+    private static func run(_ codex: String, _ args: [String], env: [String: String],
+                            home: String) -> (Int32, String)? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: codex)
-        p.arguments = ["login", "status"]
+        p.arguments = args
         p.environment = env  // trimmed: no keys, trusted PATH folders only
         p.currentDirectoryURL = URL(fileURLWithPath: home)
         let out = Pipe()
         p.standardOutput = out
         p.standardError = out
         p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return .unknown }
+        do { try p.run() } catch { return nil }
         let deadline = Date().addingTimeInterval(10)
         while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if p.isRunning { p.terminate(); return .unknown }
+        if p.isRunning { p.terminate(); return nil }
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return ChatGPTPlan.classify(exitCode: p.terminationStatus, output: text)
+        return (p.terminationStatus, text)
     }
 }
 
