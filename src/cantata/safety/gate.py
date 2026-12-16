@@ -549,7 +549,13 @@ class SafetyGate:
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
     async def risk(
-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str = "",
+        targets: Sequence[dict] = (),
+        typed_after_click: bool = False,
     ) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
@@ -586,12 +592,14 @@ class SafetyGate:
             # The keyword heuristic cannot see the screen. With an element it
             # knows what is pressed or typed into (button "Send"), so the
             # action alone decides and "send Bob the report" does not make
-            # every element step ask. A pixel click, `press return` or plain
-            # typing says nothing about its target: then the task decides,
-            # so a click that may hit Send or Pay in a send/pay task asks.
-            # Space and Return keep the task too even with a known focus:
-            # Return in a compose box sends ("send Bob the report").
-            answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+            # every element step ask. A pixel click, and text typed where
+            # such a click put the cursor, are judged by themselves too:
+            # reading the task made every click in a "submit an application"
+            # task ask. Space and Return, and typing with no click behind it,
+            # keep the task, even with a known focus: Return in a compose box
+            # sends ("send Bob the report").
+            by_task = is_focus_key(cmd) or (not what and cmd.verb not in ("click", "double") and not typed_after_click)
+            answers = await self.fallback.decide([question], text=text if by_task else action)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
@@ -608,6 +616,7 @@ class SafetyGate:
         under: str = "",
         targets: Sequence[dict] = (),
         held: Iterable[str] = (),
+        typed_after_click: bool = False,
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -617,7 +626,9 @@ class SafetyGate:
         Space and Return); element commands carry their own. `under`: the
         same as plain text (`button "Delete selected"`). `held`: keys earlier
         planned lines hold down. Space or Return with no named focus asks:
-        the gate cannot tell a search field from a Send button."""
+        the gate cannot tell a search field from a Send button.
+        `typed_after_click`: typed text lands where a pixel click on an
+        unnamed spot put the cursor; it runs unless its own words are risky."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -625,9 +636,16 @@ class SafetyGate:
             why = self.fast_allow(cmd, held)
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+            score, ms, backend = await self.risk(cmd, frame, context, under, targets, typed_after_click)
             floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            if (
+                not floor
+                and presses_focus(cmd)
+                and not typed_after_click
+                and not command_element(cmd)
+                and not targets
+                and not under
+            ):
                 floor = "the focused element is unknown"
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it

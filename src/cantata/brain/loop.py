@@ -248,6 +248,9 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        # Focus is unknown because a pixel click landed where the table names
+        # nothing: the model clicked there to type, so typing goes ahead.
+        self._clicked_unnamed = False
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
@@ -400,6 +403,7 @@ class Brain:
         planned at stream time as if it would: drop the focus it planned."""
         if moves_focus(cmd):
             self._focus = None
+            self._clicked_unnamed = False
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -555,6 +559,7 @@ class Brain:
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             out += self._focused()
         targets = [e for e in out if e]
+        typed_after_click = v == "type" and not targets and self._clicked_unnamed
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -571,6 +576,8 @@ class Brain:
             self._planned_held.discard(a["key"])
         if moves_focus(cmd):
             self._client_stale = True
+            if v != "type":
+                self._clicked_unnamed = v in ("click", "double") and not targets
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
                 # line break) can move focus to a control the brain cannot
@@ -587,7 +594,10 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        return {"targets": targets, "held": held}
+        out = {"targets": targets, "held": held}
+        if typed_after_click:
+            out["typed_after_click"] = True
+        return out
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
