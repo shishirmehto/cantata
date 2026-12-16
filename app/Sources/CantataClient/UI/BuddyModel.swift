@@ -149,6 +149,7 @@ public final class BuddyModel: ObservableObject {
 
     /// Done, an error or a denied confirmation ends: show what the brain is doing.
     public func showBrainLabel() {
+        guard stateReset == nil else { return }  // Done, an error or Paused keeps its 4 s
         let b = brainShown
         set(state: b.state, text: b.text)
     }
@@ -165,7 +166,12 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// The Cue stays out of sight while Cantata rests.
-    public var cueShown: Bool { visible && (state != .idle || bubble != nil || confirm != nil) }
+    public var cueShown: Bool {
+        // The user's own transcript never expires, so only a spoken answer keeps the Cue up.
+        let speaking = bubble?.style == .say
+        let pointing = flight != nil || (holdUntil.map { Self.now < $0 } ?? false)
+        return visible && (state != .idle || speaking || confirm != nil || pointing)
+    }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state

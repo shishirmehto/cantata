@@ -133,4 +133,30 @@ import Testing
         m.advance(pointer: .zero, now: BuddyModel.now + 5)
         #expect(!m.cueShown)
     }
+
+    @Test func aTranscriptLeftFromLiveDoesNotKeepTheCueUp() {
+        let m = BuddyModel()
+        m.transcript("that is all, thanks")  // the user's words never expire
+        #expect(!m.cueShown)
+        m.say("Done.")
+        #expect(m.cueShown)
+    }
+
+    @Test func cueStaysOnAGuidePointForItsHold() {
+        let m = BuddyModel()
+        m.point(to: CGPoint(x: 300, y: 300))
+        m.set(state: .idle)
+        #expect(m.cueShown)
+        m.advance(pointer: .zero, now: BuddyModel.now + 30)
+        #expect(!m.cueShown)
+    }
+
+    @Test func liveErrorIsNotWipedWhenLiveEnds() {
+        let m = BuddyModel()
+        m.microphoneOpen = true
+        m.showError("No Live key")
+        m.microphoneOpen = false
+        m.showBrainLabel()  // endLive
+        #expect(m.state == .error)
+    }
 }

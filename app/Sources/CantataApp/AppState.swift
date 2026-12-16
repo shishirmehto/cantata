@@ -552,6 +552,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        overlay.model.forgetBrain()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
@@ -698,6 +699,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && self.listening {  // ⌃Space pressed while Live was going off
+                self.overlay.model.microphoneOpen = true
+                self.overlay.model.set(state: .listening)
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text

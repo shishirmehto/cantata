@@ -654,7 +654,7 @@ public final class ClientSession {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.microphoneOpen = l.on
-                if l.on { overlay?.model.set(state: .listening) } else { overlay?.model.showBrainLabel() }
+                if l.on { overlay?.model.set(state: .listening) } else if overlay?.model.state == .listening { overlay?.model.showBrainLabel() }
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
