@@ -41,8 +41,10 @@ BrainStartsTask == pending /\ brain = "Listening" /\ pending' = FALSE /\ brain' 
 \* Session.listen: "No speech heard" and other audio errors (session.py:429)
 BrainHearsNothing == pending /\ pending' = FALSE /\ cue' = "error" /\ outcome' = FALSE
                      /\ UNCHANGED <<mic, brain>>
-\* Session.listen while the frame guard has tripped: nothing is sent (session.py:436)
-BrainIgnoresSpeech == pending /\ pending' = FALSE /\ outcome' = FALSE /\ UNCHANGED <<mic, brain, cue>>
+\* AppState.stopListening with no brain connected: the speech goes nowhere
+\* (app/Sources/CantataApp/AppState.swift:874)
+YouReleaseTalkOffline == mic = "ptt" /\ mic' = "closed" /\ outcome' = FALSE
+                         /\ cue' = (IF Fixed THEN "error" ELSE "thinking") /\ UNCHANGED <<brain, pending>>
 \* dispatch: label("Working") (src/cantata/server/dispatch.py:140)
 BrainActs == brain = "Thinking" /\ brain' = "Working"
              /\ cue' = Shown("Working")
@@ -66,7 +68,7 @@ YouStopLive == mic = "live" /\ mic' = "closed" /\ cue' = "idle" /\ outcome' = FA
                /\ UNCHANGED <<brain, pending>>
 
 Next == YouPressTalk \/ YouReleaseTalk \/ BrainStartsTask \/ BrainHearsNothing
-        \/ BrainIgnoresSpeech \/ BrainActs \/ TaskEnds("done") \/ TaskEnds("error")
+        \/ YouReleaseTalkOffline \/ BrainActs \/ TaskEnds("done") \/ TaskEnds("error")
         \/ CueResets \/ YouStartLive \/ YouStopLive
 
 Spec == Init /\ [][Next]_vars

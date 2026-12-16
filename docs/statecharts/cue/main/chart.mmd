@@ -22,21 +22,21 @@ stateDiagram-v2
   s0 --> s1: you start Live
   s0 --> s2: you hold #8963;Space
   s1 --> s3: you stop Live
-  s2 --> s4: you let go
+  s2 --> s4: you let go, no brain connected or you let go
   s3 --> s1: you start Live
   s3 --> s2: you hold #8963;Space
+  s4 --> s2: you hold #8963;Space
   s4 --> s5: no speech heard
-  s4 --> s4: the brain drops the speech or the brain starts your task
+  s4 --> s4: the brain starts your task
   s5 --> s2: you hold #8963;Space
   s5 --> s3: 4 s later
-  s4 --> s2: you hold #8963;Space
   s4 --> s0: the task ends
   s4 --> s6: the brain acts
   s2 --> s7: the brain acts
   s6 --> s0: the task ends
   s6 --> s2: you hold #8963;Space
   s7 --> s2: the task ends
-  s7 --> s4: you let go
+  s7 --> s4: you let go, no brain connected or you let go
   s5 --> s0: the task ends
   s5 --> s6: the brain acts
   s0 --> s5: no speech heard

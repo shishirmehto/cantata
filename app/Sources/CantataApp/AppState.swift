@@ -876,7 +876,11 @@ final class AppState: ObservableObject {
         mic.stop()
         listening = false
         overlay.model.microphoneOpen = false
-        session?.endAudio()
+        guard let session, status == .connected else {
+            overlay.model.showError(status == .connecting ? "Still connecting, try again" : "Not connected, try again")
+            return
+        }
+        session.endAudio()
         overlay.model.set(state: .thinking)
     }
 

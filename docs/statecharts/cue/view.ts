@@ -2,7 +2,7 @@ const cue: Record<string, string> = { idle: "Cue hidden", listening: "Listening"
 const mic: Record<string, string> = { closed: "", ptt: " (⌃Space held)", live: " (Live on)" };
 const words: Record<string, string> = {
   YouPressTalk: "you hold ⌃Space", YouReleaseTalk: "you let go", BrainStartsTask: "the brain starts your task",
-  BrainHearsNothing: "no speech heard", BrainIgnoresSpeech: "the brain drops the speech", BrainActs: "the brain acts",
+  BrainHearsNothing: "no speech heard", YouReleaseTalkOffline: "you let go, no brain connected", BrainActs: "the brain acts",
   TaskEnds: "the task ends", CueResets: "4 s later", YouStartLive: "you start Live", YouStopLive: "you stop Live",
 };
 export const title = "What the Cue next to your pointer shows";
