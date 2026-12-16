@@ -17,8 +17,19 @@ public final class UserInputTap {
     let clock: SessionClock
     var tap: CFMachPort?
     var source: CFRunLoopSource?
+    /// What the system tap calls back with, retained while the tap runs.
+    var context: Unmanaged<Context>?
+
+    /// Holds the tap weakly, so an event the run loop already queued finds
+    /// nothing instead of a freed tap.
+    final class Context {
+        weak var owner: UserInputTap?
+        init(_ owner: UserInputTap) { self.owner = owner }
+    }
 
     public init(clock: SessionClock) { self.clock = clock }
+
+    deinit { stop() }
 
     public static let mask: CGEventMask = {
         let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
@@ -67,10 +78,10 @@ public final class UserInputTap {
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
     public func start() -> Bool {
-        let ref = Unmanaged.passUnretained(self).toOpaque()
+        let ctx = Unmanaged.passRetained(Context(self))
         let cb: CGEventTapCallBack = { _, type, event, refcon in
-            guard let refcon else { return Unmanaged.passUnretained(event) }
-            let me = Unmanaged<UserInputTap>.fromOpaque(refcon).takeUnretainedValue()
+            guard let refcon, let me = Unmanaged<Context>.fromOpaque(refcon).takeUnretainedValue().owner
+            else { return Unmanaged.passUnretained(event) }
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) }
             } else if let o = UserInputTap.observe(type, event, time: me.clock.now()) {
@@ -79,12 +90,14 @@ public final class UserInputTap {
             return Unmanaged.passUnretained(event)
         }
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                        eventsOfInterest: Self.mask, callback: cb, userInfo: ref)
+                                        eventsOfInterest: Self.mask, callback: cb, userInfo: ctx.toOpaque())
         else {
+            ctx.release()
             error = "cannot create the input tap (grant Accessibility or Input Monitoring)"
             return false
         }
         tap = t
+        context = ctx
         source = CFMachPortCreateRunLoopSource(nil, t, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
@@ -92,9 +105,16 @@ public final class UserInputTap {
     }
 
     public func stop() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
+        if let t = tap {
+            CGEvent.tapEnable(tap: t, enable: false)
+            CFMachPortInvalidate(t)
+        }
         if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
         tap = nil
         source = nil
+        // The callback runs on the main run loop, so release its context
+        // there, after any event already being handled.
+        if let c = context { DispatchQueue.main.async { c.release() } }
+        context = nil
     }
 }
