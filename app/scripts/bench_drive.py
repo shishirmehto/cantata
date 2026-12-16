@@ -98,7 +98,9 @@ def quit_app(name: str) -> None:
 
 def calc_display() -> str:
     """The keypad's 'Edit field' value, read from the AX tree (the layout changed in recent macOS)."""
-    out = subprocess.run([str(CLIENT), "ax", "--app", "Calculator", "--depth", "12"], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        [str(CLIENT), "ax", "--app", "Calculator", "--depth", "12"], capture_output=True, text=True
+    ).stdout
     m = re.search(r"'Edit field' value='([^']*)'", out)
     return m.group(1) if m else ""
 
