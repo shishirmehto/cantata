@@ -354,7 +354,7 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
+        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 10  // a time-out means no: give the user time to answer
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true

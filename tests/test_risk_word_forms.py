@@ -173,7 +173,9 @@ def test_the_name_floor_leaves_them_alone(name):
 # task) and only the task description varies. Each case runs with no decider
 # configured and with a decider that times out; the offline check answers
 # both times.
-CLICK = "click 10 10"
+# Typed text with no click behind it says nothing about its target, so the
+# offline check reads the task. (A pixel click is judged by what it hits.)
+CLICK = 'type "ok"'
 TIMEOUT_BACKEND = "local (decider failed: TimeoutError)"
 
 
