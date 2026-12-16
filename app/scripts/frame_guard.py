@@ -62,7 +62,9 @@ def main(argv):
         return 1
     frac = lit_outside_rects(jpeg, [rect])
     if frac > MAX_LIT_OUTSIDE:
-        print(f"frame_guard: frame {size[0]}x{size[1]} is {frac:.1%} lit outside the app window {rect}; refusing to continue")
+        print(
+            f"frame_guard: frame {size[0]}x{size[1]} is {frac:.1%} lit outside the app window {rect}; refusing to continue"
+        )
         return 1
     print(f"frame_guard: frame {size[0]}x{size[1]} shows only the app window {rect} ({frac:.1%} lit outside)")
     return 0
