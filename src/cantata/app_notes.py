@@ -13,13 +13,18 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 try:
     import fcntl
-except ImportError:  # Windows: no flock; the atomic replace still keeps the file whole
+except ImportError:  # Windows: msvcrt.locking takes flock's place
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 FILE_NAME = "app-notes.json"
 MAX_APPS = 10
@@ -73,6 +78,32 @@ def _check_line(line: str) -> str:
     if len(line) > MAX_CHARS:
         raise AppNotesError(f"a note is at most {MAX_CHARS} characters")
     return line
+
+
+def _win_lock(fd: int) -> None:
+    """Block until this process holds the first byte of `fd` (Windows).
+    LK_LOCK gives up after about ten seconds, so keep asking."""
+    while True:
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            continue
+
+
+def _replace(tmp: str, path: Path) -> None:
+    """os.replace, waiting out a reader on Windows. Readers take no lock, and
+    Windows refuses to replace a file another process has open."""
+    for _ in range(50):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            time.sleep(0.02)
+    os.replace(tmp, path)
 
 
 class AppNotes:
@@ -136,21 +167,24 @@ class AppNotes:
     @contextmanager
     def _locked(self):
         """One writer at a time (the app and a terminal can both change notes):
-        an exclusive flock on a lock file next to the notes for the whole
-        read-modify-write. Where flock is missing (Windows) writes still go
-        through a unique temp file and an atomic replace, so the file stays
-        whole; only a simultaneous change could be lost there."""
+        an exclusive lock on a lock file next to the notes for the whole
+        read-modify-write: flock, or msvcrt.locking on its first byte on
+        Windows. Without it, Windows writers raced and os.replace failed with
+        Access is denied while another writer was replacing the same file."""
         # Private like the rest of the data folder (tasks, control endpoint).
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if fcntl is None:
-            yield
-            return
         fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                _win_lock(fd)
             yield
         finally:
-            os.close(fd)  # closing releases the lock
+            if fcntl is None and msvcrt is not None:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            os.close(fd)  # closing releases a flock
 
     def _write(self, notes: dict[str, list[str]]) -> None:
         """Replace the file atomically. Call with the lock held."""
@@ -162,7 +196,7 @@ class AppNotes:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
                 json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            _replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
