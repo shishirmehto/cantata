@@ -10,7 +10,7 @@ Unit tests and CI prove the parts. This skill proves the running app: it launche
 Everything runs through one helper:
 
 ```sh
-.claude/skills/verify-cantata/verify.sh            # pre-merge: doctor build selftest render guide background update
+.claude/skills/verify-cantata/verify.sh            # pre-merge: build doctor selftest render guide background update
 .claude/skills/verify-cantata/verify.sh doctor     # read-only health check, run it first when anything looks off
 .claude/skills/verify-cantata/verify.sh all        # pre-merge plus ui-shots (every window and overlay state)
 .claude/skills/verify-cantata/verify.sh selftest guide   # any list of suites
@@ -21,7 +21,7 @@ Each suite prints one line: `PASS`, `FAIL`, `BUSY` (another session is driving F
 ## Launch
 
 - `verify.sh build` builds this checkout: `CANTATA_CONFIG=debug app/scripts/bundle.sh` (Cantata.app and FixtureApp.app into `app/build/`), then `swift build` for `cantata-client` and `CantataApp`. Run it after every change to Swift code. The other suites use whatever is in `app/build/` and `app/.build/debug/`, so a stale build verifies old code.
-- The brain needs the repo venv (`.venv`, from `make venv`). Cantata.app finds `.venv/bin/python` on its own; `result.json` names the Python it used.
+- The brain needs this checkout's venv (`.venv`, from `make venv`). The self-test runs the brain of the checkout the app was built in (or the bundled one in a DMG build), never the one `brain.json` recorded for another install; `result.json` names the Python it used.
 - No suite needs an API key. The self-test uses the Demo model; the e2e scripts use the scripted fake planner (`fake:scripted`) and the local safety checker.
 - Ready means usable: the self-test waits for the Demo dry run to finish, and the e2e scripts wait for FixtureApp's search field over AX, not for a process to exist.
 
@@ -31,7 +31,7 @@ Each suite prints one line: `PASS`, `FAIL`, `BUSY` (another session is driving F
 
 - The builds and the venv exist.
 - `cantata-client doctor`: Screen Recording and Accessibility. macOS gives these to the app that runs the shell (Terminal, iTerm, or Claude), not to the binary. If a line is not `ok`, the doctor says to grant it in System Settings > Privacy & Security and to restart that app. You cannot grant it yourself: tell the user.
-- Port 8765: a brain there belongs to the user's running Cantata. No suite uses that port or its control socket.
+- Port 8765: a brain there belongs to the user's running Cantata. No suite starts a brain on it or sends it anything; `make doctor` only checks whether it is open.
 - Another drive: `/tmp/cantata-fixture.lock` held, or a FixtureApp already running.
 - The Space: when a full-screen app is in front, FixtureApp's window is not on screen and cannot be captured.
 
@@ -39,7 +39,7 @@ Each suite prints one line: `PASS`, `FAIL`, `BUSY` (another session is driving F
 
 - **One FixtureApp drive per Mac.** All worktrees and sessions share one desktop, and `--target-app FixtureApp` matches any FixtureApp by name. `app/scripts/fixture.sh` reruns the script under `lockf` on `/tmp/cantata-fixture.lock` (the kernel drops the lock when the script ends, so it is never stale), waits up to 5 minutes for another drive (`FIXTURE_LOCK_WAIT`), refuses (BUSY) when a FixtureApp it did not start is running, and kills only the PID it started. Never `pkill FixtureApp` by name: it is probably another session's.
 - **Ports.** The self-test picks a free port. Guide uses 8799 and Background 8798 (`E2E_PORT` overrides). Never 8765.
-- **Settings.** The self-test uses a throwaway defaults suite and turns history off. It reads no Keychain item. It never touches the user's settings, `~/.cantata` or `/Applications`. The updater e2e works in `.scratch/e2e-update` with stub apps and a fake GitHub on loopback.
+- **Settings.** The self-test uses a throwaway defaults suite and turns history off. It reads no Keychain item. It never touches the user's settings or `/Applications`. Its brain, like every brain, opens a control socket `~/.cantata/control-<port>.sock` on its own free port. The updater e2e works in `.scratch/e2e-update` with stub apps and a fake GitHub on loopback.
 - **Input.** Guide never acts. Background injects input only into FixtureApp and never moves the real pointer. The self-test sends plain gray frames and records nothing from the screen.
 - **What it cannot cover.** Real speech, a real model, the copy installed in `/Applications` and the first-launch permission prompts need a person. Say so in the PR rather than claim them.
 

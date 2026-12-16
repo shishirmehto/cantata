@@ -22,7 +22,7 @@ Preconditions:
 
 - **Dry run.** Run `verify.sh selftest`. `selftest/result.json` has `"ok": true`, `"demo": "done"`, `"disclosure_gate_held": true`, `"provider_spec": "fake:demo"` and `planned_steps` above 0.
 - **Gate.** In the same `result.json`, `disclosure_accepted_at_start` is `false` and `disclosure_gate_held` is `true`.
-- **Brain.** `brain_executable` is the repo venv's Python (or the bundled one in a DMG build), and `brain.log` starts with `brain python:`.
+- **Brain.** `brain_executable` is this checkout's `.venv/bin/python` (or `uv run` in this checkout, or the bundled Python in a DMG build), and `brain.log` starts with `brain python:`.
 - **Screens.** Look at `onboarding-model.png`, `onboarding-disclosure.png` and `onboarding-dry-run.png`.
 - **Every page.** Run `verify.sh render`. `render/onboarding/` holds 28 PNGs, light and dark, from `1-welcome` to `7-try-done`. Look at them.
 

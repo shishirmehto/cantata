@@ -12,7 +12,7 @@
 #   background  e2e_background.sh: Background mode types into FixtureApp through the safety gate
 #   update      e2e_update.sh: signed update, tampered releases refused, rollback
 #   shots       ui-shots.sh: overlay states and every window, light and dark (needs the screen)
-#   pre-merge   doctor build selftest render guide background update
+#   pre-merge   build doctor selftest render guide background update
 #   all         pre-merge, then shots
 #
 # Evidence goes to .scratch/verify/<run>/ (one folder per suite, plus summary.md);
@@ -103,6 +103,10 @@ EOF
 
 suite_build() {
   echo "== CANTATA_CONFIG=debug app/scripts/bundle.sh (Cantata.app and FixtureApp.app into app/build)"
+  if ! xcrun clang --version >/dev/null 2>&1 && xcrun clang --version 2>&1 | grep -q 'license'; then
+    echo "the Xcode license is not accepted (Xcode was updated?): the user runs 'sudo xcodebuild -license accept' in Terminal"
+    return 4
+  fi
   CANTATA_CONFIG=debug app/scripts/bundle.sh || { echo "bundle.sh failed"; return 1; }
   echo "== swift build: cantata-client and CantataApp (debug)"
   swift build --package-path app --product cantata-client || { echo "swift build cantata-client failed"; return 1; }
@@ -146,7 +150,7 @@ suite_background() { e2e e2e_background.sh "$1"; }
 suite_update() {
   app/scripts/e2e_update.sh
   rc=$?
-  cp "$ROOT/.scratch/e2e-update/"*.log "$1/" 2>/dev/null || true
+  cp "$ROOT/.scratch/e2e-update/"*.log "$ROOT/.scratch/e2e-update/"*.err "$1/" 2>/dev/null || true
   [ "$rc" = 0 ] || { echo "update e2e failed (exit $rc)"; return 1; }
 }
 
@@ -162,8 +166,8 @@ suite_shots() {
 SUITES=""
 for a in "$@"; do
   case "$a" in
-    pre-merge) SUITES="$SUITES doctor build selftest render guide background update" ;;
-    all) SUITES="$SUITES doctor build selftest render guide background update shots" ;;
+    pre-merge) SUITES="$SUITES build doctor selftest render guide background update" ;;
+    all) SUITES="$SUITES build doctor selftest render guide background update shots" ;;
     doctor|build|selftest|render|guide|background|update|shots) SUITES="$SUITES $a" ;;
     *) echo "unknown suite: $a" >&2; exit 64 ;;
   esac

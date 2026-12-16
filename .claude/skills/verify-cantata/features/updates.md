@@ -19,7 +19,7 @@ Preconditions:
 - `.venv` exists. No network: the feed is a fake GitHub on 127.0.0.1.
 
 - **Run.** `verify.sh update`. It runs `app/scripts/e2e_update.sh` with two ad-hoc signed stub apps in `.scratch/e2e-update`.
-- **Proof.** The last log line is `PASS N checks in Ts`, and `update/` holds the fake server's and the updater's logs.
+- **Proof.** `update/log.txt` ends with `PASS N checks in Ts`. On a pass the script deletes `.scratch/e2e-update`; on a failure it keeps it, and the suite copies its logs into `update/`.
 
 ## Gotchas
 
