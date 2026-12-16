@@ -552,6 +552,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        overlay.model.forgetBrain()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
@@ -690,6 +691,7 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
+            self.overlay.model.forgetBrain()
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
         }
@@ -697,6 +699,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && self.listening {  // ⌃Space pressed while Live was going off
+                self.overlay.model.microphoneOpen = true
+                self.overlay.model.set(state: .listening)
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -831,6 +837,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
+        overlay.model.microphoneOpen = true
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -840,9 +847,10 @@ final class AppState: ObservableObject {
         live = false
         liveDetail = nil
         mic.stop()
+        overlay.model.microphoneOpen = false
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
-        overlay.model.set(state: .idle)
+        overlay.model.showBrainLabel()  // a typed task can outlive Live
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
@@ -862,6 +870,7 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
+            overlay.model.microphoneOpen = true
             overlay.model.set(state: .listening)
         } catch {
             overlay.model.showError("Microphone unavailable")
@@ -872,7 +881,12 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
+        overlay.model.microphoneOpen = false
+        guard let session, status == .connected else {
+            overlay.model.showError(status == .connecting ? "Still connecting, try again" : "Not connected, try again")
+            return
+        }
+        session.endAudio()
         overlay.model.set(state: .thinking)
     }
 

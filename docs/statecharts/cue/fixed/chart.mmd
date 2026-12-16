@@ -1,0 +1,40 @@
+---
+title: "What the Cue next to your pointer shows"
+---
+stateDiagram-v2
+  s0: Cue hidden
+  s1: Listening (Live on)
+  s2: Listening (#8963;Space held)
+  s3: Error
+  s4: Thinking
+  s5: Done
+  s6: Working
+  s7: Working (#8963;Space held)
+  [*] --> s0
+  s0 --> s1: you start Live
+  s0 --> s2: you hold #8963;Space
+  s1 --> s0: you stop Live
+  s2 --> s3: you let go, no brain connected
+  s2 --> s4: you let go
+  s3 --> s0: 4 s later
+  s3 --> s2: you hold #8963;Space
+  s4 --> s3: no speech heard or the task ends
+  s4 --> s5: the task ends
+  s4 --> s2: you hold #8963;Space
+  s4 --> s6: the brain acts
+  s5 --> s0: 4 s later
+  s5 --> s2: you hold #8963;Space
+  s2 --> s7: the brain acts
+  s6 --> s5: the task ends
+  s6 --> s3: the task ends or no speech heard
+  s6 --> s2: you hold #8963;Space
+  s3 --> s4: 4 s later or the brain starts your task
+  s3 --> s5: the task ends
+  s3 --> s6: the brain acts or 4 s later
+  s7 --> s2: the task ends
+  s7 --> s3: you let go, no brain connected
+  s7 --> s4: you let go
+  s5 --> s3: no speech heard
+  s5 --> s4: the brain starts your task
+  s0 --> s3: no speech heard
+  s0 --> s4: the brain starts your task

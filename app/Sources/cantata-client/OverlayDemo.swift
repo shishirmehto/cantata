@@ -52,6 +52,7 @@ enum OverlayDemo {
         keep.append(overlay)
         let m = overlay.model
         m.followPointer = false
+        m.microphoneOpen = true  // as if the talk keys were held
 
         // Stage geometry in Quartz points.
         let mainH = CGDisplayBounds(CGMainDisplayID()).height

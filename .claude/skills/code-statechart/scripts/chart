@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Usage: chart docs/statecharts/<name>
+# Runs pstack's statechart on every *.cfg in the folder (main.cfg, fixed.cfg, ...)
+# and renders each chart.mmd to chart.svg. Output goes to <folder>/<cfg name>/.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git rev-parse --show-toplevel)
+dir=$(cd "$1" && pwd)
+"$here/setup" >/dev/null
+statechart=$(ls -d "$HOME"/.claude/plugins/cache/cursor-plugins/pstack/*/skills/statechart/scripts/statechart 2>/dev/null | sort -V | tail -1)
+[ -n "$statechart" ] || { echo "pstack is not installed: run /plugin install pstack@cursor-plugins" >&2; exit 2; }
+export TLA2TOOLS="$root/.tools/tlaplus/tla2tools.jar"
+export JAVA="${JAVA:-$(command -v java)}"
+spec=$(ls "$dir"/*.tla | head -1)
+cd "$dir"
+for cfg in *.cfg; do
+  out="${cfg%.cfg}"
+  rm -rf "$out"
+  status=0
+  "$statechart" "$spec" --config "$cfg" --view view.ts --out "$out" >/dev/null || status=$?
+  [ "$status" -le 1 ] || { echo "$cfg: statechart exited $status" >&2; exit "$status"; }
+  rm -f "$out/tlc.out"
+  node "$here/render.mjs" "$out/chart.mmd"
+  echo "$cfg: $(sed -n 3p "$out/report.md")"
+  grep '^## .* breaks$' "$out/report.md" | sed 's/^## /  /' || true
+  if grep -q '^## Rules not checked' "$out/report.md"; then
+    echo "$cfg: TLC stopped early, see $out/report.md" >&2; exit 1
+  fi
+done

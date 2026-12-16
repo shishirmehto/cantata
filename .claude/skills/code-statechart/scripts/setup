@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Installs TLC and Pele into the repo's git-ignored .tools/ folder. Idempotent.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+tools="$root/.tools"
+mkdir -p "$tools/tlaplus" "$tools/pele"
+jar="$tools/tlaplus/tla2tools.jar"
+[ -s "$jar" ] || curl -sSLf -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+if [ ! -d "$tools/pele/node_modules/pele" ]; then
+  (cd "$tools/pele" && { [ -f package.json ] || npm init -y >/dev/null; } && npm install --silent pele@1.9.0)
+fi
+echo "TLC: $jar"
+echo "Pele: $tools/pele/node_modules/pele"

@@ -104,6 +104,10 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var followPointer = true
+    /// Push to talk held or Live on.
+    public var microphoneOpen = false
+    /// The brain's last computer.label.updated.
+    var brainLabel: (label: String, detail: String?) = ("", nil)
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -127,9 +131,46 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    /// The brain names its rest state "Listening" whether or not the microphone is open.
     public func setLabel(_ label: String, detail: String? = nil) {
-        let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        brainLabel = (label, detail)
+        if label == BuddyState.paused.word {
+            set(state: .paused, text: label)  // shown for 4 s, then the Cue hides
+            return
+        }
+        // A task ends with Done or an error, then the brain rests at once:
+        // those stay up until their own reset.
+        if stateReset != nil && (brainShown.state == .idle || brainShown.state == .listening) { return }
+        showBrainLabel()
+    }
+
+    /// The brain is gone: its last label no longer says what Cantata is doing.
+    public func forgetBrain() { brainLabel = ("", nil) }
+
+    /// Done, an error or a denied confirmation ends: show what the brain is doing.
+    public func showBrainLabel() {
+        guard stateReset == nil else { return }  // Done, an error or Paused keeps its 4 s
+        let b = brainShown
+        set(state: b.state, text: b.text)
+    }
+
+    var brainShown: (state: BuddyState, text: String) {
+        let (label, detail) = brainLabel
+        var s = BuddyState(label: label)
+        switch s {
+        case .listening where !microphoneOpen, .paused: s = .idle  // the brain at rest
+        case .waiting where confirm == nil: return (.working, BuddyState.working.word)  // asked, now answered
+        default: break
+        }
+        return (s, s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+    }
+
+    /// The Cue stays out of sight while Cantata rests.
+    public var cueShown: Bool {
+        // The user's own transcript never expires, so only a spoken answer keeps the Cue up.
+        let speaking = bubble?.style == .say
+        let pointing = flight != nil || (holdUntil.map { Self.now < $0 } ?? false)
+        return visible && (state != .idle || speaking || confirm != nil || pointing)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
@@ -142,7 +183,7 @@ public final class BuddyModel: ObservableObject {
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
-        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        stateReset = (s == .error || s == .done || s == .paused) ? Self.now + 4 : nil
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
@@ -166,7 +207,7 @@ public final class BuddyModel: ObservableObject {
         guard let c = confirm else { return }
         confirm = nil
         onConfirm?(c.id, approved)
-        set(state: approved ? .working : .idle)
+        if approved { set(state: .working) } else { showBrainLabel() }
     }
 
     public func hoverConfirm(_ inside: Bool) {
@@ -302,7 +343,7 @@ public final class BuddyModel: ObservableObject {
         } else {
             p.shake = 0
         }
-        if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
+        if let r = stateReset, t > r { stateReset = nil; showBrainLabel() }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }

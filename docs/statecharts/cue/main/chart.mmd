@@ -1,0 +1,54 @@
+---
+title: "What the Cue next to your pointer shows"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks CueHiddenAtRest or ListeningOnlyWhenMicOpen or OutcomeShown
+    lg1: Breaks CueHiddenAtRest or NoStuckThinking in some cases
+    lg2: Path to the CueHiddenAtRest or ListeningOnlyWhenMicOpen or NoStuckThinking or OutcomeShown bug
+  }
+  class lg0 breaks
+  class lg1 mayBreak
+  class lg2 bugPath
+  s0: Listening
+  s1: Listening (Live on)
+  s2: Listening (#8963;Space held)
+  s3: Cue hidden
+  s4: Thinking
+  s5: Error
+  s6: Working
+  s7: Working (#8963;Space held)
+  [*] --> s0
+  s0 --> s1: you start Live
+  s0 --> s2: you hold #8963;Space
+  s1 --> s3: you stop Live
+  s2 --> s4: you let go, no brain connected or you let go
+  s3 --> s1: you start Live
+  s3 --> s2: you hold #8963;Space
+  s4 --> s2: you hold #8963;Space
+  s4 --> s5: no speech heard
+  s4 --> s4: the brain starts your task
+  s5 --> s2: you hold #8963;Space
+  s5 --> s3: 4 s later
+  s4 --> s0: the task ends
+  s4 --> s6: the brain acts
+  s2 --> s7: the brain acts
+  s6 --> s0: the task ends
+  s6 --> s2: you hold #8963;Space
+  s7 --> s2: the task ends
+  s7 --> s4: you let go, no brain connected or you let go
+  s5 --> s0: the task ends
+  s5 --> s6: the brain acts
+  s0 --> s5: no speech heard
+  s0 --> s4: the brain starts your task
+  s6 --> s5: no speech heard
+  s3 --> s0: the task ends
+  s3 --> s6: the brain acts
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 breaks
+  class s0 bugPath
+  class s2 bugPath
+  class s3 mayBreak
+  class s4 mayBreak
+  class s4 bugPath
