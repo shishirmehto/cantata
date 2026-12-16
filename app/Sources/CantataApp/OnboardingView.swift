@@ -305,7 +305,7 @@ struct OnboardingView: View {
     // MARK: - 2. Model
 
     enum ModelKind { case chatgpt, openai, other, local, demo }
-    static let otherProviders = ["Anthropic", "OpenRouter", "Gemini", BrainLaunch.autoName]
+    static let otherProviders = ["Anthropic", "Claude Code", "OpenRouter", "Gemini", BrainLaunch.autoName]
 
     var kind: ModelKind {
         switch state.provider {
@@ -378,6 +378,10 @@ struct OnboardingView: View {
                 if kind == .other {
                     OBSegments(label: "Provider", options: Self.otherProviders.map { ($0, $0) },
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
+                }
+                if chosen.vendor == "claude-code" {
+                    Text(chosen.keyHint + ". Anthropic's terms allow signing in to your own unmodified Claude Code; an API key stays the safer default.")
+                        .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 if chosen.vendor == "auto" {
                     Text(chosen.keyHint + ". Paste your Anthropic, OpenAI and Gemini keys in Settings > Models.")
