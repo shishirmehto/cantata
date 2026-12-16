@@ -845,7 +845,7 @@ final class AppState: ObservableObject {
         overlay.model.microphoneOpen = false
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
-        overlay.model.set(state: .idle)
+        overlay.model.showBrainLabel()  // a typed task can outlive Live
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.

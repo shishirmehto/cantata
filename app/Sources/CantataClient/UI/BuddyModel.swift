@@ -148,7 +148,7 @@ public final class BuddyModel: ObservableObject {
     public func forgetBrain() { brainLabel = ("", nil) }
 
     /// Done, an error or a denied confirmation ends: show what the brain is doing.
-    func showBrainLabel() {
+    public func showBrainLabel() {
         let b = brainShown
         set(state: b.state, text: b.text)
     }

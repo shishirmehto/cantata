@@ -17,3 +17,19 @@ import Testing
     #expect(state.overlay.model.state == .error)
     #expect(!state.listening)
 }
+
+/// Live off while a typed task runs: the task goes on, so the Cue shows it.
+@MainActor
+@Test func liveOffWhileATaskRunsKeepsTheCueOnTheTask() {
+    let suite = "ai.gistly.cantata.app.live-off-task-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.live = true
+    state.overlay.model.microphoneOpen = true
+    state.overlay.model.setLabel("Working", detail: "Typing in Search")
+    state.endLive(notify: false)
+    #expect(state.overlay.model.state == .working)
+    #expect(state.overlay.model.cueShown)
+}
