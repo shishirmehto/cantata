@@ -137,7 +137,8 @@ build-clients:
 
 # ---------------------------------------------------------------- CI gate (CONTRIBUTING.md: The merge gate)
 # `make ci` runs what CI runs, in this order, and stops at the first problem.
-# Each CI job runs one of the ci-* targets below (Windows jobs run the same
+# Each CI job runs one of the ci-* targets below (the one macOS job runs
+# several in turn; Windows jobs run the same
 # pytest and cargo commands directly, since this Makefile uses .venv/bin).
 # Tools are pinned and checksum-verified into .tools/ by scripts/ci/tools.sh;
 # Rust comes from rustup's pinned toolchain, never a Homebrew cargo on PATH.
