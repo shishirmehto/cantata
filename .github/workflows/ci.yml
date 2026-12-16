@@ -1,7 +1,13 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# macos, gitleaks, audit, workflows, leak-scan, dependency-review.
+#
+# Every macOS check runs in the one `macos` job. GitHub's hosted macOS (arm64)
+# runners are scarce: a free account gets at most 5 at once, and jobs that wait
+# too long are cancelled with "not acquired by Runner of type hosted". Five
+# macOS jobs per run (four here, one in CodeQL) left jobs cancelled on most
+# runs, so this workflow asks for one macOS runner, not four.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -62,7 +68,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
     steps:
@@ -91,7 +96,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
     defaults:
@@ -168,27 +172,12 @@ jobs:
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
 
-  swift:
-    name: swift
+  # Python, Rust, Swift and the clean install on one Mac, in that order (the
+  # install writes the app's settings, so it goes last). One runner, see the top.
+  macos:
+    name: macos
     runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain
-        run: |
-          sw_vers
-          swift --version
-      - name: swift build and swift test
-        run: make ci-swift
-
-  # A clean Mac, the way a user starts: one command, then the doctor. CI only:
-  # it writes the app's settings, so `make ci` never runs it on a dev machine.
-  install:
-    name: install
-    runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -196,6 +185,22 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+      - name: Python tests with coverage (floor)
+        run: make ci-python
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+      - name: Clippy (warnings are errors) and every client test, end to end with the real brain
+        run: make ci-rust
+      - name: swift build and swift test
+        run: make ci-swift
+      # A clean Mac, the way a user starts: one command, then the doctor. CI only:
+      # it writes the app's settings, so `make ci` never runs it on a dev machine.
       - name: One-command install (brain and Cantata.app, debug build)
         run: scripts/install.sh --debug
       - name: Doctor runs
@@ -213,7 +218,6 @@ jobs:
           name: self-test
           path: ${{ runner.temp }}/self-test
           if-no-files-found: warn
-          retention-days: 14
 
   gitleaks:
     name: gitleaks
