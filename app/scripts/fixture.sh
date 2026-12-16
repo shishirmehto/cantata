@@ -45,10 +45,16 @@ fixture_start() {
     echo "BUSY: a FixtureApp this run did not start is running (pid $(echo $stray)); it may be another session's drive. Not killing it." >&2
     exit 3
   fi
-  # Started directly, not with `open`, so this run owns the PID. FixtureApp
-  # never activates itself, so the frontmost app stays frontmost.
-  "$APP/build/FixtureApp.app/Contents/MacOS/FixtureApp" >"$LOG/fixture.log" 2>&1 &
-  FIXTUREPID=$!
+  # `open -g` keeps the frontmost app frontmost (a binary started from a
+  # shell comes to the front). No FixtureApp ran before, and the lock keeps
+  # other drives out, so the newest FixtureApp is the one this run opened.
+  open -g -n -o "$LOG/fixture.log" --stderr "$LOG/fixture.log" "$APP/build/FixtureApp.app"
+  tries=0
+  until FIXTUREPID="$(pgrep -nx FixtureApp)"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 40 ]; then echo "FixtureApp did not start (10 s)" >&2; exit 1; fi
+    sleep 0.25
+  done
   tries=0
   until "$CANTATA_CLIENT" locate --app FixtureApp --id search-field --in-app-frame >/dev/null 2>&1; do
     tries=$((tries + 1))

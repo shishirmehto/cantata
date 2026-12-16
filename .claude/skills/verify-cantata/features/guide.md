@@ -27,4 +27,3 @@ Preconditions:
 
 - With a full-screen app in front, FixtureApp's window is off screen: UNREACHABLE, not a product bug.
 - Another session that runs an older e2e script kills every FixtureApp by name. A log line `capture stopped: the target app exited` mid-run means that happened: rerun when the Mac is quiet.
-- Known failure, 2026-12-16 (main at 8aeabb6): the point snaps to `id=search-field`, but the overlay lands with `labels []`, not `["Search here"]`, on two runs, one with no other drive on the Mac. Until that is fixed this suite fails on purpose.
