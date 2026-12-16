@@ -1265,12 +1265,13 @@ def _argv_text(arg: str) -> str:
     locale such as GBK whose text can also be valid UTF-8 keeps its reading."""
     import codecs
 
-    raw = os.fsencode(arg)
     broken = any("\udc80" <= ch <= "\udcff" for ch in arg)
     if not broken and codecs.lookup(sys.getfilesystemencoding()).name != "iso8859-1":
         return arg
     try:
-        return raw.decode("utf-8")
+        # fsencode can fail too: glibc's GBK reads byte 0x80 as the euro sign,
+        # which Python's gbk codec cannot encode back.
+        return os.fsencode(arg).decode("utf-8")
     except UnicodeError:
         return arg
 
