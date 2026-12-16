@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from cantata.audio import read_wav
+from cantata.audio.app_names import Apps
 from cantata.audio.sources import resample
 from cantata.audio.utterance import clean_transcript, heard_speech, is_stop
 from cantata.config import Config
@@ -324,14 +325,16 @@ def test_noise_starts_nothing_and_the_session_still_answers(name, offline, whisp
 
 
 def test_a_very_fast_speaker_does_not_crash_the_session(offline, whisper, monkeypatch):  # noqa: F811
-    """Check 5: whisper mishears a 480 wpm request; it is planned like any
-    other request (push to talk is addressed to Cantata) and nothing breaks."""
+    """Check 5: whisper mishears a 480 wpm request; the misheard app name is
+    corrected, it is planned like any other request (push to talk is addressed
+    to Cantata) and nothing breaks."""
     whisper.text = RECORDED["en_fast"]
+    monkeypatch.setattr("cantata.audio.app_names.installed_apps", lambda: Apps(user=[], system=["Notes"]))
 
     async def body(c, created, planner):
         await c.speak("en_fast")
         assert (await c.wait(finished, 10))["data"]["state"] == "done"
-        assert c.of("task.updated")[0]["title"] == RECORDED["en_fast"]
+        assert c.of("task.updated")[0]["title"] == "Open the Notes picture and tie it Hello."
         assert c.of("error") == []
 
     wire(local("en"), body, monkeypatch)

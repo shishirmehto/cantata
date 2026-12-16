@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..audio import app_names
 from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
@@ -435,6 +436,10 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 await self.stop()
                 return
+            # Speech mishears app names ("cloud" for Claude): fix them against the installed apps.
+            text, renamed = app_names.fix(text)
+            for heard, name in renamed:
+                log(f'speech: corrected app name "{heard}" -> "{name}"')
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
