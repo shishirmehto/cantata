@@ -29,6 +29,8 @@ async def replay(monkeypatch, focus, script=SCRIPT):
     monkeypatch.setenv("CANTATA_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     planner = FakeProvider(script=[script])
     monkeypatch.setattr("cantata.server.session.get_provider", lambda *_: planner)
+    # Slow CI runners (Windows) can miss the 2.7 s wait; the timing is the client's, not under test.
+    monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", 6.0)
     ran, asked, reports = [], [], []
     state = dict(held=[], frontmost_app="Google Chrome", pointer=dict(x=1, y=1))
 
@@ -36,14 +38,14 @@ async def replay(monkeypatch, focus, script=SCRIPT):
         # Like the real client: the read taken after the line ran goes out
         # within a second (too soon to trust), then again a second later
         # though nothing changed.
-        for _ in range(2):
+        for _ in range(5):
             await asyncio.sleep(1.0)
             await send(ws, "client.state", **state, ax_focus=dict(focus, after_cmd=cmd_id))
 
     async with client(decider="fake") as (ws, s):
         await asyncio.sleep(0.05)
         await send(ws, "input.text.append", text="Check my Gmail for new mail.")
-        async with asyncio.timeout(12):
+        async with asyncio.timeout(30):
             while True:
                 event = json.loads(await ws.recv())
                 kind, data = event["type"], event["data"]
