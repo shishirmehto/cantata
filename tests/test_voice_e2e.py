@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from cantata.audio import read_wav
+from cantata.audio.app_names import Apps
 from cantata.audio.sources import resample
 from cantata.audio.utterance import clean_transcript, heard_speech, is_stop
 from cantata.config import Config
@@ -327,6 +328,8 @@ def test_a_very_fast_speaker_does_not_crash_the_session(offline, whisper, monkey
     """Check 5: whisper mishears a 480 wpm request; it is planned like any
     other request (push to talk is addressed to Cantata) and nothing breaks."""
     whisper.text = RECORDED["en_fast"]
+    # "the Note picture" is no app name, even next to Notes.
+    monkeypatch.setattr("cantata.audio.app_names.installed_apps", lambda: Apps(user=[], system=["Notes"]))
 
     async def body(c, created, planner):
         await c.speak("en_fast")
