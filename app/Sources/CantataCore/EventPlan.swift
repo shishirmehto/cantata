@@ -128,6 +128,16 @@ public enum EventPlanner {
             var chunk = ""
             var units = 0
             for ch in text {
+                // A newline is the Return key. Posted as a unicode string, Chrome's
+                // address bar and many text fields drop it, so a typed URL never loads.
+                if ch == "\n" || ch == "\r\n" || ch == "\r" {
+                    if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
+                    chunk = ""
+                    units = 0
+                    evs.append(OSEvent(.keyDown, key: "return", flags: f))
+                    evs.append(OSEvent(.keyUp, key: "return", flags: f))
+                    continue
+                }
                 let u = ch.utf16.count
                 if units + u > typeChunk {
                     evs.append(OSEvent(.unicode, flags: f, text: chunk))
