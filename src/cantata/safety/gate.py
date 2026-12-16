@@ -125,6 +125,7 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # element (the table element of the last `focus #N` / `type #N`, and the
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
+UNKNOWN_FOCUS = "the focused element is unknown"  # the floor when nothing names what Space or Return presses
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 
 
@@ -146,6 +147,11 @@ CHORD_MODIFIERS = {"cmd", "control", "option"}
 
 def has_line_break(text: str) -> bool:
     return any(ch in LINE_BREAKS for ch in text)
+
+
+def ends_in_one_return(text: str) -> bool:
+    """One line break, a newline or carriage return, and only at the end."""
+    return len(text) > 1 and text[-1] in "\n\r" and not has_line_break(text[:-1])
 
 
 def presses_focus(cmd: Command) -> bool:
@@ -447,8 +453,10 @@ class SafetyGate:
                 self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
             ):
                 return Verdict("deny", "dangerous shell text")
-            if has_line_break(text):
+            if has_line_break(text) and not ends_in_one_return(text):
                 # Typing this presses Return mid-text in whatever app has focus.
+                # One Return at the end (`type "https://mail.google.com\n"`)
+                # is `press return` after the text: the focus check judges it.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS
             if mods:
@@ -599,7 +607,11 @@ class SafetyGate:
             # password typed in a log-in task asks), and so do Space and
             # Return, even with a known focus: Return in a compose box sends
             # ("send Bob the report").
-            by_task = is_focus_key(cmd) or (not what and cmd.verb not in ("click", "double"))
+            by_task = (
+                is_focus_key(cmd)
+                or (cmd.verb in TEXT_VERBS and has_line_break(cmd.args["text"]))
+                or (not what and cmd.verb not in ("click", "double"))
+            )
             answers = await self.fallback.decide([question], text=text if by_task else action)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
@@ -648,11 +660,11 @@ class SafetyGate:
                 and not targets
                 and not under
             ):
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".

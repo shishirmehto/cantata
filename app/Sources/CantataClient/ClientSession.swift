@@ -147,6 +147,9 @@ public final class ClientSession {
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    var lastStateSent = Date.distantPast
+    var focusReads = 0  // focus reads finished
+    var sentFocusReads = 0  // focus reads finished when the last state went out
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
@@ -590,6 +593,7 @@ public final class ClientSession {
                 DispatchQueue.main.async {
                     self?.lastFocus = f
                     self?.lastFocusAfter = after
+                    self?.focusReads &+= 1
                     self?.readingFocus = false
                 }
             }
@@ -601,8 +605,17 @@ public final class ClientSession {
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
-        guard coarse != lastState else { return }
+        // Unchanged, it still goes out once a second with a focus read taken
+        // since the last one sent: the brain trusts a focus report only once
+        // it arrives 1.2 s after the line that moved focus, and typing into
+        // the focused field changes nothing here. A read that hangs is never
+        // sent again as if it were new.
+        let now = Date()
+        let heartbeat = now.timeIntervalSince(lastStateSent) >= 1 && focusReads != sentFocusReads
+        guard coarse != lastState || heartbeat else { return }
         lastState = coarse
+        lastStateSent = now
+        sentFocusReads = focusReads
         var data = (try? JSONValue.from(s)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)

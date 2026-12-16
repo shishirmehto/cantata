@@ -182,9 +182,13 @@ def test_a_tab_inside_typed_text_then_a_space_asks():
     "brk", ["\x03", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\n", "\r"]
 )
 def test_every_line_break_in_typed_text_asks(brk):
-    cmd = Command("type", {"text": f"hi{brk}"}, 'type "hi"', 0)
+    cmd = Command("type", {"text": f"hi{brk}there"}, 'type "hi"', 0)
     v = asyncio.run(SafetyGate(FakeDecider({"risk": 0})).check(cmd))
     assert v.action == "confirm" and v.reason == "multiline text presses Return", repr(brk)
+    # At the end, a line break is Return pressed on whatever has focus: unknown here, so it asks.
+    cmd = Command("type", {"text": f"hi{brk}"}, 'type "hi"', 0)
+    v = asyncio.run(SafetyGate(FakeDecider({"risk": 0})).check(cmd))
+    assert v.action == "confirm", repr(brk)
 
 
 # ------------------------------------------------ F6: typing under held modifiers
