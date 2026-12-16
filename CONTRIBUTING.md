@@ -22,6 +22,16 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+## Before merging: drive the app
+
+`make ci` proves the parts. Before a pull request merges, also prove the running app:
+
+```sh
+.claude/skills/verify-cantata/verify.sh
+```
+
+It builds this checkout, then runs the app's self-test (onboarding, the disclosure gate and the Demo dry run), renders every onboarding screen, drives Guide and Background mode against FixtureApp, and runs the updater end to end. It needs no API key and never touches your settings, your running Cantata's brain or `/Applications`. Evidence and a `summary.md` go to `.scratch/verify/`. Paste the summary into the pull request, and name every suite that did not pass. The skill's [SKILL.md](.claude/skills/verify-cantata/SKILL.md) and [feature map](.claude/skills/verify-cantata/features/README.md) say what each suite proves and what still needs a person. CI runs the self-test on a clean Mac in the `install` job.
+
 ## The merge gate: `make ci`
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
