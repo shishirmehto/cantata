@@ -29,7 +29,11 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo":
+        case "popover", "popover-demo", "popover-answer":
+            if name == "popover-answer" {  // a long spoken answer, as the brain sends one
+                state.answer = "Your task is unclear. Should I type 'the project is job search' into the focused field, "
+                    + "or open the Cantata project and search it for job applications?"
+            }
             if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
                 state.provider = "Demo"
                 state.model = "demo"
