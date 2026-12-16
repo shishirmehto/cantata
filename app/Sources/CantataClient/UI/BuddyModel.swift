@@ -104,6 +104,8 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var followPointer = true
+    /// Push to talk held or Live on.
+    public var microphoneOpen = false
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -127,10 +129,18 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    /// The brain names its rest state "Listening" whether or not the microphone is open.
     public func setLabel(_ label: String, detail: String? = nil) {
-        let s = BuddyState(label: label)
+        var s = BuddyState(label: label)
+        if s == .listening && !microphoneOpen { s = .idle }
+        // A task ends with Done or an error, then the brain rests at once:
+        // those stay up until their own reset.
+        if s == .idle && stateReset != nil { return }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
+
+    /// The Cue stays out of sight while Cantata rests.
+    public var cueShown: Bool { visible && (state != .idle || bubble != nil || confirm != nil) }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
