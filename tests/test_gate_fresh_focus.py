@@ -20,14 +20,14 @@ SCRIPT = 'press cmd+t\ntype "https://mail.google.com"\npress return\ndone "opene
 OMNIBOX = dict(role="AXTextField", title="Address and search bar")
 
 
-async def replay(monkeypatch, focus):
+async def replay(monkeypatch, focus, script=SCRIPT):
     """Run the Gmail turn with the fake planner. After each command the
     client answers like the real one: a client.state whose `ax_focus` (the
     `focus` given, None for no report) was read after that command ran,
     1.3 s later. Every confirmation is refused. Returns (lines run,
     confirmations)."""
     monkeypatch.setenv("CANTATA_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
-    planner = FakeProvider(script=[SCRIPT])
+    planner = FakeProvider(script=[script])
     monkeypatch.setattr("cantata.server.session.get_provider", lambda *_: planner)
     ran, asked, reports = [], [], []
     state = dict(held=[], frontmost_app="Google Chrome", pointer=dict(x=1, y=1))
@@ -58,8 +58,8 @@ async def replay(monkeypatch, focus):
                     return ran, asked
 
 
-def run(monkeypatch, focus):
-    return asyncio.run(replay(monkeypatch, focus))
+def run(monkeypatch, focus, script=SCRIPT):
+    return asyncio.run(replay(monkeypatch, focus, script))
 
 
 def test_return_into_the_address_bar_runs_once_the_client_reports_it(monkeypatch):
@@ -86,3 +86,17 @@ def test_return_onto_a_reported_button_with_a_plain_name_still_asks(monkeypatch)
 def test_return_onto_an_unnamed_button_still_asks(monkeypatch):
     ran, asked = run(monkeypatch, dict(role="AXButton", title=""))
     assert len(asked) == 1 and "press return" not in ran
+
+
+# Live, 2026-12-17: `press cmd+l`, then the URL typed with its Return.
+TYPED_RETURN = 'open "Google Chrome"\npress cmd+l\ntype "https://mail.google.com\\n"\ndone "opened"\n'
+
+
+def test_a_url_typed_with_its_return_into_the_address_bar_runs(monkeypatch):
+    ran, asked = run(monkeypatch, OMNIBOX, TYPED_RETURN)
+    assert asked == [] and ran[:3] == ['open "Google Chrome"', "press cmd+l", 'type "https://mail.google.com\\n"']
+
+
+def test_a_url_typed_with_its_return_and_no_report_asks(monkeypatch):
+    ran, asked = run(monkeypatch, None, TYPED_RETURN)
+    assert len(asked) == 1 and not any(line.startswith("type") for line in ran)

@@ -149,6 +149,11 @@ def has_line_break(text: str) -> bool:
     return any(ch in LINE_BREAKS for ch in text)
 
 
+def ends_in_one_return(text: str) -> bool:
+    """One line break, a newline or carriage return, and only at the end."""
+    return len(text) > 1 and text[-1] in "\n\r" and not has_line_break(text[:-1])
+
+
 def presses_focus(cmd: Command) -> bool:
     """Space or Return reaching whatever has focus: `press`/`hold` of the
     key, or typed text with a space or a line break in it."""
@@ -448,8 +453,10 @@ class SafetyGate:
                 self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
             ):
                 return Verdict("deny", "dangerous shell text")
-            if has_line_break(text):
+            if has_line_break(text) and not ends_in_one_return(text):
                 # Typing this presses Return mid-text in whatever app has focus.
+                # One Return at the end (`type "https://mail.google.com\n"`)
+                # is `press return` after the text: the focus check judges it.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS
             if mods:
