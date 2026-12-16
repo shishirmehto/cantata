@@ -768,6 +768,7 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            timing.extra["deny_reason"] = verdict.reason
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()

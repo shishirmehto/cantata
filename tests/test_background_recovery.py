@@ -290,3 +290,11 @@ def test_copy_grammar():
     assert g.args == dict(x=640, y=400, w=320, h=200) and g.raw == "copy 640 400 320 200"
     # Only the app client lists it; the terminal runner cannot copy.
     assert "copy X Y W H" not in system_prompt(platform="macos")
+
+
+def test_a_stop_names_the_command_and_why():
+    from cantata.server.dispatch import stop_reason
+
+    assert stop_reason("click", "no_window", None) == "click failed (no_window)"
+    assert stop_reason("press", None, "payment action") == "press was refused by the safety check: payment action"
+    assert stop_reason("type", None, None) == "type was refused by the safety check"

@@ -73,6 +73,14 @@ def stale(cmd, frame, latest, now):
     return pixels(frame) != pixels(latest)
 
 
+def stop_reason(verb: str, error: str | None, deny_reason: str | None) -> str:
+    """Why a run stopped on a command, in words the user and brain.log can act on.
+    Names the verb only: the whole line can hold typed text."""
+    if error:
+        return f"{verb} failed ({error})"
+    return f"{verb} was refused by the safety check" + (f": {deny_reason}" if deny_reason else "")
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -388,7 +396,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(stop_reason(cmd.verb, error, timing.extra.get("deny_reason")))
         elif cmd.verb in MUTATING:
             self._recoveries = 0
 
