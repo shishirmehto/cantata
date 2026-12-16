@@ -75,3 +75,14 @@ def test_return_onto_a_reported_delete_button_still_asks(monkeypatch):
 def test_return_with_no_report_still_asks(monkeypatch):
     ran, asked = run(monkeypatch, None)
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
+
+
+def test_return_onto_a_reported_button_with_a_plain_name_still_asks(monkeypatch):
+    # Return presses a button: Discard in "Discard draft?" has no risky word.
+    ran, asked = run(monkeypatch, dict(role="AXButton", title="Discard", context="Discard draft?"))
+    assert asked == ['press return (button "Discard")'] and "press return" not in ran
+
+
+def test_return_onto_an_unnamed_button_still_asks(monkeypatch):
+    ran, asked = run(monkeypatch, dict(role="AXButton", title=""))
+    assert len(asked) == 1 and "press return" not in ran

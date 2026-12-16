@@ -822,10 +822,22 @@ class Brain:
                 # "https://mail.google.com"`, `press return` in one turn), so
                 # nothing named the focus then. Those lines have run: judge
                 # the focus the client reports now (the address bar, or a
-                # Delete button) instead of asking about an unknown one.
+                # Delete button) instead of asking about an unknown one. Only
+                # a text field runs without asking, as a planned focus does
+                # (`_plan`): Return on a button presses it, and a word list
+                # cannot tell Discard or Replace from Search.
                 if reported := await self._fresh_focus():
                     held_now = frozenset(self.gate.held)
-                    assessed = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_now)
+                    again = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_now)
+                    if again.action == "allow" and reported.get("role") not in TEXT_ROLES:
+                        again = Verdict(
+                            "confirm",
+                            f"target is {element_describe(reported)}",
+                            again.risk,
+                            again.decision_ms,
+                            again.backend,
+                        )
+                    assessed = again
             verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
