@@ -1259,10 +1259,18 @@ def _running_apps() -> list[tuple[str, str]]:
 def _argv_text(arg: str) -> str:
     """Cantata.app passes UTF-8 arguments, but Python decodes argv with the
     locale's encoding. Under a C or Latin-1 locale on Linux, "réponds" then
-    arrives as surrogates or mojibake and fails the plain-text check. Read the
-    raw bytes as UTF-8 when they are; keep the locale's reading otherwise."""
+    arrives as surrogates or mojibake and fails the plain-text check. Reread
+    the raw bytes as UTF-8 only when the locale's reading is surely wrong:
+    it left undecodable bytes, or it is Latin-1, which accepts any byte. A
+    locale such as GBK whose text can also be valid UTF-8 keeps its reading."""
+    import codecs
+
+    raw = os.fsencode(arg)
+    broken = any("\udc80" <= ch <= "\udcff" for ch in arg)
+    if not broken and codecs.lookup(sys.getfilesystemencoding()).name != "iso8859-1":
+        return arg
     try:
-        return os.fsencode(arg).decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeError:
         return arg
 

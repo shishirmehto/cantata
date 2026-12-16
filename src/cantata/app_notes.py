@@ -92,18 +92,18 @@ def _win_lock(fd: int) -> None:
             continue
 
 
-def _replace(tmp: str, path: Path) -> None:
-    """os.replace, waiting out a reader on Windows. Readers take no lock, and
-    Windows refuses to replace a file another process has open."""
+def _retry_on_windows(change) -> None:
+    """Run `change`, waiting out a reader on Windows. Readers take no lock,
+    and Windows refuses to replace or delete a file another process has open."""
     for _ in range(50):
         try:
-            os.replace(tmp, path)
+            change()
             return
         except PermissionError:
             if os.name != "nt":
                 raise
             time.sleep(0.02)
-    os.replace(tmp, path)
+    change()
 
 
 class AppNotes:
@@ -196,14 +196,14 @@ class AppNotes:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
                 json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
-            _replace(tmp, self.path)
+            _retry_on_windows(lambda: os.replace(tmp, self.path))
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
 
     def _unlink(self) -> None:
         try:
-            self.path.unlink()
+            _retry_on_windows(self.path.unlink)
         except FileNotFoundError:
             pass
 
