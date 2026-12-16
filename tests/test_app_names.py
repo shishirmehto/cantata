@@ -41,8 +41,14 @@ MAC = Apps(
         "Figma",
         "Slack",
         "Safari",
+        "Docker",
+        "Manus",
+        "Pages",
+        "Cantata",
+        "Conductor",
+        "Microsoft Excel",
     ],
-    system=["Clock", "Home", "FindMy", "Preview", "Phone", "Chess", "Tips", "Siri"],
+    system=["Clock", "Home", "FindMy", "Preview", "Phone", "Chess", "Tips", "Siri", "Books", "News"],
 )
 
 
@@ -56,7 +62,6 @@ MAC = Apps(
         ("Ask cloud to summarize this page", "Ask Claude to summarize this page"),
         ("Open cloud desktop app.", "Open Claude desktop app."),
         ("Open the Cloud Code Next Tor application.", "Open the Claude Code Next Tor application."),
-        ("In the Cloud Text top actually.", "In the Claude Text top actually."),
         ("Cloud Code Next Tor", "Claude Code Next Tor"),
         ("Open Ghostie", "Open Ghostty"),
         ("Open Gosti", "Open Ghostty"),
@@ -118,6 +123,30 @@ def test_instant_commands_and_first_words_stay_next_to_system_apps(heard):
         "open the file in Preview",  # a name stops before "in": "file in" is no Phone
         "open teams",  # a word of Microsoft Teams, not Termius
         "Quick Claude.",  # the misheard "quit" is not swallowed into the name
+        # Ordinary words after open and close are no near-miss app (review of PR 13).
+        "open the door",  # not Docker
+        "close this tab",  # not Tips
+        "open this",
+        "open the trash",  # not Termius
+        "open the menu",  # not Manus
+        "open the page",  # not Pages
+        "close the box",  # not Books: a sound match takes only the user's apps
+        "open box",
+        "open new tab",  # not News
+        "open new window",
+        "close the chat",  # not Cantata
+        "close the call with Dr Patel",  # not Claude Duet, and no word lost
+        "open the code editor",  # not Conductor
+        "open Microsoft Outlook",  # not Microsoft Excel
+        # Text to type or search is the user's, word for word.
+        'type "open cloud" into the search box',
+        "write open cloud in the notes",
+        "search for open cloud storage",
+        # The start of a request is a name only before an app word.
+        "cloud storage is almost full",
+        "Cloud backups failed, check them",
+        "in the cloud save the file",
+        "In the Cloud Text top actually.",  # lost to keep the two above: "text" is no app word
         "Open Casa",  # "ks" is too short a sound to stand for Chess
     ],
 )
@@ -128,10 +157,7 @@ def test_ordinary_words_stay_next_to_the_apps_on_a_mac(heard):
 @pytest.mark.parametrize(
     "heard, expected",
     [
-        ("Open Clok", "Open Clock"),  # a strong slot takes the apps macOS ships too
-        ("Open Microsoft Team", "Open Microsoft Teams"),  # a word of a name starts a longer one
         ("Cloud Code Next Tor", "Claude Code Next Tor"),
-        ("In the Cloud Text top actually.", "In the Claude Text top actually."),
         ("Ask cloud to summarize this page", "Ask Claude to summarize this page"),
         ("Switch to Cloud and start a new chat.", "Switch to Claude and start a new chat."),
     ],
@@ -164,4 +190,6 @@ def test_a_spoken_request_starts_with_the_corrected_name(monkeypatch, capsys):
             await until(ws, "task.updated", title="Open Claude", state="done")
 
     asyncio.run(run())
-    assert 'speech: corrected app name "cloud" -> "Claude"' in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert 'speech: corrected a misheard app name to "Claude"' in err
+    assert "cloud" not in err  # the heard words are the user's speech: never logged

@@ -13,14 +13,18 @@ The on-device speech model has no vocabulary hook, so it writes a name as the
 words it sounds like: "cloud" for Claude, "Ghostie" for Ghostty, "X Code".
 Only a name slot is rewritten, so "upload it to the cloud" stays as it is. A
 slot is the words right after open, launch, quit, close or "switch to", where a
-name almost always follows. Words after ask, tell, "go to", an "in" that starts
-the request, and the start of the request itself are weak slots: ordinary words
-follow them as often, so they take only a perfect match and only the user's own
-apps ("click" is not Clock, "him" is not Home). A name never runs into the next
-trigger word ("the file in Preview" holds no Phone). A slot that already holds
-an installed name is left alone, and so is a lone word of one: "teams" is
-Microsoft Teams, not Termius. A request the instant grammar reads as anything
-but open (a click, typing, a scroll, a key press) names no app and is left
+name almost always follows; after ask, tell or "go to", or after "the", only
+the user's own apps count ("tell him" is not Home). The start of the request
+is a slot only right before code, desktop, app or application ("Cloud Code
+..."), so "cloud storage is full" stays.
+
+A name matches only whole: spelled the same without spaces ("chat GPT"), or,
+for the user's own apps, the same consonants ("cloud" and Claude are both
+"kld"), or a known mishearing ("Claw"). Near misses are never taken: they turn
+ordinary words into apps ("door" into Docker, "this" into Tips). A slot that
+already holds an installed name, or a word of one ("teams"), is left alone. A
+request the instant grammar reads as anything but open, or one that starts
+with type, write, search or say, carries the user's own words and is left
 alone.
 """
 
@@ -28,7 +32,6 @@ from __future__ import annotations
 
 import re
 import sys
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
@@ -54,8 +57,14 @@ _TRIGGERS = {
     ("in",): "start",  # "save it in the cloud" names no app
 }
 _ENDS = {"and", "then", "to"}  # a name never runs past these
+# Mishearings the skeleton misses, by the app's key.
+_SOUNDS_LIKE = {"claude": ("claw", "clawed")}
+# A request that starts with these carries text to type or search: left alone.
+_VERBATIM = {"type", "write", "search", "say", "enter", "dictate", "spell"}
+# A weak slot at the start of the request names an app only before these
+# ("Cloud Code ...", "Cloud desktop"), or at its end: "cloud storage is full" stays.
+_APP_WORDS = {"code", "desktop", "app", "application"}
 _WORD = re.compile(r"\w+(?:['’-]\w+)*")
-ACCEPT = 0.8  # least score a strong slot takes; a weak slot takes only 1.0
 
 
 class Apps(NamedTuple):
@@ -100,16 +109,17 @@ def _skeleton(key: str) -> str:
     return re.sub(r"(.)\1+", r"\1", s)
 
 
-def _score(heard: str, app: str) -> float:
-    """0 to 1: the better of how alike the spellings and the skeletons are.
-    Each counts only when both start with the same letter (Sigma is not
-    Figma), the skeleton only when the app's has three letters or more
-    (two-letter skeletons such as Chess "ks" match too much)."""
+def _match(heard: str, app: str) -> int:
+    """2: spelled the same ("chat GPT", ChatGPT); 1: sounds the same ("cloud",
+    Claude; "Gosti", Ghostty), or a known mishearing ("Claw", Claude); 0: no.
+    Only whole matches count: near misses turn ordinary words into apps ("door"
+    into Docker, "this" into Tips), and a skeleton under three letters is too
+    common to say anything ("box" is not Books)."""
     a, b = _key(heard), _key(app)
-    sa, sb = _skeleton(a), _skeleton(b)
-    spelled = SequenceMatcher(None, a, b).ratio() if a[:1] == b[:1] else 0.0
-    sounded = SequenceMatcher(None, sa, sb).ratio() if sa[:1] == sb[:1] and len(sb) >= 3 else 0.0
-    return max(spelled, sounded)
+    if a == b:
+        return 2
+    sb = _skeleton(b)
+    return int((len(sb) >= 3 and _skeleton(a) == sb) or a in _SOUNDS_LIKE.get(b, ()))
 
 
 def _trigger(low: list[str], i: int) -> tuple[str, ...] | None:
@@ -117,20 +127,26 @@ def _trigger(low: list[str], i: int) -> tuple[str, ...] | None:
     return next((t for t in _TRIGGERS if tuple(low[i : i + len(t)]) == t), None)
 
 
-def _slots(low: list[str]) -> list[tuple[int, bool]]:
-    """(first word, strong) of each name slot in the lower-case words: after
+def _slots(low: list[str]) -> list[tuple[int, str]]:
+    """(first word, kind) of each name slot in the lower-case words: after
     each trigger and one optional "the", and at the start unless a trigger
-    starts the request."""
-    slots = [] if _trigger(low, 0) else [(0, False)]
+    starts the request. Kind: "strong", "weak", "start" (the request's first
+    words), or "the" (after an article: only the user's apps, so "close the
+    box" is not Books)."""
+    slots = [] if _trigger(low, 0) else [(0, "start")]
     for i in range(len(low)):
         if (t := _trigger(low, i)) and (i == 0 or _TRIGGERS[t] != "start"):
             end = i + len(t)
-            slots.append((end + (end < len(low) and low[end] == "the"), _TRIGGERS[t] == "strong"))
+            the = end < len(low) and low[end] == "the"
+            kind = "start" if _TRIGGERS[t] == "start" else "the" if the else _TRIGGERS[t]
+            slots.append((end + the, kind))
     return slots
 
 
 def fix(text: str, apps: Apps | None = None) -> tuple[str, list[tuple[str, str]]]:
     if (intent := instant.match(text)) and intent.kind != "open":
+        return text, []
+    if (first_word := _WORD.match(text.strip())) and first_word[0].lower() in _VERBATIM:
         return text, []
     user, system = installed_apps() if apps is None else apps
     names = {a.lower() for a in user + system}
@@ -141,7 +157,7 @@ def fix(text: str, apps: Apps | None = None) -> tuple[str, list[tuple[str, str]]
     low = [w[0].lower() for w in words]
     longest = max((max(3, len(a.split()) + 1) for a in every), default=0)
     found = []  # (first word, last word, app name)
-    for first, strong in _slots(low):
+    for first, kind in _slots(low):
         if first >= len(words) or (found and first <= found[-1][1]):
             continue  # no words left, or inside the name just replaced
         spans = []  # (last word, heard)
@@ -157,14 +173,13 @@ def fix(text: str, apps: Apps | None = None) -> tuple[str, list[tuple[str, str]]
         for last, heard in spans:
             if heard.lower() in parts:
                 continue  # a word of an installed name: the open fallback has it
-            for app in every if strong else mine:
-                score = _score(heard, app)
-                rank = (_key(heard) == _key(app), score, first - last)  # exact first; ties: the fewest words
-                if (
-                    last - first < max(3, len(app.split()) + 1)
-                    and score >= (ACCEPT if strong else 1.0)
-                    and (best is None or rank > best[0])
-                ):
+            if kind == "start" and last + 1 < len(low) and low[last + 1] not in _APP_WORDS:
+                continue  # "cloud storage is full" names no app
+            for app in every if kind == "strong" else mine:
+                rank = (_match(heard, app), first - last)  # spelled first; ties: the fewest words
+                if rank[0] == 1 and app not in user:
+                    continue  # a sound match only to the user's own apps: "box" is not Books
+                if rank[0] and last - first < max(3, len(app.split()) + 1) and (best is None or rank > best[0]):
                     best = (rank, last, app)
         if best:
             found.append((first, best[1], best[2]))

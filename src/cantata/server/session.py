@@ -438,8 +438,8 @@ class Session:
                 return
             # Speech mishears app names ("cloud" for Claude): fix them against the installed apps.
             text, renamed = app_names.fix(text)
-            for heard, name in renamed:
-                log(f'speech: corrected app name "{heard}" -> "{name}"')
+            for _, name in renamed:
+                log(f'speech: corrected a misheard app name to "{name}"')  # never the heard words
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
