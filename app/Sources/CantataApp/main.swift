@@ -148,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let screen = w.screen
         let notch = screen.flatMap { CommandBox.notch(leftArea: $0.auxiliaryTopLeftArea, rightArea: $0.auxiliaryTopRightArea) }
         let menuBar = screen.map { CommandBox.menuBar(screen: $0.frame, visibleFrame: $0.visibleFrame,
-                                                      thickness: NSStatusBar.system.thickness) }
+                                                      thickness: max($0.safeAreaInsets.top, NSStatusBar.system.thickness)) }
         return CommandBox.presentation(button: frame, visible: w.occlusionState.contains(.visible),
                                        menuBar: menuBar, notch: notch)
     }
@@ -256,8 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if popover.isShown {
             popover.performClose(nil)
-        } else if commandPanel?.isVisible == true {
-            commandPanel?.close()
+        } else if let p = commandPanel, p.isVisible, p.isOnActiveSpace {  // one on another Space comes here instead
+            p.close()
         } else {
             openCommandBox()
         }
