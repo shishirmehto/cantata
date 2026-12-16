@@ -25,6 +25,13 @@ import Testing
         let nvm = ["/h/.nvm/versions/node/v20.0.0/bin", "/h/.nvm/versions/node/v24.1.0/bin"]
         #expect(ChatGPTPlan.find(path: "", home: home, nvmBins: nvm, cwd: "/w", isTrusted: { $0.hasPrefix("/h/.nvm") }) ==
                 "/h/.nvm/versions/node/v24.1.0/bin/codex")
+        // A newer copy that does not run (missing platform binary) is skipped.
+        let broken = "/h/.nvm/versions/node/v24.1.0/bin/codex"
+        #expect(ChatGPTPlan.find(path: "", home: home, nvmBins: nvm, cwd: "/w", isTrusted: { $0.hasPrefix("/h/.nvm") },
+                                 runs: { $0 != broken }) == "/h/.nvm/versions/node/v20.0.0/bin/codex")
+        // When none runs, the first trusted copy is still reported.
+        #expect(ChatGPTPlan.find(path: "", home: home, nvmBins: nvm, cwd: "/w", isTrusted: { $0.hasPrefix("/h/.nvm") },
+                                 runs: { _ in false }) == broken)
         // An earlier PATH folder does not shadow a usual install.
         #expect(ChatGPTPlan.find(path: "/early", home: home, cwd: "/w",
                                  isTrusted: { $0 == "/early/codex" || $0 == "/h/.local/bin/codex" }) == "/h/.local/bin/codex")

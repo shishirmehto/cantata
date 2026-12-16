@@ -264,6 +264,7 @@ class Brain:
         self.decider = decider
         self.ring = ring
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
+        self._routed = False  # auto: has picked a model for this task (`_route`)
         self.executor = executor
         self.gate = gate
         self.clock = clock
@@ -999,11 +1000,50 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def _route(self) -> None:
+        """auto: picks the model for the next turn; the prompt follows its coordinate space."""
+        route = getattr(self.provider, "route", None)
+        if route is None:
+            return
+        route(self.task or "")
+        before, self.space = self.space, coordinate_space(self.provider, self.cfg.coordinate_space)
+        first, self._routed = not self._routed, True
+        if before != self.space and not first:
+            # Coordinates written so far (hints, earlier lines, feedback) are
+            # in the old space: drop them from hints, and say so for the rest.
+            hints = [re.sub(r" at -?\d+ -?\d+$", "", h) for h in self.hints]
+            if hints == self.hints and not self.confirmed:
+                return  # nothing with coordinates was written yet
+            self.hints = hints
+            grid = "a 0-1000 grid" if self.space == NORM1000 else "screenshot pixels"
+            self.feedback.append(
+                f"Another model takes over here: coordinates written earlier in this task used another scale. "
+                f"Write every X Y in {grid} from now on."
+            )
+
+    async def _turn_routed(self, turn: int) -> tuple[int, bool]:
+        """A turn, redone once per auto: member when the models of its
+        coordinate space failed before writing (providers/auto.RouteAgain)."""
+        from ..providers.auto import RouteAgain
+
+        tries = len(getattr(self.provider, "members", ()))
+        feedback, extra = list(self.feedback), list(self.extra_images)
+        while True:
+            try:
+                return await self._turn(turn)
+            except RouteAgain as exc:
+                tries -= 1
+                if tries <= 0:
+                    raise
+                self.print(f"{exc}; routing this turn to another model")
+                self.feedback, self.extra_images = list(feedback), list(extra)
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
+        self._route()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -1389,6 +1429,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._route()  # before anything reads self.space (ground_target hints)
         start = self.clock.now()
         if self.tasks.active() is None:
             self.tasks.add(task, activate=True)
@@ -1436,7 +1477,7 @@ class Brain:
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], 0
             changes0 = getattr(self.ring, "changes", None)
-            turn_task = asyncio.create_task(self._turn(turn))
+            turn_task = asyncio.create_task(self._turn_routed(turn))
             if early is not None:
                 try:
                     p = await early

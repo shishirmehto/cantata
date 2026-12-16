@@ -331,6 +331,22 @@ Run `cantata serve` with the app connected and the MCP server drives the app thr
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+| `auto:` | every model you connected, one picked per task (below). In the app: Settings > Models > Auto |
+
+### Auto: several models at once
+
+`--provider auto:` uses every model in `auto_members` that is connected here: a key for Anthropic, OpenAI or Gemini, and the Codex CLI for your ChatGPT plan. Members without one are skipped. Each task goes to the model that suits it:
+
+| Task | Example | Tried in this order |
+|---|---|---|
+| Quick UI step (six words or fewer) | "open Safari", "scroll down" | Gemini, OpenAI, ChatGPT plan, Claude |
+| Code, terminal, git, editors | "run the tests in the terminal" | ChatGPT plan, OpenAI, Claude, Gemini |
+| Writing | "reply to Dana's email" | Claude, ChatGPT plan, OpenAI, Gemini |
+| Anything else | "find a flight to Lisbon" | Claude, ChatGPT plan, OpenAI, Gemini |
+
+If a model fails before it writes anything (an error, a rate limit, Codex signed out), the same step goes to the next model, and the failed one sits out two minutes. Change the members in `~/.config/cantata/config.toml`, for example `auto_members = ["anthropic:claude-sonnet-5-5", "chatgpt:", "gemini:gemini-3.1-flash-lite"]`, or name them in the spec: `auto:anthropic:claude-haiku-5-5,gemini:gemini-3.1-flash-lite`. Voice is its own role and is not routed: push to talk uses `--stt`, and Live mode uses `live_provider`, so you can talk through OpenAI or Gemini while Claude does the work.
+
+Subscriptions: only the ChatGPT plan can be used by Cantata directly, through the Codex CLI. Claude and Gemini need API keys: Anthropic does not allow apps to route requests through Pro or Max plans, and Gemini CLI no longer serves Google AI Pro or Ultra sign-ins. Google AI Pro includes monthly Gemini API credit, so a key from AI Studio is covered by the plan.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
@@ -418,7 +434,7 @@ While Cantata runs, it streams your screen to the model you pick, like other scr
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek; with Auto, whichever it picks for the task) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |

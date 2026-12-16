@@ -176,6 +176,24 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
 
 
 @posix_only
+def test_a_broken_codex_is_skipped_for_one_that_runs(tmp_path):
+    """Two nvm installs: the newer one's npm package lost its platform binary,
+    so it exits non-zero. Discovery must pick the older, working one."""
+    home = tmp_path / "home"
+    broken = home / ".nvm/versions/node/v24.5.0/bin/codex"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("#!/bin/sh\necho 'spawn ENOENT' >&2\nexit 1\n", encoding="utf-8")
+    broken.chmod(0o755)
+    working = make_exe(home / ".nvm/versions/node/v22.20.0/bin/codex")
+    assert chatgpt.find_codex(None, env={"PATH": "/usr/bin"}, home=home) == str(working)
+    # When nothing runs, the first trusted copy is still reported, so its error shows.
+    working.unlink()
+    assert chatgpt.find_codex(None, env={"PATH": "/usr/bin"}, home=home) == str(broken)
+    # An explicit path is used as given.
+    assert chatgpt.find_codex(None, env={"CANTATA_CODEX_BIN": str(broken)}, home=home) == str(broken)
+
+
+@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")

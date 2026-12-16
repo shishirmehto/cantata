@@ -51,23 +51,29 @@ public enum ChatGPTPlan {
         }
     }
 
-    /// The absolute path of the first trusted `codex`. An explicit choice
-    /// (CANTATA_CODEX_BIN) must be absolute and trusted, and nothing else
-    /// is tried. `isTrusted` checks an absolute path (see `trustedExecutable`).
+    /// The absolute path of the first trusted `codex` that runs. An explicit
+    /// choice (CANTATA_CODEX_BIN) must be absolute and trusted, and nothing
+    /// else is tried. `isTrusted` checks an absolute path (see
+    /// `trustedExecutable`); `runs` says whether `codex --version` succeeds, so
+    /// a broken copy earlier in the list (an npm install missing its platform
+    /// binary) is skipped. When none runs, the first trusted one is returned.
     public static func find(path: String?, home: String, explicit: String? = nil, nvmBins: [String] = [],
                             cwd: String? = FileManager.default.currentDirectoryPath,
-                            isTrusted: (String) -> Bool) -> String? {
+                            isTrusted: (String) -> Bool, runs: (String) -> Bool = { _ in true }) -> String? {
         if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
             return p.hasPrefix("/") && isTrusted(p) ? p : nil
         }
         var seen = Set<String>()
+        var first: String?
         for dir in candidateDirectories(home: home, nvmBins: nvmBins) + pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
             let candidate = (dir as NSString).appendingPathComponent("codex")
-            if isTrusted(candidate) { return candidate }
+            guard isTrusted(candidate) else { continue }
+            if runs(candidate) { return candidate }
+            first = first ?? candidate
         }
-        return nil
+        return first
     }
 
     /// Owned by root or this user, not writable by others, and group-writable

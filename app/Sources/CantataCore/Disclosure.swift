@@ -63,6 +63,9 @@ public enum Disclosure {
                                   localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
+        if BrainLaunch.provider(named: provider).vendor == "auto" {
+            autoCompanies.forEach { add($0) }  // Auto may pick any of them, task by task
+        }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
@@ -109,6 +112,9 @@ public enum Disclosure {
         return nil
     }
 
+    /// Where Auto may send a task: the companies of the models it routes among (BrainLaunch.autoMembers).
+    public static let autoCompanies = ["Anthropic", "OpenAI", "Google"]
+
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {
@@ -139,6 +145,7 @@ public enum Disclosure {
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if BrainLaunch.provider(named: provider).vendor == "auto" { return "the model Auto picks (\(autoCompanies.joined(separator: ", ")))" }
         return plannerName(provider: provider, model: model)
     }
 

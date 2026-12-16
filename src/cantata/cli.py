@@ -74,6 +74,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "auto",
         "parakeet",
         "canary",
         "whisper",
@@ -312,7 +313,18 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
+    if split_spec(cfg.provider)[0] == "auto":
+        from .providers.auto import connected, member_specs
+
+        members = member_specs(split_spec(cfg.provider)[1], cfg)
+        ready = [s for s in members if connected(s, cfg)]
+        missing = [s for s in members if s not in ready]
+        lines.append(
+            f"Selected model: {cfg.provider}, routing each task among: {', '.join(ready) or 'none'}"
+            + (f". Not connected here: {', '.join(missing)}" if missing else "")
+            + ("" if ready else ". Set a key or sign in to the Codex CLI.")
+        )
+    elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"

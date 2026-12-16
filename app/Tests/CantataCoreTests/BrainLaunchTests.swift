@@ -25,6 +25,19 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func autoGetsEveryKeyItCanRouteTo() {
+        #expect(BrainLaunch.spec(provider: "Auto", model: "")
+            == "auto:anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
+        #expect(ModelChoice.needsRealModel(provider: "Auto", keySaved: { _ in false }))
+        #expect(!ModelChoice.needsRealModel(provider: "Auto", keySaved: { $0 == "GEMINI_API_KEY" }))
+        #expect(BrainLaunch.provider(named: "Auto").keyAccount == nil)
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Auto", liveProvider: "gemini-live:x")
+            == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"])
+        #expect(Disclosure.recipients(provider: "Auto", liveProvider: nil, openAIKey: false) == ["Anthropic", "OpenAI", "Google"])
+        #expect(Disclosure.notesRecipient(provider: "Auto", model: nil, localBaseURL: nil)
+            == "the model Auto picks (Anthropic, OpenAI, Google)")
+    }
+
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
         let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited"],
                                                keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])

@@ -29,6 +29,7 @@ public enum ModelChoice {
     public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
         let p = BrainLaunch.provider(named: name)
         if p.scripted { return true }
+        if p.vendor == "auto" { return !BrainLaunch.autoKeyAccounts.contains(where: keySaved) }
         if let account = p.keyAccount { return !keySaved(account) }
         return false
     }
@@ -40,7 +41,9 @@ public enum ModelChoice {
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
-        let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        let why = p.scripted ? demoNotice
+            : p.vendor == "auto" ? "Auto needs at least one model connected (an Anthropic, OpenAI or Gemini key) before it can work."
+            : "\(p.name) needs a key before it can work."
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Cantata can use that plan with no API key.")
