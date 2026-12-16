@@ -270,6 +270,8 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    "web_click_ignored": "this browser ignores background clicks on that spot, so nothing happened. Click a link "
+    "or button inside it, use the keyboard (Tab, then Return), or tell the user with say to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it

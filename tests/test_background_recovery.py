@@ -298,3 +298,8 @@ def test_a_stop_names_the_command_and_why():
     assert stop_reason("click", "no_window", None) == "click failed (no_window)"
     assert stop_reason("press", None, "payment action") == "press was refused by the safety check: payment action"
     assert stop_reason("type", None, None) == "type was refused by the safety check"
+
+
+def test_an_ignored_web_click_tells_the_planner_another_way():
+    hint = recoverable("web_click_ignored", "background")
+    assert hint and "Drive mode" in hint and "nothing happened" in hint

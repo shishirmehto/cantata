@@ -163,6 +163,26 @@ public struct AXNode: CustomStringConvertible {
         "AXLink", "AXDisclosureTriangle", "AXMenuBarItem", "AXTab",
     ]
 
+    /// Roles that expose AXPress but are whole surfaces, not one control.
+    static let surfaceRoles: Set<String> = ["AXApplication", "AXWindow", "AXWebArea", "AXScrollArea"]
+
+    /// A control a click can press through AX: a press role, or any other element
+    /// with AXPress, such as a web element with a click handler (Chrome: AXGroup).
+    public var clickPressable: Bool {
+        actions.contains(kAXPressAction) && !Self.surfaceRoles.contains(role)
+    }
+
+    /// Inside web content: some ancestor is an AXWebArea.
+    public var inWebArea: Bool {
+        var n: AXNode? = self
+        for _ in 0..<40 {
+            guard let c = n else { return false }
+            if c.role == "AXWebArea" { return true }
+            n = c.parent
+        }
+        return false
+    }
+
     public var isText: Bool { Self.textRoles.contains(role) }
     public var isPressable: Bool { Self.pressRoles.contains(role) || actions.contains(kAXPressAction) && role != "AXWindow" }
 

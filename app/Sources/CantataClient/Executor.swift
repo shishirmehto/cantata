@@ -295,6 +295,9 @@ public final class Executor {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
+                // Chromium drops mouse events posted to its process: reporting
+                // the click as done would have the planner repeat it forever.
+                if hit.inWebArea, Self.isChromium(pid: pid) { return fail(Self.webClickIgnored) }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
@@ -316,6 +319,16 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
+    static let webClickIgnored = "web_click_ignored"
+
+    /// Chromium and Electron apps ship a "<Name> Framework.framework" with a Helpers folder.
+    static func isChromium(pid: pid_t) -> Bool {
+        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks") else { return false }
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
+        return names.contains { $0.hasSuffix(" Framework.framework") && fm.fileExists(atPath: url.appendingPathComponent($0).appendingPathComponent("Helpers").path) }
+    }
+
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
@@ -329,7 +342,7 @@ public final class Executor {
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
-            if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
+            if n.clickPressable {
                 let t = clock.now()
                 guard n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
