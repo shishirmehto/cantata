@@ -55,3 +55,9 @@ private func step(_ id: String, _ line: String) -> Step {
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
+
+@Test func failedStepsSayTheyDidNotRun() {
+    #expect(Step.words(for: "open \"Claude\"") == "Opened Claude")
+    #expect(Step.failedWords(for: "open \"cloud desktop\"") == "Could not open cloud desktop")
+    #expect(Step.failedWords(for: "click 10 20") == "Did not run: click 10 20")
+}

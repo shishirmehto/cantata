@@ -457,3 +457,37 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_a_misheard_open_goes_to_the_model(monkeypatch):
+    """Speech hears "cloud" for "Claude": no app has that name, so the model
+    gets the request instead of the task stopping."""
+    asked = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, *a, **kw):
+            asked.append(True)
+            yield 'open "Claude"\n'
+            yield 'done "Opened Claude"\n'
+
+    monkeypatch.setattr("cantata.server.session.get_provider", lambda *a, **kw: Planner())
+
+    async def run():
+        async with client("dry-run", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="open cloud desktop")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "cloud desktop"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            await until(ws, "computer.label.updated", label="Thinking")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Claude"'
+            await ack(ws, c)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])  # the model's done line
+            await until(ws, "task.updated", title="open cloud desktop", state="done")
+            await asyncio.wait_for(s.job, 3)
+
+    asyncio.run(run())
+    assert asked
