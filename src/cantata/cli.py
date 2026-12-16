@@ -1286,6 +1286,12 @@ def cmd_notes(args) -> int:
     store = AppNotes.in_data_dir(cfg.data_dir)
     if getattr(args, "json", False):
         return _notes_json(args, cfg, store)
+    # The names and notes are real text now (_argv_text), and an ASCII or
+    # Latin-1 terminal cannot show all of it: escape what it cannot show
+    # instead of failing after the change was saved.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
     try:
         match args.notes_cmd or "list":
             case "add":

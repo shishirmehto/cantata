@@ -71,7 +71,7 @@ from ..commands import (
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
-from ..platforms import resolve_platform
+from ..platforms import local_platform, resolve_platform
 from ..types import Frame
 
 DENY_TEXT = re.compile(
@@ -428,8 +428,11 @@ class SafetyGate:
         deleting = keys | delete_keys if fold else keys
         for c in self.confirm_combos:
             if c <= deleting:
-                # Name the delete key as the matched rule does, in the client's terms.
-                named = (keys - delete_keys) | (c & delete_keys) if fold and c & delete_keys else keys
+                # Name the keys as the client's user wrote them: a Windows
+                # brain turned their Delete into forwarddelete, so undo that.
+                named = keys
+                if fold and local_platform() == "windows" and "forwarddelete" in keys:
+                    named = (keys - {"forwarddelete"}) | {"delete"}
                 return Verdict("confirm", f"deletes: {'+'.join(sorted(named))}")
         if any(c <= keys for c in self.send_combos):
             return Verdict("confirm", f"sends: {combo}")

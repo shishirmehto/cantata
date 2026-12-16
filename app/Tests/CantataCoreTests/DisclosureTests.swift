@@ -267,6 +267,8 @@ import Testing
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid"))) as? [String: Any]
         #expect(screen?["capture"] as? String == "screen")
         #expect(screen?["confirmations"] == nil)  // default on: not sent
+        // Named, so a brain on Windows judges Cmd+Delete as the Mac's Move to Trash.
+        #expect(screen?["platform"] as? String == "macos")
         let priv = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp",
                           capture: .app, confirmations: false))) as? [String: Any]
