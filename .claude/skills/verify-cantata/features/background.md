@@ -26,5 +26,5 @@ Preconditions:
 ## Gotchas
 
 - Before 2026-12-16 the script used port 8765 and `~/.cantata/control-8765.sock`, which belong to the user's running Cantata. Never run an old copy of it while Cantata is open.
-- Known failure, 2026-12-16 (main at 8aeabb6): the frame guard stops the run with `frame shows content outside the target app (39.8% lit)`. Until that is fixed or explained this suite fails on purpose.
+- Before 2026-12-16 the frame guard asked the brain on 8765 for its frame even when the test brain ran elsewhere, so it judged the user's own screen ("frame shows content outside the target app (39.8% lit)"). `CANTATA_PORT` is now exported for every helper. The first run after that fix stopped at `frame_guard: no frame`: under investigation.
 - Same full-screen and concurrent-drive caveats as [Guide mode](./guide.md).

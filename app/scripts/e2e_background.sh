@@ -15,16 +15,17 @@ PY="${PYTHON:-$ROOT/.venv/bin/python}"
 CANTATA_CLIENT="$APP/.build/debug/cantata-client"
 LOG="${E2E_LOG:-$ROOT/.scratch/e2e}"
 PORT="${E2E_PORT:-8798}"  # not the app's 8765: a running Cantata owns that brain and its control socket
+export CANTATA_PORT="$PORT"  # brain_ctl.py and frame_guard.py talk to ~/.cantata/control-$CANTATA_PORT.sock
 mkdir -p "$LOG"
 . "$APP/scripts/fixture.sh"
+fixture_lock "$0" "$@"
 cleanup() {
   [ -n "${CLIENTPID:-}" ] && kill "$CLIENTPID" 2>/dev/null || true
   [ -n "${BRAINPID:-}" ] && kill "$BRAINPID" 2>/dev/null || true
   fixture_stop
-  fixture_unlock
 }
-trap cleanup EXIT INT TERM
-fixture_lock
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 echo "== brain: cantata serve --provider fake:scripted --decider local"
 PYTHONPATH="$ROOT/src" "$PY" -c 'import sys; from cantata.cli import main; sys.exit(main())' \
@@ -50,7 +51,7 @@ SEND="$("$CANTATA_CLIENT" locate --app FixtureApp --id send-button)"
 PYTHONPATH="$ROOT/src" "$PY" "$APP/scripts/frame_guard.py" "$FIELD" "$BUTTON" "$SEND"
 
 echo "== brain act (through the safety gate and computer.commands)"
-CANTATA_PORT="$PORT" "$PY" "$APP/scripts/brain_ctl.py" act "click $FIELD" 'type "Jev"' "click $BUTTON" | tee "$LOG/act.json"
+"$PY" "$APP/scripts/brain_ctl.py" act "click $FIELD" 'type "Jev"' "click $BUTTON" | tee "$LOG/act.json"
 sleep 1
 
 FRONT_AFTER="$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true')"

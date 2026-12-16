@@ -63,39 +63,41 @@ suite_doctor() {
   done
   [ "$bad" = 0 ] || { echo "builds missing: run verify.sh build"; return 1; }
   echo "== cantata-client doctor (permissions belong to the app that runs this shell: Terminal, iTerm or Claude)"
-  "$CLIENT" doctor || true
-  missing="$("$CLIENT" doctor 2>&1 | grep -E 'Screen Recording|Accessibility' | grep -v '^ok' || true)"
-  if [ -n "$missing" ]; then
-    echo "$missing"
-    echo "grant Screen Recording and Accessibility to the app running this shell (System Settings > Privacy & Security), then restart that app"
-    return 4
-  fi
+  perms="$("$CLIENT" doctor 2>&1)" || { echo "$perms"; echo "cantata-client doctor failed to run"; return 1; }
+  echo "$perms"
+  for want in "Screen Recording" "Accessibility"; do
+    if ! echo "$perms" | grep -q "^ok  *$want\$"; then
+      echo "$want is not granted (or not reported). Grant it to the app running this shell (System Settings > Privacy & Security), then restart that app"
+      return 4
+    fi
+  done
   echo "== make doctor (keys and models; informational, a missing key does not fail verification)"
   "$PY" -m cantata.cli doctor || true
   if lsof -nP -iTCP:8765 -sTCP:LISTEN >/dev/null 2>&1; then
     echo "note: a brain already listens on 8765 (the user's Cantata). Suites use other ports and never touch it."
   fi
-  if [ -d /tmp/cantata-fixture.lock ]; then
-    echo "note: another FixtureApp drive holds /tmp/cantata-fixture.lock (pid $(cat /tmp/cantata-fixture.lock/pid 2>/dev/null)); guide and background will wait for it"
+  if ! /usr/bin/lockf -k -t 0 /tmp/cantata-fixture.lock true 2>/dev/null; then
+    echo "note: another FixtureApp drive holds /tmp/cantata-fixture.lock; guide and background will wait up to 5 minutes for it"
   fi
   stray="$(pgrep -x FixtureApp || true)"
   if [ -n "$stray" ]; then
     echo "note: FixtureApp already running (pid $(echo $stray)), probably another session's drive; guide and background report BUSY rather than kill it"
     ps -o pid=,command= -p "$(echo $stray | tr ' ' ',')" || true
   fi
-  if "$PY" - <<'EOF'
+  space=0
+  "$PY" - <<'EOF' || space=$?
 import sys, Quartz
 ws = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or []
 owners = {w.get("kCGWindowOwnerName") for w in ws}
 # The Dock and Finder desktop windows are on screen on a normal desktop Space,
 # and missing while a full-screen app has its own Space in front.
-sys.exit(0 if "Dock" in owners or "Finder" in owners else 1)
+sys.exit(0 if "Dock" in owners or "Finder" in owners else 10)
 EOF
-  then
-    echo "desktop Space in front; FixtureApp drives can be captured"
-  else
-    echo "note: a full-screen app is in front, so FixtureApp's window is not on screen; guide and background will be UNREACHABLE until you switch to a desktop Space"
-  fi
+  case $space in
+    0) echo "desktop Space in front; FixtureApp drives can be captured" ;;
+    10) echo "note: a full-screen app is in front, so FixtureApp's window is not on screen; guide and background will be UNREACHABLE until you switch to a desktop Space" ;;
+    *) echo "the Space check failed to run with $PY (it needs the repo venv with pyobjc: make venv)"; return 1 ;;
+  esac
   echo "doctor ok: builds present, permissions granted"
 }
 
@@ -132,7 +134,8 @@ e2e() {  # script dir
   rc=$?
   case $rc in
     0) echo "PASS"; return 0 ;;
-    3|4) return $rc ;;
+    3|75) return 3 ;;
+    4) return 4 ;;
     *) echo "FAIL (exit $rc): see log.txt and the logs beside it"; return 1 ;;
   esac
 }

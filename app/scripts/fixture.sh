@@ -3,35 +3,24 @@
 # One FixtureApp drive per Mac: worktrees and parallel sessions share one
 # desktop, and `--target-app FixtureApp` matches any FixtureApp by name, so two
 # drives at once read and click each other's window. fixture_lock takes a
-# machine-wide lock, fixture_start refuses when a FixtureApp it did not start
+# machine-wide lock (lockf), fixture_start refuses when a FixtureApp it did not start
 # is running, and fixture_stop kills only the PID it started.
 #
 # Needs: APP (the app/ folder), CANTATA_CLIENT, PY, LOG.
-# Exit codes: 3 busy (another drive or a stray FixtureApp), 4 unreachable (the
-# window is not on screen, so it cannot be captured).
+# Exit codes: 3 busy (a FixtureApp this run did not start), 75 busy (lockf timed
+# out waiting for another drive), 4 unreachable (the window is not on screen).
 
 FIXTURE_LOCK=/tmp/cantata-fixture.lock
 
+# Run the calling script again under lockf(1): a kernel lock on
+# $FIXTURE_LOCK that is released when the script ends, however it ends, so
+# no stale lock is left behind. Call it before anything else:
+#   fixture_lock "$0" "$@"
+# lockf exits 75 when another drive holds the lock longer than
+# FIXTURE_LOCK_WAIT seconds (default 300).
 fixture_lock() {
-  waited=0
-  until mkdir "$FIXTURE_LOCK" 2>/dev/null; do
-    owner="$(cat "$FIXTURE_LOCK/pid" 2>/dev/null || true)"
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-      rm -rf "$FIXTURE_LOCK"  # its holder died without unlocking
-      continue
-    fi
-    waited=$((waited + 1))
-    if [ "$waited" -ge "${FIXTURE_LOCK_WAIT:-300}" ]; then
-      echo "BUSY: another FixtureApp drive holds $FIXTURE_LOCK (pid ${owner:-unknown})" >&2
-      exit 3
-    fi
-    sleep 1
-  done
-  echo $$ >"$FIXTURE_LOCK/pid"
-}
-
-fixture_unlock() {
-  if [ "$(cat "$FIXTURE_LOCK/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$FIXTURE_LOCK"; fi
+  if [ "${FIXTURE_LOCKED:-}" = "$FIXTURE_LOCK" ]; then return 0; fi
+  FIXTURE_LOCKED="$FIXTURE_LOCK" exec /usr/bin/lockf -k -t "${FIXTURE_LOCK_WAIT:-300}" "$FIXTURE_LOCK" /bin/sh "$@"
 }
 
 fixture_start() {
@@ -53,14 +42,22 @@ fixture_start() {
     fi
     sleep 0.25
   done
-  if ! "$PY" -c '
+  # 0: on screen. 10: off screen. Anything else: the check itself broke.
+  onscreen=0
+  "$PY" -c '
 import sys, Quartz
 ws = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or []
-sys.exit(0 if any(w.get("kCGWindowOwnerPID") == int(sys.argv[1]) for w in ws) else 1)
-' "$FIXTUREPID"; then
-    echo "UNREACHABLE: FixtureApp's window is not on screen, so it cannot be captured. Usually a full-screen app is in front: switch to a desktop Space and run again." >&2
-    exit 4
-  fi
+sys.exit(0 if any(w.get("kCGWindowOwnerPID") == int(sys.argv[1]) for w in ws) else 10)
+' "$FIXTUREPID" || onscreen=$?
+  case $onscreen in
+    0) ;;
+    10)
+      echo "UNREACHABLE: FixtureApp's window is not on screen, so it cannot be captured. Usually a full-screen app is in front: switch to a desktop Space and run again." >&2
+      exit 4 ;;
+    *)
+      echo "the on-screen check failed to run with $PY (it needs the repo venv with pyobjc: make venv)" >&2
+      exit 1 ;;
+  esac
 }
 
 fixture_stop() {

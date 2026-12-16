@@ -37,7 +37,7 @@ Each suite prints one line: `PASS`, `FAIL`, `BUSY` (another session is driving F
 
 ## Isolate
 
-- **One FixtureApp drive per Mac.** All worktrees and sessions share one desktop, and `--target-app FixtureApp` matches any FixtureApp by name. `app/scripts/fixture.sh` takes `/tmp/cantata-fixture.lock`, waits up to 5 minutes for another drive, refuses (BUSY) when a FixtureApp it did not start is running, and kills only the PID it started. Never `pkill FixtureApp` by name: it is probably another session's.
+- **One FixtureApp drive per Mac.** All worktrees and sessions share one desktop, and `--target-app FixtureApp` matches any FixtureApp by name. `app/scripts/fixture.sh` reruns the script under `lockf` on `/tmp/cantata-fixture.lock` (the kernel drops the lock when the script ends, so it is never stale), waits up to 5 minutes for another drive (`FIXTURE_LOCK_WAIT`), refuses (BUSY) when a FixtureApp it did not start is running, and kills only the PID it started. Never `pkill FixtureApp` by name: it is probably another session's.
 - **Ports.** The self-test picks a free port. Guide uses 8799 and Background 8798 (`E2E_PORT` overrides). Never 8765.
 - **Settings.** The self-test uses a throwaway defaults suite and turns history off. It reads no Keychain item. It never touches the user's settings, `~/.cantata` or `/Applications`. The updater e2e works in `.scratch/e2e-update` with stub apps and a fake GitHub on loopback.
 - **Input.** Guide never acts. Background injects input only into FixtureApp and never moves the real pointer. The self-test sends plain gray frames and records nothing from the screen.
@@ -56,7 +56,7 @@ Read [features/README.md](features/README.md), then the file for each feature yo
 
 ## Cleanup
 
-Suites clean up after themselves: the e2e scripts kill the brain, client and FixtureApp PIDs they started and release the lock; the self-test stops its brain and removes its defaults suite; the updater script detaches its disk images. Evidence in `.scratch/verify/` stays (`.scratch/` is ignored by git). Delete old runs by hand when you no longer need them.
+Suites clean up after themselves: the e2e scripts kill the brain, client and FixtureApp PIDs they started, and Ctrl-C stops a drive instead of letting it run on; the self-test stops its brain and removes its defaults suite; the updater script detaches its disk images. Evidence in `.scratch/verify/` stays (`.scratch/` is ignored by git). Delete old runs by hand when you no longer need them.
 
 ## Helpers
 
