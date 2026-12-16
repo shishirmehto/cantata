@@ -1259,9 +1259,18 @@ def _running_apps() -> list[tuple[str, str]]:
 def _argv_text(arg: str) -> str:
     """Cantata.app passes UTF-8 arguments, but Python decodes argv with the
     locale's encoding. Under a C or Latin-1 locale on Linux, "réponds" then
-    arrives as surrogates or mojibake and fails the plain-text check. Read the
-    raw bytes as UTF-8 when they are; keep the locale's reading otherwise."""
+    arrives as surrogates or mojibake and fails the plain-text check. Reread
+    the raw bytes as UTF-8 only when the locale's reading is surely wrong:
+    it left undecodable bytes, or it is Latin-1, which accepts any byte. A
+    locale such as GBK whose text can also be valid UTF-8 keeps its reading."""
+    import codecs
+
+    broken = any("\udc80" <= ch <= "\udcff" for ch in arg)
+    if not broken and codecs.lookup(sys.getfilesystemencoding()).name != "iso8859-1":
+        return arg
     try:
+        # fsencode can fail too: glibc's GBK reads byte 0x80 as the euro sign,
+        # which Python's gbk codec cannot encode back.
         return os.fsencode(arg).decode("utf-8")
     except UnicodeError:
         return arg
@@ -1286,6 +1295,12 @@ def cmd_notes(args) -> int:
     store = AppNotes.in_data_dir(cfg.data_dir)
     if getattr(args, "json", False):
         return _notes_json(args, cfg, store)
+    # The names and notes are real text now (_argv_text), and an ASCII or
+    # Latin-1 terminal cannot show all of it: escape what it cannot show
+    # instead of failing after the change was saved.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
     try:
         match args.notes_cmd or "list":
             case "add":
