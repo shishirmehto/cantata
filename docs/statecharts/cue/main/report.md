@@ -28,4 +28,4 @@ The shortest path has 4 steps:
 4. the task ends: Listening
 
 ## Rules that hold
-NoDeadlock
+CueShownWhileBusy, NoDeadlock

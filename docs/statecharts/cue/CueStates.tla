@@ -52,8 +52,11 @@ BrainActs == brain = "Thinking" /\ brain' = "Working"
 TaskEnds(o) == brain \in {"Thinking", "Working"} /\ brain' = "Listening"
                /\ cue' = (IF ~Fixed \/ mic # "closed" THEN "listening" ELSE o)
                /\ outcome' = TRUE /\ UNCHANGED <<mic, pending>>
-\* BuddyModel.step: Done and Error reset after 4 s (app/Sources/CantataClient/UI/BuddyModel.swift:315)
-CueResets == cue \in {"done", "error"} /\ cue' = "idle" /\ outcome' = FALSE
+\* BuddyModel.advance: Done and Error reset after 4 s, to the brain's label on the fix (app/Sources/CantataClient/UI/BuddyModel.swift:329)
+CueResets == cue \in {"done", "error"} /\ outcome' = FALSE
+             /\ cue' = (IF ~Fixed THEN "idle"
+                        ELSE CASE brain = "Thinking" -> "thinking" [] brain = "Working" -> "working"
+                               [] OTHER -> (IF mic # "closed" THEN "listening" ELSE "idle"))
              /\ UNCHANGED <<mic, brain, pending>>
 \* AppState.setLive(true); live.state on, then label("Listening") (session.py:956)
 YouStartLive == mic = "closed" /\ ~pending /\ brain = "Listening" /\ mic' = "live" /\ cue' = "listening"
@@ -75,6 +78,8 @@ CueHiddenAtRest == (mic = "closed" /\ ~pending /\ brain = "Listening" /\ cue \no
                    => ~CueVisible
 \* When a task ends, Done or its error is what you see.
 OutcomeShown == (outcome /\ mic = "closed") => cue \in {"done", "error"}
+\* While the brain works on a task, the Cue is on screen.
+CueShownWhileBusy == brain \in {"Thinking", "Working"} => CueVisible
 \* Thinking only while the brain has your request.
 NoStuckThinking == cue = "thinking" => (pending \/ brain \in {"Thinking", "Working"})
 ====

@@ -61,7 +61,7 @@ public final class DemoCard: ObservableObject {
 public struct BuddySheetView: View {
     public init() {}
     let states: [(BuddyState, String, String)] = [
-        (.idle, "Idle", "Follows your cursor"),
+        (.idle, "Idle", "Hidden until you talk"),
         (.listening, "Listening", "Rings follow your voice"),
         (.thinking, "Thinking", "A light shimmer"),
         (.working, "Working", "Flies, leaves a trail"),

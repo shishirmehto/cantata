@@ -1,6 +1,6 @@
 # CueStates
 
-TLC reached 26 states and 79 steps. The chart draws 8 states and 28 arrows.
+TLC reached 24 states and 72 steps. The chart draws 8 states and 26 arrows.
 The chart does not draw 12 steps that stay in one chart state.
 The view hides 5 steps, so the chart does not draw them.
 
@@ -19,4 +19,4 @@ The shortest path has 3 steps:
 3. the brain drops the speech: Thinking
 
 ## Rules that hold
-ListeningOnlyWhenMicOpen, OutcomeShown, NoDeadlock
+ListeningOnlyWhenMicOpen, OutcomeShown, CueShownWhileBusy, NoDeadlock

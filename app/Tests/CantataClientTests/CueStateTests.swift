@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import CantataClient
 
@@ -53,6 +54,34 @@ import Testing
         let m = BuddyModel()
         m.visible = false
         m.setLabel("Working")
+        #expect(!m.cueShown)
+    }
+
+    @Test func errorMidTaskFallsBackToWhatTheBrainIsDoing() {
+        let m = BuddyModel()
+        m.setLabel("Working", detail: "Typing in Search")
+        m.showError("No speech heard")
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(m.state == .working)
+        #expect(m.labelText == "Typing in Search")
+        #expect(m.cueShown)
+    }
+
+    @Test func deniedConfirmationFallsBackToWhatTheBrainIsDoing() {
+        let m = BuddyModel()
+        m.setLabel("Working")
+        m.requestConfirm(id: "c1", summary: "Press Search", countdown: 3)
+        m.answerConfirm(false)
+        #expect(m.state == .working)
+    }
+
+    @Test func resetAfterTheTaskEndsHidesTheCue() {
+        let m = BuddyModel()
+        m.setLabel("Working")
+        m.set(state: .done)
+        m.setLabel("Listening")
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(m.state == .idle)
         #expect(!m.cueShown)
     }
 }

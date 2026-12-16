@@ -23,4 +23,7 @@ for cfg in *.cfg; do
   node "$here/render.mjs" "$out/chart.mmd"
   echo "$cfg: $(sed -n 3p "$out/report.md")"
   grep '^## .* breaks$' "$out/report.md" | sed 's/^## /  /' || true
+  if grep -q '^## Rules not checked' "$out/report.md"; then
+    echo "$cfg: TLC stopped early, see $out/report.md" >&2; exit 1
+  fi
 done
