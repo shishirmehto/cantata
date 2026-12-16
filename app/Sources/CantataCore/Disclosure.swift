@@ -112,10 +112,10 @@ public enum Disclosure {
         return nil
     }
 
-    /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
-    /// Where Auto may send a task: the companies of the models it routes among.
+    /// Where Auto may send a task: the companies of the models it routes among (BrainLaunch.autoMembers).
     public static let autoCompanies = ["Anthropic", "OpenAI", "Google"]
 
+    /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {
         case 0: return ""

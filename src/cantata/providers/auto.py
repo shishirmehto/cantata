@@ -32,6 +32,7 @@ from ..config import split_spec
 from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
 
 COOLDOWN_S = 120.0
+COOLING: dict[str, float] = {}  # spec -> monotonic time its cooldown ends
 
 KINDS = ("quick", "code", "write", "general")
 
@@ -48,9 +49,9 @@ VENDOR_FAMILY = {"claude": "anthropic", "codex": "chatgpt", "google": "gemini", 
 KEY_VENDORS = {"anthropic", "openai", "gemini", "openrouter", "deepseek", "vercel"}
 
 _CODE = re.compile(
-    r"\b(code|coding|terminal|shell|bash|zsh|git|github|commit|branch|pull request|pr|python|javascript|"
-    r"typescript|swift|rust|script|function|compile|build|debug|bug|stack ?trace|test|tests|vs ?code|xcode|"
-    r"cursor|npm|pip|docker|repo|repository|sql|regex|json|api)\b",
+    r"\b(code|coding|terminal|shell|bash|zsh|git|github|commit|pull request|python|javascript|typescript|"
+    r"swift|rust|script|compile|debug|bug|stack ?trace|unit tests?|tests|vs ?code|xcode|npm|pip|docker|repo|"
+    r"repository|sql|regex|json)\b",
     re.I,
 )
 _WRITE = re.compile(
@@ -63,7 +64,6 @@ _QUICK_VERBS = re.compile(
     r"mute|unmute|minimi[sz]e|maximi[sz]e|next|previous|search for|find|select|copy|paste|undo|redo|zoom)\b",
     re.I,
 )
-QUICK_MAX_WORDS = 6
 # What may follow a quick verb when the task only names its target: "open
 # Xcode", "switch to the Terminal window", not "find the bug in main.py".
 _FILLER = {"the", "a", "an", "my", "this", "that", "app", "window", "tab", "page", "up", "down", "please"}
@@ -82,8 +82,6 @@ def task_kind(task: str) -> str:
         return "code"
     if _WRITE.search(text):
         return "write"
-    if text and len(text.split()) <= QUICK_MAX_WORDS and _QUICK_VERBS.search(text):
-        return "quick"
     return "general"
 
 
@@ -105,6 +103,14 @@ def connected(spec: str, config: Any) -> bool:
     return True  # local servers and the like: a failed call falls back
 
 
+def member_specs(model: str, config: Any) -> list[str]:
+    """The members an `auto:` spec names, else config.auto_members. Nested
+    auto: and scripted fake: members are dropped (the session and CLI guards
+    against scripted models look at the outer vendor only)."""
+    specs = [s.strip() for s in model.split(",") if s.strip()] if model else list(config.auto_members)
+    return [s for s in specs if family(s) not in ("auto", "fake")]
+
+
 def order(specs: Sequence[str], kind: str) -> list[str]:
     pref = PREFERENCE.get(kind, PREFERENCE["general"])
     rank = {v: i for i, v in enumerate(pref)}
@@ -121,15 +127,19 @@ class AutoProvider:
         *,
         clock: Callable[[], float] = time.monotonic,
         cooldown_s: float = COOLDOWN_S,
+        cool_until: dict[str, float] | None = None,
+        unavailable: str = "auto: no model is connected",
     ):
-        if not members:
-            raise ValueError("auto: needs at least one connected model")
         self._factories = members
         self._built: dict[str, Provider] = {}
-        self._cool_until: dict[str, float] = {}
+        self._broken: dict[str, str] = {}
+        # Shared by every auto: in this process (the app builds one per task),
+        # so a model that just failed also sits out the next task.
+        self._cool_until = COOLING if cool_until is None else cool_until
         self._clock = clock
         self.cooldown_s = cooldown_s
-        self._picked: str = next(iter(members))
+        self.unavailable = unavailable
+        self._picked: str = next(iter(members), "")
         self.kind = "general"
         self.timing = StreamTiming()
 
@@ -153,9 +163,12 @@ class AutoProvider:
 
     def _space(self, spec: str) -> str | None:
         """The member's coordinate space; None when it cannot be built (then it cools down)."""
+        if not spec:
+            return None
         try:
             return getattr(self._member(spec), "coordinate_space", "pixels")
-        except Exception:
+        except Exception as exc:
+            self._broken[spec] = f"{spec}: {exc}"
             self._cool(spec)
             return None
 
@@ -174,7 +187,7 @@ class AutoProvider:
         """Pick the member for this task's next turn. Returns its spec."""
         self.kind = task_kind(task)
         ranked = self.candidates(self.kind)
-        self._picked = next((s for s in ranked if not self._cooling(s) and self._space(s)), ranked[0])
+        self._picked = next((s for s in ranked if not self._cooling(s) and self._space(s)), ranked[0] if ranked else "")
         return self._picked
 
     async def stream(
@@ -185,6 +198,8 @@ class AutoProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
+        if not self.members:
+            raise ProviderError(self.unavailable)
         first = self._picked
         space = self.coordinate_space
         tries = [first] + [s for s in self.candidates(self.kind) if s != first and not self._cooling(s)]
@@ -213,7 +228,7 @@ class AutoProvider:
                 if wrote:
                     raise
                 failures.append(f"{spec}: {exc}")
-        detail = "; ".join(failures) or "no member could be started"
+        detail = "; ".join(failures + list(self._broken.values())) or "no member could be started"
         if any(not self._cooling(s) and self._space(s) for s in self.members):
             # A model in another coordinate space is still ready: the brain
             # builds the prompt again for it and retries the turn.
@@ -229,15 +244,22 @@ class RouteAgain(ProviderError):
 def create(model: str, config: Any) -> AutoProvider:
     """`auto:` uses config.auto_members; `auto:a,b` names the members itself
     (each a full provider spec, e.g. auto:anthropic:claude-haiku-5-5,gemini:gemini-3.1-flash-lite)."""
-    from . import get_provider
+    from . import VENDORS, get_provider
 
-    specs = [s.strip() for s in model.split(",") if s.strip()] if model else list(config.auto_members)
-    # No nested auto:, and no scripted fake: (session and CLI guards look at the outer vendor only).
-    specs = [s for s in specs if family(s) not in ("auto", "fake")]
-    usable = [s for s in specs if connected(s, config)]
-    if not usable:
+    specs = member_specs(model, config)
+    unknown = [s for s in specs if split_spec(s)[0] not in VENDORS]
+    if unknown:
         raise ValueError(
+            f"auto: {', '.join(unknown)} is not a provider spec. Name each member as vendor:model, "
+            "e.g. auto:anthropic:claude-haiku-5-5,gemini:gemini-3.1-flash-lite"
+        )
+    usable = [s for s in specs if connected(s, config)]
+    # With nothing connected it still builds, so commands that need no
+    # planner (act, Insert typing) keep working; a task says what to do.
+    return AutoProvider(
+        {s: (lambda s=s: get_provider(s, config)) for s in usable},
+        unavailable=(
             "auto: no model is connected. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or sign in "
             "to the Codex CLI (codex login) to use your ChatGPT plan. Members tried: " + ", ".join(specs or ["none"])
-        )
-    return AutoProvider({s: (lambda s=s: get_provider(s, config)) for s in usable})
+        ),
+    )

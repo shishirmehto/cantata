@@ -26,7 +26,10 @@ import Testing
     }
 
     @Test func autoGetsEveryKeyItCanRouteTo() {
-        #expect(BrainLaunch.spec(provider: "Auto", model: "") == "auto:")
+        #expect(BrainLaunch.spec(provider: "Auto", model: "")
+            == "auto:anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
+        #expect(ModelChoice.needsRealModel(provider: "Auto", keySaved: { _ in false }))
+        #expect(!ModelChoice.needsRealModel(provider: "Auto", keySaved: { $0 == "GEMINI_API_KEY" }))
         #expect(BrainLaunch.provider(named: "Auto").keyAccount == nil)
         #expect(BrainLaunch.brainKeyAccounts(provider: "Auto", liveProvider: "gemini-live:x")
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"])

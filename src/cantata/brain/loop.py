@@ -258,6 +258,7 @@ class Brain:
         self.decider = decider
         self.ring = ring
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
+        self._routed = False  # auto: has picked a model for this task (`_route`)
         self.executor = executor
         self.gate = gate
         self.clock = clock
@@ -968,9 +969,23 @@ class Brain:
     def _route(self) -> None:
         """auto: picks the model for the next turn; the prompt follows its coordinate space."""
         route = getattr(self.provider, "route", None)
-        if route is not None:
-            route(self.task or "")
-            self.space = coordinate_space(self.provider, self.cfg.coordinate_space)
+        if route is None:
+            return
+        route(self.task or "")
+        before, self.space = self.space, coordinate_space(self.provider, self.cfg.coordinate_space)
+        first, self._routed = not self._routed, True
+        if before != self.space and not first:
+            # Coordinates written so far (hints, earlier lines, feedback) are
+            # in the old space: drop them from hints, and say so for the rest.
+            hints = [re.sub(r" at -?\d+ -?\d+$", "", h) for h in self.hints]
+            if hints == self.hints and not self.confirmed:
+                return  # nothing with coordinates was written yet
+            self.hints = hints
+            grid = "a 0-1000 grid" if self.space == NORM1000 else "screenshot pixels"
+            self.feedback.append(
+                f"Another model takes over here: coordinates written earlier in this task used another scale. "
+                f"Write every X Y in {grid} from now on."
+            )
 
     async def _turn_routed(self, turn: int) -> tuple[int, bool]:
         """A turn, redone once per auto: member when the models of its

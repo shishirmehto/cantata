@@ -35,7 +35,7 @@ class Scripted:
 
 def auto(*members, now=None):
     clock = now or (lambda: 0.0)
-    return AutoProvider({m.name: (lambda m=m: m) for m in members}, clock=clock)
+    return AutoProvider({m.name: (lambda m=m: m) for m in members}, clock=clock, cool_until={})
 
 
 def collect(p):
@@ -57,6 +57,10 @@ def collect(p):
         ("switch to the Notes app", "quick"),
         ("find the bug in main.py", "code"),
         ("open Terminal and run the tests", "code"),
+        ("find a flight to Lisbon", "general"),
+        ("search for cheap flights to Lisbon", "general"),
+        ("move the cursor to the corner", "general"),
+        ("build a playlist for my run", "general"),
         ("commit my changes and push the branch in the terminal", "code"),
         ("fix the failing test in VS Code", "code"),
         ("reply to Dana's email saying I'll be late", "write"),
@@ -130,7 +134,7 @@ def test_a_member_that_cannot_be_built_is_skipped():
         raise ValueError("bad base URL")
 
     gpt = Scripted("openai:gpt-6-luna")
-    p = AutoProvider({"anthropic:claude-haiku-5-5": broken, gpt.name: lambda: gpt}, clock=lambda: 0.0)
+    p = AutoProvider({"anthropic:claude-haiku-5-5": broken, gpt.name: lambda: gpt}, clock=lambda: 0.0, cool_until={})
     assert p.route("write a note") == "openai:gpt-6-luna"
     assert collect(p) == "click 1 2\n"
 
@@ -179,12 +183,31 @@ def test_create_with_codex_includes_the_chatgpt_plan(monkeypatch):
     assert p.members == ["chatgpt:"]
 
 
-def test_create_with_nothing_connected_says_what_to_do(monkeypatch):
+def test_with_nothing_connected_it_builds_and_a_task_says_what_to_do(monkeypatch):
     for k in KEYS:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: None)
-    with pytest.raises(ValueError, match="no model is connected"):
-        get_provider("auto:", Config())
+    p = get_provider("auto:", Config())  # act and Insert typing need no planner
+    p.route("open Safari")
+    with pytest.raises(ProviderError, match="no model is connected.*ANTHROPIC_API_KEY"):
+        collect(p)
+
+
+def test_unknown_member_is_refused_by_name():
+    with pytest.raises(ValueError, match="claude-haiku-5-5 is not a provider spec"):
+        get_provider("auto:claude-haiku-5-5", Config())
+
+
+def test_cooldown_outlives_one_task():
+    """The app builds a new provider per task: a model that just failed still sits out."""
+    shared = {}
+    claude = Scripted("anthropic:claude-haiku-5-5", fail=ProviderError("HTTP 429"))
+    gpt = Scripted("openai:gpt-6-luna")
+    first = AutoProvider({claude.name: lambda: claude, gpt.name: lambda: gpt}, clock=lambda: 0.0, cool_until=shared)
+    first.route("write a note")
+    collect(first)
+    second = AutoProvider({claude.name: lambda: claude, gpt.name: lambda: gpt}, clock=lambda: 10.0, cool_until=shared)
+    assert second.route("write a note") == "openai:gpt-6-luna"
 
 
 def test_spec_can_name_members_but_not_scripted_or_nested_ones(monkeypatch):
@@ -196,16 +219,7 @@ def test_spec_can_name_members_but_not_scripted_or_nested_ones(monkeypatch):
 def test_brain_redoes_the_turn_in_the_next_models_space():
     """Claude (pixels) fails before writing; the brain routes again, rebuilds
     the prompt for Gemini's 0-1000 grid and the click lands where Gemini meant."""
-    from cantata.act.executor import Executor
-    from cantata.act.quartz import DryRunBackend
-    from cantata.brain import Brain, BrainConfig
-    from cantata.capture.ring import FrameRing
-    from cantata.clock import SessionClock
-    from cantata.decide.fake import FakeDecider
     from cantata.providers.fake import FakeProvider
-    from cantata.safety.gate import SafetyGate
-    from cantata.safety.killswitch import KillSwitch
-    from cantata.types import DisplayGeometry, Frame
 
     class Down(FakeProvider):
         async def stream(self, messages, **kw):
@@ -217,7 +231,52 @@ def test_brain_redoes_the_turn_in_the_next_models_space():
     claude.name, claude.coordinate_space = "anthropic:claude-haiku-5-5", "pixels"
     gemini = FakeProvider("gemini", script='click 500 500\ndone "ok"\n')
     gemini.name, gemini.coordinate_space = "gemini:gemini-3.1-flash-lite", "norm1000"
-    p = AutoProvider({claude.name: lambda: claude, gemini.name: lambda: gemini}, clock=lambda: 0.0)
+    p = AutoProvider({claude.name: lambda: claude, gemini.name: lambda: gemini}, clock=lambda: 0.0, cool_until={})
+
+    brain, backend = _brain(p)
+    result = asyncio.run(brain.run("plan my weekend"))
+    assert result.status == "done", result.error
+    assert len(claude.calls) == 1 and len(gemini.calls) == 1
+    assert brain.space == "norm1000"
+    assert "1000" in gemini.calls[0]["messages"][0].content
+    down = next(e for e in backend.posted if e.kind == "mouse_down")
+    assert (round(down.x), round(down.y)) == (757, 491)  # the middle of the 1512x982 display, not (591, 591)
+    # Nothing had been written yet, so no "coordinates changed scale" note.
+    assert not any("another scale" in m.content for m in gemini.calls[0]["messages"])
+
+
+def test_a_mid_task_switch_tells_the_new_model_the_scale_changed():
+    from cantata.providers.fake import FakeProvider
+
+    class FailsSecond(FakeProvider):
+        async def stream(self, messages, **kw):
+            if self.calls:
+                self.calls.append({"messages": messages})
+                raise ProviderError("HTTP 529")
+            async for d in super().stream(messages, **kw):
+                yield d
+
+    claude = FailsSecond("claude", script="click 640 415\n")
+    claude.name, claude.coordinate_space = "anthropic:claude-haiku-5-5", "pixels"
+    gemini = FakeProvider("gemini", script='done "ok"\n')
+    gemini.name, gemini.coordinate_space = "gemini:gemini-3.1-flash-lite", "norm1000"
+    p = AutoProvider({claude.name: lambda: claude, gemini.name: lambda: gemini}, clock=lambda: 0.0, cool_until={})
+    brain, _ = _brain(p, max_turns=3)
+    result = asyncio.run(brain.run("plan my weekend"))
+    assert result.status == "done", result.error
+    assert "Write every X Y in a 0-1000 grid" in gemini.calls[0]["messages"][1].content
+
+
+def _brain(p, max_turns=2):
+    from cantata.act.executor import Executor
+    from cantata.act.quartz import DryRunBackend
+    from cantata.brain import Brain, BrainConfig
+    from cantata.capture.ring import FrameRing
+    from cantata.clock import SessionClock
+    from cantata.decide.fake import FakeDecider
+    from cantata.safety.gate import SafetyGate
+    from cantata.safety.killswitch import KillSwitch
+    from cantata.types import DisplayGeometry, Frame
 
     clock, ring, backend, ks = SessionClock(), FrameRing(), DryRunBackend(), KillSwitch()
     ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0)))
@@ -230,13 +289,7 @@ def test_brain_redoes_the_turn_in_the_next_models_space():
         gate=SafetyGate(decider),
         clock=clock,
         killswitch=ks,
-        config=BrainConfig(max_turns=2),
+        config=BrainConfig(max_turns=max_turns),
         printer=lambda msg: None,
     )
-    result = asyncio.run(brain.run("plan my weekend"))
-    assert result.status == "done", result.error
-    assert len(claude.calls) == 1 and len(gemini.calls) == 1
-    assert brain.space == "norm1000"
-    assert "1000" in gemini.calls[0]["messages"][0].content
-    down = next(e for e in backend.posted if e.kind == "mouse_down")
-    assert (round(down.x), round(down.y)) == (757, 491)  # the middle of the 1512x982 display, not (591, 591)
+    return brain, backend

@@ -314,10 +314,9 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     lines = []
     key_vendor = _key_vendor(cfg.provider)
     if split_spec(cfg.provider)[0] == "auto":
-        from .providers.auto import connected
+        from .providers.auto import connected, member_specs
 
-        rest = split_spec(cfg.provider)[1]
-        members = [s.strip() for s in rest.split(",") if s.strip()] if rest else list(cfg.auto_members)
+        members = member_specs(split_spec(cfg.provider)[1], cfg)
         ready = [s for s in members if connected(s, cfg)]
         missing = [s for s in members if s not in ready]
         lines.append(

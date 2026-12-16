@@ -54,7 +54,7 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-        Provider(name: autoName, vendor: "auto", keyAccount: nil, defaultModel: "",
+        Provider(name: autoName, vendor: "auto", keyAccount: nil, defaultModel: autoMembers,
                  keyHint: "Uses every model you connected (Claude, OpenAI or your ChatGPT plan, Gemini) and picks one per task"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
@@ -64,6 +64,10 @@ public enum BrainLaunch {
     public static let autoName = "Auto"
     /// The keys Auto can use. Saved ones are handed to the brain; it skips models without one.
     public static let autoKeyAccounts = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+    /// Auto's members, named in the spec so the brain routes only among the
+    /// companies the disclosure names (Disclosure.autoCompanies), whatever
+    /// a config file lists.
+    public static let autoMembers = "anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
