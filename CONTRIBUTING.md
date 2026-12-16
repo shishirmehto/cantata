@@ -35,7 +35,7 @@ It builds this checkout, then runs the app's self-test (onboarding, the disclosu
 ## The merge gate: `make ci`
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
-part, on every pull request (macOS and Linux; Windows runs the same pytest and
+part (all of macOS in one `macos` job), on every pull request (macOS and Linux; Windows runs the same pytest and
 cargo commands). It stops at the first problem:
 
 | Part | Target | What it checks |

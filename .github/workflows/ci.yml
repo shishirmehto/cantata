@@ -5,8 +5,8 @@
 # dependency-review.
 #
 # Every macOS check runs in the one `macos` job. GitHub's hosted macOS arm64
-# runners are often short of capacity, and a job left waiting about 15 minutes
-# is cancelled with "not acquired by Runner of type hosted". Each extra macOS
+# runners are often short of capacity, and a job left waiting (15 minutes or
+# more) is cancelled with "not acquired by Runner of type hosted". Each extra macOS
 # job is another chance of that, so this workflow asks for one Mac, not four.
 # retry-unplaced.yml reruns a job that never got a runner.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Tests with coverage (floor)
+      - name: Tests with coverage
         if: runner.os != 'Windows'
         run: make ci-python
       # The Makefile uses .venv/bin; Windows runs the same install and tests.
@@ -174,8 +174,10 @@ jobs:
         run: clients/linux/packaging/build-appimage.sh
 
   # The clean install first, on the runner's fresh checkout, then Python, Rust
-  # and Swift. The suites are independent: each runs even if an earlier one
-  # failed, so one red step doesn't hide the rest behind another wait for a Mac.
+  # and Swift. The tests use the .venv install.sh made, so macOS tests the
+  # Python a user gets (install.sh prefers 3.13); Linux and Windows test 3.12.
+  # The suites are independent: each runs even if an earlier one failed, so
+  # one red step doesn't hide the rest behind another wait for a Mac.
   macos:
     name: macos
     runs-on: macos-latest
