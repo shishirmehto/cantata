@@ -38,7 +38,15 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
-from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, has_line_break, leaves_field_at
+from ..safety.gate import (
+    FOCUS_KEYS,
+    MODIFIER_KEYS,
+    UNKNOWN_FOCUS,
+    SafetyGate,
+    Verdict,
+    has_line_break,
+    leaves_field_at,
+)
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -513,6 +521,21 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
+    # How long a Space or Return whose focus was unknown when planned waits
+    # for the client to report focus after the lines before it ran. No
+    # client reports here.
+    FOCUS_WAIT_S = 0.0
+
+    async def _fresh_focus(self) -> dict | None:
+        """The client's focus report once one newer than the last line that
+        moved focus arrives, or None after FOCUS_WAIT_S."""
+        deadline = time.monotonic() + self.FOCUS_WAIT_S
+        while (f := self.client_focus()) is None and time.monotonic() < deadline:
+            if self.killswitch.stopped or self.interrupted.is_set():
+                return None
+            await asyncio.sleep(0.1)
+        return f
+
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
         reports from the client no longer count."""
@@ -789,11 +812,20 @@ class Brain:
             assessed = await assessment
             held_then = self._after_click.pop(id(cmd), None)
             reported = self.client_focus() if held_then is not None else None
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             if reported and reported.get("role") not in TEXT_ROLES:
                 # The click ran, and the client now names a focus that takes
                 # no text (a Delete button in a dialog the click opened).
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 assessed = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_then)
+            elif assessed.action == "confirm" and assessed.reason == UNKNOWN_FOCUS:
+                # Planned after lines that moved focus (`press cmd+t`, `type
+                # "https://mail.google.com"`, `press return` in one turn), so
+                # nothing named the focus then. Those lines have run: judge
+                # the focus the client reports now (the address bar, or a
+                # Delete button) instead of asking about an unknown one.
+                if reported := await self._fresh_focus():
+                    held_now = frozenset(self.gate.held)
+                    assessed = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_now)
             verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
