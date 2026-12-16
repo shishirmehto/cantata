@@ -55,7 +55,7 @@ import Testing
 
 @MainActor
 @Test func spokenRepliesStayOffForUpgradingUsersAndKeepAnExplicitChoice() {
-    let suite = "ai.gistly.cantata.app.voice-default-tests"
+    let suite = "io.github.shishirmehto.cantata.app.voice-default-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -69,7 +69,7 @@ import Testing
 /// someone who turned spoken replies on, and never in a quiet session.
 @MainActor
 @Test func liveVoiceIsOptInLikeSpokenReplies() {
-    let suite = "ai.gistly.cantata.app.live-voice-default-tests"
+    let suite = "io.github.shishirmehto.cantata.app.live-voice-default-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -85,7 +85,7 @@ import Testing
 /// `AppState.store` is neither read nor written by that state.
 @MainActor
 @Test func anInjectedStoreIsTheOnlyOneTheStateReadsAndWrites() {
-    let suite = "ai.gistly.cantata.app.injected-store-tests"
+    let suite = "io.github.shishirmehto.cantata.app.injected-store-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }

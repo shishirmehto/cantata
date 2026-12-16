@@ -70,7 +70,7 @@ enum OnboardingRender {
     }
 
     static func run(to dir: String) -> Bool {
-        KeychainStore.service = "ai.gistly.cantata.onboarding-render"
+        KeychainStore.service = "io.github.shishirmehto.cantata.onboarding-render"
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let out = URL(fileURLWithPath: dir)
@@ -110,5 +110,5 @@ enum OnboardingRender {
         return ok
     }
 
-    static let suite = "ai.gistly.cantata.app.onboarding-render"
+    static let suite = "io.github.shishirmehto.cantata.app.onboarding-render"
 }
