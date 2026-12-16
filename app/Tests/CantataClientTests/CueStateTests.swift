@@ -84,4 +84,53 @@ import Testing
         #expect(m.state == .idle)
         #expect(!m.cueShown)
     }
+
+    // Found by pstack interrogate: the brain's real event orders.
+
+    @Test func liveDoneStaysUpForItsFourSeconds() {
+        let m = BuddyModel()
+        m.microphoneOpen = true
+        m.setLabel("Working")
+        m.set(state: .done)  // task.updated done
+        m.setLabel("Listening")  // plan() ends
+        #expect(m.state == .done)
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(m.state == .listening)
+    }
+
+    @Test func liveErrorStaysUpForItsFourSeconds() {
+        let m = BuddyModel()
+        m.microphoneOpen = true
+        m.setLabel("Working")
+        m.showError("Can't find Search")
+        m.setLabel("Listening")
+        #expect(m.state == .error)
+    }
+
+    @Test func pausedShowsThenHides() {
+        let m = BuddyModel()
+        m.set(state: .paused, text: "Stopped")  // Esc
+        m.setLabel("Paused")  // Session.stop()
+        #expect(m.state == .paused && m.cueShown)
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(!m.cueShown)
+    }
+
+    @Test func deniedConfirmationDoesNotShowWaiting() {
+        let m = BuddyModel()
+        m.setLabel("Working")
+        m.setLabel("Waiting for you")  // dispatch.ask, before confirm.request
+        m.requestConfirm(id: "c1", summary: "Press Search", countdown: 3)
+        m.answerConfirm(false)
+        #expect(m.state == .working)
+    }
+
+    @Test func forgettingTheBrainDropsItsLastLabel() {
+        let m = BuddyModel()
+        m.setLabel("Working")
+        m.forgetBrain()  // disconnected
+        m.showError("Not connected, try again")
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(!m.cueShown)
+    }
 }

@@ -269,10 +269,12 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, again=False):
+        """again=True sends the label even when it is unchanged: the app
+        shows Thinking after the talk keys until a label comes."""
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if value != self.status or again:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
@@ -1095,7 +1097,7 @@ class Session:
             self.current = None
         self.stopping = False
         if notify:
-            await self.label("Paused")
+            await self.label("Paused", again=True)
             await self.publish_tasks()
 
     async def close(self):

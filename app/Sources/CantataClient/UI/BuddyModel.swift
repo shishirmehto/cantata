@@ -134,11 +134,18 @@ public final class BuddyModel: ObservableObject {
     /// The brain names its rest state "Listening" whether or not the microphone is open.
     public func setLabel(_ label: String, detail: String? = nil) {
         brainLabel = (label, detail)
+        if label == BuddyState.paused.word {
+            set(state: .paused, text: label)  // shown for 4 s, then the Cue hides
+            return
+        }
         // A task ends with Done or an error, then the brain rests at once:
         // those stay up until their own reset.
-        if brainShown.state == .idle && stateReset != nil { return }
+        if stateReset != nil && (brainShown.state == .idle || brainShown.state == .listening) { return }
         showBrainLabel()
     }
+
+    /// The brain is gone: its last label no longer says what Cantata is doing.
+    public func forgetBrain() { brainLabel = ("", nil) }
 
     /// Done, an error or a denied confirmation ends: show what the brain is doing.
     func showBrainLabel() {
@@ -149,7 +156,11 @@ public final class BuddyModel: ObservableObject {
     var brainShown: (state: BuddyState, text: String) {
         let (label, detail) = brainLabel
         var s = BuddyState(label: label)
-        if s == .listening && !microphoneOpen { s = .idle }
+        switch s {
+        case .listening where !microphoneOpen, .paused: s = .idle  // the brain at rest
+        case .waiting where confirm == nil: return (.working, BuddyState.working.word)  // asked, now answered
+        default: break
+        }
         return (s, s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
@@ -166,7 +177,7 @@ public final class BuddyModel: ObservableObject {
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
-        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        stateReset = (s == .error || s == .done || s == .paused) ? Self.now + 4 : nil
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.

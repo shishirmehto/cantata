@@ -690,6 +690,7 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
+            self.overlay.model.forgetBrain()
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
         }
