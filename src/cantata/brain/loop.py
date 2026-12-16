@@ -38,7 +38,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
-from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, has_line_break, leaves_field_at
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -578,6 +578,8 @@ class Brain:
             self._client_stale = True
             if v != "type":
                 self._clicked_unnamed = v in ("click", "double") and not targets
+            elif leaves_field_at(a["text"]) >= 0 or has_line_break(a["text"]):
+                self._clicked_unnamed = False  # Tab, Escape or Return may leave the clicked field
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
                 # line break) can move focus to a control the brain cannot

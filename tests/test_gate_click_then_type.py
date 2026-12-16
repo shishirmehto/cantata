@@ -37,6 +37,12 @@ def test_a_tab_after_the_click_still_asks(monkeypatch):
     assert asked == [f'type "Bob Smith" {UNKNOWN}']
 
 
+def test_a_typed_tab_after_the_click_still_asks(monkeypatch):
+    script = 'click 30 85\ntype "Jev\\t"\ntype "Bob Smith"\ndone "x"\n'
+    ran, asked = run(monkeypatch, [SEARCH], [script])
+    assert asked == [f'type "Bob Smith" {UNKNOWN}']
+
+
 def test_return_after_the_click_still_asks(monkeypatch):
     script = 'click 30 85\ntype "Jev"\npress return\ndone "x"\n'
     ran, asked = run(monkeypatch, [SEARCH], [script])
