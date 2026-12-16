@@ -5,8 +5,20 @@ import asyncio
 
 import pytest
 
+from cantata.audio import app_names
 from cantata.audio.app_names import Apps, correct
 from test_server import HEADER, ack, client, send, until
+
+# Part of macOS's word list, fixed so the tests read the same on every OS.
+ENGLISH = frozenset(
+    "recast guest keynote safe door this cold could count minus trash menu cloud claw ghosty crome".split()
+)
+
+
+@pytest.fixture(autouse=True)
+def english(monkeypatch):
+    monkeypatch.setattr(app_names, "_english", lambda: ENGLISH)
+
 
 APPS = Apps(
     user=[
@@ -68,10 +80,8 @@ MAC = Apps(
         ("Open scode", "Open Xcode"),
         ("Open X Code", "Open Xcode"),
         ("Open Ray Cast", "Open Raycast"),
-        ("Open recast.", "Open Raycast."),
         ("Open chat GPT", "Open ChatGPT"),
         ("Ask cloud a question", "Ask Claude a question"),
-        ("Open Google Crome", "Open Google Chrome"),
     ],
 )
 def test_a_misheard_name_becomes_the_installed_app(heard, expected):
@@ -132,6 +142,17 @@ def test_instant_commands_and_first_words_stay_next_to_system_apps(heard):
         "open the page",  # not Pages
         "close the box",  # not Books: a sound match takes only the user's apps
         "open box",
+        # A sound match is only for words that are no English word (review of PR 13).
+        "Open recast.",  # an English word, though Raycast sounds the same
+        "Tell guest users to log in",  # not Ghostty
+        "open Keynote",  # not Cantata
+        "open safe area insets file",  # not Safari: a sound match is one word
+        # "cloud" is Claude only where a name ends.
+        "open cloud storage",
+        "open the cloud console",
+        "go to the cloud console",
+        "Go to cloud.google.com",
+        "reply to Anna and tell cloud team we are late",
         "open new tab",  # not News
         "open new window",
         "close the chat",  # not Cantata

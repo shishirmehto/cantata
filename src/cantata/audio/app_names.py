@@ -19,17 +19,20 @@ is a slot only right before code, desktop, app or application ("Cloud Code
 ..."), so "cloud storage is full" stays.
 
 A name matches only whole: spelled the same without spaces ("chat GPT"), or,
-for the user's own apps, the same consonants ("cloud" and Claude are both
-"kld"), or a known mishearing ("Claw"). Near misses are never taken: they turn
-ordinary words into apps ("door" into Docker, "this" into Tips). A slot that
-already holds an installed name, or a word of one ("teams"), is left alone. A
-request the instant grammar reads as anything but open, or one that starts
-with type, write, search or say, carries the user's own words and is left
-alone.
+for one word that is no English word and one of the user's own apps, the same
+consonants ("Gosti" and Ghostty are both "gst"), or a known mishearing that
+ends the name ("cloud" for Claude in "ask cloud to ...", not in "open cloud
+storage"). Near misses and English words that sound alike are never taken:
+they turn ordinary words into apps ("door" into Docker, "guest" into Ghostty).
+A slot that already holds an installed name, or a word of one ("teams"), is
+left alone. A request the instant grammar reads as anything but open, or one
+that starts with type, write, search or say, carries the user's own words and
+is left alone.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 from pathlib import Path
@@ -58,7 +61,10 @@ _TRIGGERS = {
 }
 _ENDS = {"and", "then", "to"}  # a name never runs past these
 # Mishearings the skeleton misses, by the app's key.
-_SOUNDS_LIKE = {"claude": ("claw", "clawed")}
+_SOUNDS_LIKE = {"claude": ("cloud", "clouds", "claw", "clawed", "clod")}
+# Words that may follow a known mishearing that is a name: "ask cloud to ...".
+_AFTER_NAME = {"and", "then", "to", "a", "an", "about", "for", "please", "now", "desktop", "code", "app", "application"}
+_WORDS = "/usr/share/dict/words"
 # A request that starts with these carries text to type or search: left alone.
 _VERBATIM = {"type", "write", "search", "say", "enter", "dictate", "spell"}
 # A weak slot at the start of the request names an app only before these
@@ -109,17 +115,42 @@ def _skeleton(key: str) -> str:
     return re.sub(r"(.)\1+", r"\1", s)
 
 
+@functools.cache
+def _english() -> frozenset[str]:
+    """The words of macOS's word list (empty where there is none)."""
+    try:
+        return frozenset(Path(_WORDS).read_text(errors="ignore").lower().split())
+    except OSError:
+        return frozenset()
+
+
 def _match(heard: str, app: str) -> int:
-    """2: spelled the same ("chat GPT", ChatGPT); 1: sounds the same ("cloud",
-    Claude; "Gosti", Ghostty), or a known mishearing ("Claw", Claude); 0: no.
-    Only whole matches count: near misses turn ordinary words into apps ("door"
-    into Docker, "this" into Tips), and a skeleton under three letters is too
-    common to say anything ("box" is not Books)."""
+    """3: spelled the same ("chat GPT", ChatGPT); 2: one word that is no
+    English word sounds the same ("Gosti", Ghostty; "scode", Xcode); 1: a
+    known mishearing ("cloud", Claude); 0: no. Only whole matches count: near
+    misses turn ordinary words into apps ("door" into Docker, "this" into
+    Tips), and so do English words that share a skeleton ("guest" and Ghostty,
+    "Keynote" and Cantata). A skeleton under three letters says nothing."""
     a, b = _key(heard), _key(app)
     if a == b:
-        return 2
+        return 3
+    if a in _SOUNDS_LIKE.get(b, ()):
+        return 1
     sb = _skeleton(b)
-    return int((len(sb) >= 3 and _skeleton(a) == sb) or a in _SOUNDS_LIKE.get(b, ()))
+    one_word = len(heard.split()) == 1
+    return 2 if one_word and a not in _english() and len(sb) >= 3 and _skeleton(a) == sb else 0
+
+
+def _ends_name(text: str, words: list[re.Match[str]], low: list[str], last: int) -> bool:
+    """Whether the request's words after word `last` let it be a name on its
+    own: its end, a comma or full stop, or a word such as and, to or desktop.
+    "open cloud storage" and "cloud.google.com" keep their cloud."""
+    after = text[words[last].end() :]
+    if re.match(r"[.@/]\w", after):
+        return False  # part of an address
+    if last + 1 == len(words) or after.lstrip()[:1] in ",.;:!?":
+        return True
+    return low[last + 1] in _AFTER_NAME
 
 
 def _trigger(low: list[str], i: int) -> tuple[str, ...] | None:
@@ -177,8 +208,10 @@ def fix(text: str, apps: Apps | None = None) -> tuple[str, list[tuple[str, str]]
                 continue  # "cloud storage is full" names no app
             for app in every if kind == "strong" else mine:
                 rank = (_match(heard, app), first - last)  # spelled first; ties: the fewest words
-                if rank[0] == 1 and app not in user:
+                if rank[0] == 2 and app not in user:
                     continue  # a sound match only to the user's own apps: "box" is not Books
+                if rank[0] == 1 and not _ends_name(text, words, low, last):
+                    continue  # "open cloud storage" names no app
                 if rank[0] and last - first < max(3, len(app.split()) + 1) and (best is None or rank > best[0]):
                     best = (rank, last, app)
         if best:
