@@ -10,10 +10,14 @@ named button, a typed Tab and risky words still ask."""
 
 import asyncio
 
+import pytest
+
 from cantata.commands import parse_line
+from cantata.decide.local import LocalDecider
 from cantata.safety.gate import SafetyGate
 
-from test_gate_round3 import DELETE, SEARCH, run
+from test_gate_round3 import DELETE, SEARCH, STATE, lag, run
+from test_server import send
 
 UNKNOWN = "(the focused element is unknown)"
 
@@ -70,6 +74,44 @@ def test_typed_risky_words_after_a_click_still_ask_offline():
         assert v.action == "confirm", text
 
 
-def test_typed_text_after_a_click_in_a_send_task_runs_offline():
+def test_typed_text_after_a_click_in_a_send_task_still_asks_offline():
+    # Typing still reads the task: a password typed in a log-in task asks.
     v = check('type "hello there"', "Task: send Bob the report", typed_after_click=True)
+    assert v.action == "confirm"
+
+
+def test_a_pixel_click_in_a_submit_task_runs_with_the_local_decider():
+    # With no decider key the offline checker is the configured decider.
+    gate = SafetyGate(LocalDecider())
+    v = asyncio.run(gate.assess(parse_line("click 10 10"), None, "Task: we have to submit an application"))
     assert v.action == "allow"
+
+
+def test_a_lone_space_after_the_click_still_asks(monkeypatch):
+    ran, asked = run(monkeypatch, [SEARCH], ['click 30 85\ntype " "\ndone "x"\n'])
+    assert asked == [f'type " " {UNKNOWN}']
+
+
+def test_typing_after_a_right_click_still_asks(monkeypatch):
+    ran, asked = run(monkeypatch, [SEARCH], ['click 30 85 right\ntype "m n"\ndone "x"\n'])
+    assert asked == [f'type "m n" {UNKNOWN}']
+
+
+def test_typing_in_the_next_turn_after_the_click_asks(monkeypatch):
+    ran, asked = run(monkeypatch, [SEARCH], ["click 30 85\n", 'type "a b"\ndone "x"\n'], step_done=0.0)
+    assert asked == [f'type "a b" {UNKNOWN}']
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.1])  # typed line assessed before or after the click ran
+def test_a_fresh_report_of_a_focused_button_after_the_click_asks(monkeypatch, delay):
+    lag(monkeypatch)
+
+    async def report_delete(ws, c, ran):
+        if c["line"] == "click 30 85":
+            await asyncio.sleep(0.02)
+            focus = dict(role="AXButton", title="Delete selected", after_cmd=c["cmd_id"])
+            await send(ws, "client.state", **STATE, ax_focus=focus)
+
+    script = 'click 30 85\nwait 300\ntype "a b"\ndone "x"\n'
+    ran, asked = run(monkeypatch, [SEARCH], [script], on_cmd=report_delete, delay_s=delay)
+    assert [a.split(" (")[0] for a in asked] == ['type "a b"'] and 'type "a b"' not in ran

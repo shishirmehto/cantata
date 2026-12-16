@@ -555,7 +555,6 @@ class SafetyGate:
         context: str,
         under: str = "",
         targets: Sequence[dict] = (),
-        typed_after_click: bool = False,
     ) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
@@ -568,7 +567,9 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
-        if self.decider is not None:
+        # The offline checker as the configured decider (no key) answers below
+        # like the fallback, so a pixel click is judged by itself there too.
+        if self.decider is not None and getattr(self.decider, "name", "") != "local":
             try:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
@@ -592,13 +593,13 @@ class SafetyGate:
             # The keyword heuristic cannot see the screen. With an element it
             # knows what is pressed or typed into (button "Send"), so the
             # action alone decides and "send Bob the report" does not make
-            # every element step ask. A pixel click, and text typed where
-            # such a click put the cursor, are judged by themselves too:
+            # every element step ask. A pixel click is judged by itself too:
             # reading the task made every click in a "submit an application"
-            # task ask. Space and Return, and typing with no click behind it,
-            # keep the task, even with a known focus: Return in a compose box
-            # sends ("send Bob the report").
-            by_task = is_focus_key(cmd) or (not what and cmd.verb not in ("click", "double") and not typed_after_click)
+            # task ask. Typing with no named target keeps the task (a
+            # password typed in a log-in task asks), and so do Space and
+            # Return, even with a known focus: Return in a compose box sends
+            # ("send Bob the report").
+            by_task = is_focus_key(cmd) or (not what and cmd.verb not in ("click", "double"))
             answers = await self.fallback.decide([question], text=text if by_task else action)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
@@ -627,8 +628,9 @@ class SafetyGate:
         same as plain text (`button "Delete selected"`). `held`: keys earlier
         planned lines hold down. Space or Return with no named focus asks:
         the gate cannot tell a search field from a Send button.
-        `typed_after_click`: typed text lands where a pixel click on an
-        unnamed spot put the cursor; it runs unless its own words are risky."""
+        `typed_after_click`: typed text lands where a left click on an
+        unnamed spot put the cursor, so the unknown focus alone does not ask;
+        its risk score still does."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -636,7 +638,7 @@ class SafetyGate:
             why = self.fast_allow(cmd, held)
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets, typed_after_click)
+            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if (
                 not floor

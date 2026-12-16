@@ -251,6 +251,9 @@ class Brain:
         # Focus is unknown because a pixel click landed where the table names
         # nothing: the model clicked there to type, so typing goes ahead.
         self._clicked_unnamed = False
+        # id(type line) -> keys held, for typed lines assessed as landing
+        # after such a click: checked again against a fresh focus report.
+        self._after_click: dict[int, frozenset[str]] = {}
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
@@ -559,7 +562,16 @@ class Brain:
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             out += self._focused()
         targets = [e for e in out if e]
-        typed_after_click = v == "type" and not targets and self._clicked_unnamed
+        # Not a lone or leading space (that is a press of whatever has focus),
+        # and not when a fresh report names a focus that takes no text.
+        reported = self.client_focus()
+        typed_after_click = (
+            v == "type"
+            and not targets
+            and self._clicked_unnamed
+            and a["text"][:1].strip() != ""
+            and not (reported and reported.get("role") not in TEXT_ROLES)
+        )
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -577,7 +589,8 @@ class Brain:
         if moves_focus(cmd):
             self._client_stale = True
             if v != "type":
-                self._clicked_unnamed = v in ("click", "double") and not targets
+                left = a.get("button", "left") == "left"  # a right click opens a menu
+                self._clicked_unnamed = v in ("click", "double") and left and not targets
             elif leaves_field_at(a["text"]) >= 0 or has_line_break(a["text"]):
                 self._clicked_unnamed = False  # Tab, Escape or Return may leave the clicked field
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
@@ -599,6 +612,7 @@ class Brain:
         out = {"targets": targets, "held": held}
         if typed_after_click:
             out["typed_after_click"] = True
+            self._after_click[id(cmd)] = held
         return out
 
     async def _let_go_before_exit(self, why: str) -> None:
@@ -771,7 +785,15 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self.gate.finalize(cmd, await assessment)
+            assessed = await assessment
+            held_then = self._after_click.pop(id(cmd), None)
+            reported = self.client_focus() if held_then is not None else None
+            if reported and reported.get("role") not in TEXT_ROLES:
+                # The click ran, and the client now names a focus that takes
+                # no text (a Delete button in a dialog the click opened).
+                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                assessed = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_then)
+            verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -989,6 +1011,7 @@ class Brain:
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
+        self._clicked_unnamed = False  # only a click planned in this turn counts
         self._planned_held = set(self.gate.held)
         table = self.table
         request_t = self.clock.now()
