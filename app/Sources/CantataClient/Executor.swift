@@ -493,7 +493,8 @@ public final class Executor {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return nil
+        return OpenTarget.resolveByEnding(name, home: fm.homeDirectoryForCurrentUser.path,
+                                          list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] })
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:

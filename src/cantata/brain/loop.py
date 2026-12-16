@@ -528,7 +528,10 @@ class Brain:
 
     async def _fresh_focus(self) -> dict | None:
         """The client's focus report once one newer than the last line that
-        moved focus arrives, or None after FOCUS_WAIT_S."""
+        moved focus arrives, or None after FOCUS_WAIT_S. No wait where the
+        line would not ask anyway (a dry run, confirmations off)."""
+        if not self.gate.live or not self.gate.confirmations:
+            return self.client_focus()
         deadline = time.monotonic() + self.FOCUS_WAIT_S
         while (f := self.client_focus()) is None and time.monotonic() < deadline:
             if self.killswitch.stopped or self.interrupted.is_set():

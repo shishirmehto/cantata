@@ -25,8 +25,10 @@ import Testing
         "/System/Applications/Utilities": ["Terminal.app"],
     ]
 
+    /// As the client tries them, without the running apps in between.
     func resolve(_ name: String) -> OpenTarget? {
         OpenTarget.resolve(name, home: home, isFolder: { folders.contains($0) }, list: { apps[$0] ?? [] })
+            ?? OpenTarget.resolveByEnding(name, home: home, list: { apps[$0] ?? [] })
     }
 
     @Test func resolvesFoldersAndApps() {
@@ -63,5 +65,9 @@ import Testing
         #expect(resolve("rome") == nil)  // whole words only
         #expect(resolve("Google") == nil)  // the end of the name, never the start
         #expect(resolve("Settings") == .app(path: "/System/Applications/System Settings.app"))
+        // Exact names never reach it: open "Finder" finds the running Finder first.
+        #expect(OpenTarget.resolve("Chrome", home: home, isFolder: { _ in false }, list: { apps[$0] ?? [] }) == nil)
+        #expect(resolve("~/Chrome") == nil && resolve("x/chrome") == nil)
+        #expect(OpenTarget.resolveByEnding("desktop", home: home, list: { _ in ["Chrome Remote Desktop.app"] }) == nil)
     }
 }
