@@ -47,6 +47,12 @@ run() {
   rc=$?
   note="$(tail -n 1 "$dir/log.txt" | cut -c1-160)"
   case $rc in
+    130)
+      record "$name" INTERRUPTED "$(( $(date +%s) - t0 ))" "stopped by Ctrl-C or a signal; no later suite runs"
+      finish
+      exit 130 ;;
+  esac
+  case $rc in
     0) status=PASS ;;
     3) status=BUSY ;;
     4) status=UNREACHABLE ;;
@@ -118,6 +124,8 @@ suite_selftest() {
   "$APPBIN" --self-test "$1" >"$1/stdout.json" 2>"$1/stderr.txt"
   rc=$?
   cat "$1/stdout.json"
+  port="$(sed -n 's/.*"port" : \([0-9]*\).*/\1/p' "$1/result.json" 2>/dev/null)"
+  if [ -n "$port" ] && [ "$port" != 8765 ]; then rm -f "$HOME/.cantata/control-$port.sock"; fi
   if [ "$rc" = 0 ] && grep -q '"ok" : true' "$1/result.json" 2>/dev/null; then
     echo "dry run done, disclosure gate held, $(grep -o '"planned_steps" : [0-9]*' "$1/result.json")"
   else
@@ -138,7 +146,8 @@ e2e() {  # script dir
   rc=$?
   case $rc in
     0) echo "PASS"; return 0 ;;
-    3|75) return 3 ;;
+    3) return 3 ;;
+    130) return 130 ;;
     4) return 4 ;;
     *) echo "FAIL (exit $rc): see log.txt and the logs beside it"; return 1 ;;
   esac
@@ -162,6 +171,21 @@ suite_shots() {
   echo "$(ls "$1/ui" | wc -l | tr -d ' ') screenshots; look at each one: a blank or clipped window is a failure no script catches"
 }
 
+finish() {
+  {
+    echo "# verify-cantata $(basename "$RUN")"
+    echo
+    echo "Branch $(git rev-parse --abbrev-ref HEAD) at $(git rev-parse --short HEAD). Evidence: \`$RUN\`."
+    echo
+    echo "| Suite | Status | Seconds | Note |"
+    echo "| --- | --- | --- | --- |"
+    tail -n +2 "$SUMMARY" | awk -F '\t' '{ printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }'
+  } >"$RUN/summary.md"
+  echo "summary: $RUN/summary.md"
+}
+
+trap 'echo "interrupted"; finish; exit 130' INT TERM
+
 [ $# -gt 0 ] || set -- pre-merge
 SUITES=""
 for a in "$@"; do
@@ -176,16 +200,7 @@ done
 echo "verify-cantata: $(git rev-parse --abbrev-ref HEAD 2>/dev/null) @ $(git rev-parse --short HEAD 2>/dev/null), evidence in $RUN"
 for s in $SUITES; do run "$s"; done
 
-{
-  echo "# verify-cantata $(basename "$RUN")"
-  echo
-  echo "Branch $(git rev-parse --abbrev-ref HEAD) at $(git rev-parse --short HEAD). Evidence: \`$RUN\`."
-  echo
-  echo "| Suite | Status | Seconds | Note |"
-  echo "| --- | --- | --- | --- |"
-  tail -n +2 "$SUMMARY" | awk -F '\t' '{ printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }'
-} >"$RUN/summary.md"
-echo "summary: $RUN/summary.md"
+finish
 
 if grep -q '	FAIL	' "$SUMMARY"; then exit 1; fi
 if grep -qE '	(BUSY|UNREACHABLE|SKIPPED)	' "$SUMMARY"; then exit 2; fi

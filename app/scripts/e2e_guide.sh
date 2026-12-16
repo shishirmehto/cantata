@@ -15,11 +15,12 @@ LOG="${E2E_LOG:-$ROOT/.scratch/e2e-guide}"
 PORT="${E2E_PORT:-8799}"  # not the app's 8765
 mkdir -p "$LOG"
 . "$APP/scripts/fixture.sh"
-fixture_lock "$0" "$@"
+fixture_lock
 cleanup() {
   [ -n "${CLIENTPID:-}" ] && kill "$CLIENTPID" 2>/dev/null || true
   [ -n "${BRAINPID:-}" ] && kill "$BRAINPID" 2>/dev/null || true
   fixture_stop
+  fixture_forget_socket "$PORT"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM

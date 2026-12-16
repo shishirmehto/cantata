@@ -3,24 +3,40 @@
 # One FixtureApp drive per Mac: worktrees and parallel sessions share one
 # desktop, and `--target-app FixtureApp` matches any FixtureApp by name, so two
 # drives at once read and click each other's window. fixture_lock takes a
-# machine-wide lock (lockf), fixture_start refuses when a FixtureApp it did not start
+# machine-wide lock (flock), fixture_start refuses when a FixtureApp it did not start
 # is running, and fixture_stop kills only the PID it started.
 #
 # Needs: APP (the app/ folder), CANTATA_CLIENT, PY, LOG.
-# Exit codes: 3 busy (a FixtureApp this run did not start), 75 busy (lockf timed
-# out waiting for another drive), 4 unreachable (the window is not on screen).
+# Exit codes: 3 busy (another drive holds the lock, or a FixtureApp this run
+# did not start is running), 4 unreachable (the window is not on screen).
 
 FIXTURE_LOCK=/tmp/cantata-fixture.lock
 
-# Run the calling script again under lockf(1): a kernel lock on
-# $FIXTURE_LOCK that is released when the script ends, however it ends, so
-# no stale lock is left behind. Call it before anything else:
-#   fixture_lock "$0" "$@"
-# lockf exits 75 when another drive holds the lock longer than
-# FIXTURE_LOCK_WAIT seconds (default 300).
+# Hold an flock(2) on $FIXTURE_LOCK for as long as this shell lives. The
+# lock sits on fd 9, which this shell (and every process it starts) keeps
+# open, and the kernel drops it when the last of them exits, so a killed run
+# never leaves a stale lock. Python takes the lock because macOS has no
+# flock(1). Waits FIXTURE_LOCK_WAIT seconds (default 300) for another drive.
 fixture_lock() {
-  if [ "${FIXTURE_LOCKED:-}" = "$FIXTURE_LOCK" ]; then return 0; fi
-  FIXTURE_LOCKED="$FIXTURE_LOCK" exec /usr/bin/lockf -k -t "${FIXTURE_LOCK_WAIT:-300}" "$FIXTURE_LOCK" /bin/sh "$@"
+  exec 9>>"$FIXTURE_LOCK"
+  locked=0
+  "$PY" -c '
+import fcntl, sys, time
+deadline = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.time() >= deadline:
+            sys.exit(75)
+        time.sleep(0.5)
+' "${FIXTURE_LOCK_WAIT:-300}" || locked=$?
+  case $locked in
+    0) ;;
+    75) echo "BUSY: another FixtureApp drive holds $FIXTURE_LOCK" >&2; exit 3 ;;
+    *) echo "could not take $FIXTURE_LOCK with $PY (it needs the repo venv: make venv)" >&2; exit 1 ;;
+  esac
 }
 
 fixture_start() {
@@ -63,4 +79,10 @@ sys.exit(0 if any(w.get("kCGWindowOwnerPID") == int(sys.argv[1]) for w in ws) el
 fixture_stop() {
   if [ -n "${FIXTUREPID:-}" ]; then kill "$FIXTUREPID" 2>/dev/null || true; fi
   FIXTUREPID=""
+}
+
+# The brain does not remove its control socket when it is stopped; remove the
+# test brain's, which only this run used (never 8765's).
+fixture_forget_socket() {  # port
+  if [ "$1" != 8765 ]; then rm -f "$HOME/.cantata/control-$1.sock"; fi
 }
