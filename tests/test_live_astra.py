@@ -89,8 +89,10 @@ def test_tool_calls_become_live_tools_and_results_carry_a_fresh_frame():
         codex = FakeCodex()
         b = AstraLiveBackend(client=codex)
         await b.connect("live prompt", TOOLS)
+        await b.send_text("open a new tab")
+        await b.turn_task
         req = {"id": 7, "method": "item/tool/call",
-               "params": {"threadId": "th_1", "tool": "act", "arguments": {"lines": ["press cmd+t"]}}}  # fmt: skip
+               "params": {"threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}}  # fmt: skip
         await codex.queue.put(req)
         ev = await next_event(b, "tool_call")
         await b.send_frame(Frame(b"\xff\xd8after", 1280, 800, 1.0, seq=2))
@@ -112,3 +114,33 @@ def test_astra_is_a_live_provider_spec():
     b = make_backend("chatgpt-live:gpt-6.3-astra", None, silence_ms=300)
     assert b.name == "chatgpt-live:gpt-6.3-astra"
     assert b.silence_s == 0.7  # a pause mid-sentence must not cut the request in two
+
+
+def test_a_tool_call_from_a_turn_the_user_talked_over_never_runs():
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await b.send_text("delete the draft")
+        await b.turn_task
+        old_turn = b.turn_id
+        await b.send_text("no, stop")  # idle check: a running turn is not replaced by text
+        await feed(b, tone(0.5) + silence(1.0))  # the user speaks: barge-in
+        await b.turn_task
+        stale = {"id": 9, "method": "item/tool/call",
+                 "params": {"threadId": "th_1", "turnId": old_turn, "tool": "act", "arguments": {"lines": ["press delete"]}}}  # fmt: skip
+        await codex.queue.put(stale)
+        await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "x"}}})
+        events = []
+        async for ev in b.events():
+            events.append(ev.kind)
+            if ev.kind == "turn_complete":
+                break
+        return codex, old_turn, b.turn_id, events
+
+    codex, old_turn, new_turn, events = asyncio.run(run())
+    assert new_turn != old_turn
+    assert ("turn/interrupt", {"threadId": "th_1", "turnId": old_turn}) in codex.requests
+    assert "tool_call" not in events
+    request, result = codex.replies[-1]
+    assert request["id"] == 9 and result["success"] is False

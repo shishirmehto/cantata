@@ -100,6 +100,7 @@ class AstraLiveBackend:
         self._speaking = False
         self._quiet_s = 0.0
         self._calls = 0
+        self.generation = 0  # bumped by each new turn and each interrupt
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -203,29 +204,39 @@ class AstraLiveBackend:
         params: dict[str, Any] = {"threadId": self.thread_id, "input": items}
         if self.effort:
             params["effort"] = self.effort
-        self.turn_task = asyncio.get_running_loop().create_task(self._turn(params))
+        self.generation += 1
+        self.turn_task = asyncio.get_running_loop().create_task(self._turn(params, self.generation))
 
-    async def _turn(self, params: dict) -> None:
+    async def _turn(self, params: dict, generation: int) -> None:
         try:
             turn = await self.client.request("turn/start", params)  # type: ignore[union-attr]
-            self.turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
         except ProviderError as exc:
             await self.q.put(LiveEvent("error", text=str(exc)))
             await self.q.put(LiveEvent("turn_complete"))
+            return
+        turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
+        if generation != self.generation:  # the user spoke again while this turn was starting
+            await self._stop_turn(turn_id)
+            return
+        self.turn_id = turn_id
+
+    async def _stop_turn(self, turn_id: str) -> None:
+        if self.client and turn_id and not self.client.closed:
+            try:
+                await self.client.request("turn/interrupt", {"threadId": self.thread_id, "turnId": turn_id}, 5)
+            except ProviderError:
+                pass
 
     async def _interrupt(self) -> None:
+        self.generation += 1  # a turn still starting is stopped as soon as Codex names it
         for call_id in list(self.pending):
             await self.q.put(LiveEvent("tool_cancel", args={"ids": [call_id]}))
             req = self.pending.pop(call_id)
             if self.client:
                 await self.client.reply(req, {"success": False, "contentItems": [
                     {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
-        if self.client and self.turn_id and not self.client.closed:
-            try:
-                await self.client.request("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}, 5)
-            except ProviderError:
-                pass
-        self.turn_id = ""
+        turn_id, self.turn_id = self.turn_id, ""
+        await self._stop_turn(turn_id)
 
     async def _read(self, queue: asyncio.Queue) -> None:
         """Codex notifications and requests for this thread, as LiveEvents."""
@@ -233,7 +244,12 @@ class AstraLiveBackend:
             method = msg.get("method")
             params = msg.get("params") or {}
             if "id" in msg:  # a request from Codex
-                if method == "item/tool/call" and params.get("tool") in self.tools and not params.get("namespace"):
+                live = bool(self.turn_id) and params.get("turnId") in (None, self.turn_id)
+                if method == "item/tool/call" and not live:
+                    # From a turn the user talked over: never act on it.
+                    await self.client.reply(msg, {"success": False, "contentItems": [  # type: ignore[union-attr]
+                        {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
+                elif method == "item/tool/call" and params.get("tool") in self.tools and not params.get("namespace"):
                     self._calls += 1
                     call_id = f"astra_{self._calls}"
                     self.pending[call_id] = msg
