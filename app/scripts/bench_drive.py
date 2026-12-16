@@ -97,10 +97,10 @@ def quit_app(name: str) -> None:
 
 
 def calc_display() -> str:
-    return osa(
-        'tell application "System Events" to tell process "Calculator" to get value of static text 1 of group 1 '
-        "of window 1"
-    )
+    """The keypad's 'Edit field' value, read from the AX tree (the layout changed in recent macOS)."""
+    out = subprocess.run([str(CLIENT), "ax", "--app", "Calculator", "--depth", "12"], capture_output=True, text=True).stdout
+    m = re.search(r"'Edit field' value='([^']*)'", out)
+    return m.group(1) if m else ""
 
 
 @dataclass
@@ -221,7 +221,7 @@ def calc_plan() -> list[str]:
     osa('tell application "Calculator" to activate')
     osa('tell application "System Events" to key code 53')  # escape clears
     time.sleep(0.5)
-    xy = subprocess.run([str(CLIENT), "locate", "--app", "Calculator", "--id", "7"], capture_output=True, text=True)
+    xy = subprocess.run([str(CLIENT), "locate", "--app", "Calculator", "--id", "Seven"], capture_output=True, text=True)
     if xy.returncode:
         raise RuntimeError(f"locate 7 in Calculator: {xy.stderr.strip()}")
     return [f"click {xy.stdout.strip()}"]
