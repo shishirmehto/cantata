@@ -34,7 +34,8 @@ from .base import LiveEvent, Usage, resample_pcm16
 DEFAULT_MODEL = "gpt-6.3-astra"
 WAV_RATE = 16_000  # speech needs no more; fewer audio bytes per turn
 PREROLL_S = 0.3  # keep the start of a word the VAD caught late
-MAX_UTTERANCE_S = 30.0
+MAX_UTTERANCE_S = 30.0  # also while the user keeps talking: a request goes out by then
+MIN_VOICED_S = 0.25  # less voiced audio than this is noise, not a request
 
 PREAMBLE = (
     "You are running inside Cantata through the Codex CLI, as its Live mode. Each user message carries the "
@@ -99,6 +100,7 @@ class AstraLiveBackend:
         self._preroll: list[bytes] = []
         self._speaking = False
         self._quiet_s = 0.0
+        self._voiced_s = 0.0
         self._calls = 0
         self.generation = 0  # bumped by each new turn and each interrupt
         self.running = False  # from turn/start until that turn completes or is interrupted
@@ -146,30 +148,38 @@ class AstraLiveBackend:
         if voiced(pcm):
             if not self._speaking:
                 self._speaking = True
+                self._voiced_s = 0.0
                 self._speech = list(self._preroll)
                 await self.q.put(LiveEvent("activity", active=True))
-                if self.running:  # the user talks over Astra: stop it now, not when they finish
+                if self.running:  # the user talks over Astra: stop it now (fail closed), not when they finish
                     await self._interrupt()
                     await self.q.put(LiveEvent("interrupted"))
             self._quiet_s = 0.0
+            self._voiced_s += dur
             self._speech.append(pcm)
-            return
-        if not self._speaking:
+        elif not self._speaking:
             self._preroll.append(pcm)
             while len(self._preroll) > 1 and sum(len(p) for p in self._preroll[1:]) / 2 / rate >= PREROLL_S:
                 self._preroll.pop(0)
             return
-        self._speech.append(pcm)
-        self._quiet_s += dur
+        else:
+            self._speech.append(pcm)
+            self._quiet_s += dur
         spoken = sum(len(p) for p in self._speech) / 2 / rate
         if self._quiet_s >= self.silence_s or spoken >= MAX_UTTERANCE_S:
-            self._speaking = False
-            self._preroll = []
-            pcm16 = resample_pcm16(b"".join(self._speech), rate, WAV_RATE)
-            self._speech = []
-            await self.q.put(LiveEvent("activity", active=False))
-            await self.q.put(LiveEvent("transcript_in", text="(spoken request sent to Astra as audio)", final=True))
-            await self._start_turn([{"type": "audio", "url": wav_data_url(pcm16, WAV_RATE)}], TURN_TEXT)
+            await self._end_utterance(rate)
+
+    async def _end_utterance(self, rate: int) -> None:
+        self._speaking = False
+        self._preroll = []
+        speech, self._speech = b"".join(self._speech), []
+        self._quiet_s = 0.0
+        await self.q.put(LiveEvent("activity", active=False))
+        if self._voiced_s < MIN_VOICED_S:
+            return  # a click or a cough: no request
+        pcm16 = resample_pcm16(speech, rate, WAV_RATE)
+        await self.q.put(LiveEvent("transcript_in", text="(spoken request sent to Astra as audio)", final=True))
+        await self._start_turn([{"type": "audio", "url": wav_data_url(pcm16, WAV_RATE)}], TURN_TEXT)
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frame = frame
@@ -252,7 +262,7 @@ class AstraLiveBackend:
             method = msg.get("method")
             params = msg.get("params") or {}
             if "id" in msg:  # a request from Codex
-                live = bool(self.turn_id) and params.get("turnId") in (None, self.turn_id)
+                live = bool(self.turn_id) and params.get("turnId") == self.turn_id  # turnId is required
                 if method == "item/tool/call" and not live:
                     # From a turn the user talked over: never act on it.
                     await self.client.reply(msg, {"success": False, "contentItems": [  # type: ignore[union-attr]
