@@ -8,7 +8,7 @@ import Testing
 /// "Not connected" while the brain was up, until the next request.
 @MainActor
 @Test func changingTheModeWhileConnectedReconnects() {
-    let suite = "ai.gistly.cantata.app.mode-change-tests"
+    let suite = "io.github.shishirmehto.cantata.app.mode-change-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
