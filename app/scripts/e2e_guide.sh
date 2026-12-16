@@ -1,3 +1,4 @@
+#!/bin/sh
 set -eu
 # Guide mode, end to end and dry: FixtureApp asks "where do I search", the
 # scripted fake planner answers with a spoken line, a point at the search
@@ -13,17 +14,18 @@ CANTATA_CLIENT="$APP/.build/debug/cantata-client"
 LOG="${E2E_LOG:-$ROOT/.scratch/e2e-guide}"
 PORT="${E2E_PORT:-8799}"  # not the app's 8765
 mkdir -p "$LOG"
+. "$APP/scripts/fixture.sh"
 cleanup() {
   [ -n "${CLIENTPID:-}" ] && kill "$CLIENTPID" 2>/dev/null || true
   [ -n "${BRAINPID:-}" ] && kill "$BRAINPID" 2>/dev/null || true
-  pkill -x FixtureApp 2>/dev/null || true
+  fixture_stop
+  fixture_unlock
 }
 trap cleanup EXIT INT TERM
+fixture_lock
 
 echo "== FixtureApp (opened in the background, never activated)"
-pkill -x FixtureApp 2>/dev/null || true
-open -g -n "$APP/build/FixtureApp.app"
-sleep 2
+fixture_start
 FIELD="$("$CANTATA_CLIENT" locate --app FixtureApp --id search-field --in-app-frame)"
 echo "   search-field at frame px $FIELD"
 FRONT_BEFORE="$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true')"

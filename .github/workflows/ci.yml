@@ -200,6 +200,20 @@ jobs:
         run: scripts/install.sh --debug
       - name: Doctor runs
         run: make doctor
+      # The app itself, the way a first launch goes: onboarding, the disclosure
+      # gate and the Demo model's dry run with the app's own brain. Settings are
+      # isolated and nothing is captured or clicked (SelfTest.swift).
+      - name: App self-test
+        timeout-minutes: 5
+        run: app/build/Cantata.app/Contents/MacOS/Cantata --self-test "$RUNNER_TEMP/self-test"
+      - name: Upload the self-test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: self-test
+          path: ${{ runner.temp }}/self-test
+          if-no-files-found: warn
+          retention-days: 14
 
   gitleaks:
     name: gitleaks
