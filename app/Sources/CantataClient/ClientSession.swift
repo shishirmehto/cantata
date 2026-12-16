@@ -147,6 +147,7 @@ public final class ClientSession {
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    var lastStateSent = Date.distantPast
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
@@ -601,8 +602,13 @@ public final class ClientSession {
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
-        guard coarse != lastState else { return }
+        // Unchanged, it still goes out once a second: the brain trusts a
+        // focus report only once it arrives 1.2 s after the line that moved
+        // focus, and typing into the focused field changes nothing here.
+        let now = Date()
+        guard coarse != lastState || now.timeIntervalSince(lastStateSent) >= 1 else { return }
         lastState = coarse
+        lastStateSent = now
         var data = (try? JSONValue.from(s)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)

@@ -24,7 +24,7 @@ async def replay(monkeypatch, focus, script=SCRIPT):
     """Run the Gmail turn with the fake planner. After each command the
     client answers like the real one: a client.state whose `ax_focus` (the
     `focus` given, None for no report) was read after that command ran,
-    1.3 s later. Every confirmation is refused. Returns (lines run,
+    1 s and 2 s later. Every confirmation is refused. Returns (lines run,
     confirmations)."""
     monkeypatch.setenv("CANTATA_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
     planner = FakeProvider(script=[script])
@@ -33,8 +33,12 @@ async def replay(monkeypatch, focus, script=SCRIPT):
     state = dict(held=[], frontmost_app="Google Chrome", pointer=dict(x=1, y=1))
 
     async def report_later(cmd_id):
-        await asyncio.sleep(1.3)
-        await send(ws, "client.state", **state, ax_focus=dict(focus, after_cmd=cmd_id))
+        # Like the real client: the read taken after the line ran goes out
+        # within a second (too soon to trust), then again a second later
+        # though nothing changed.
+        for _ in range(2):
+            await asyncio.sleep(1.0)
+            await send(ws, "client.state", **state, ax_focus=dict(focus, after_cmd=cmd_id))
 
     async with client(decider="fake") as (ws, s):
         await asyncio.sleep(0.05)
@@ -99,4 +103,11 @@ def test_a_url_typed_with_its_return_into_the_address_bar_runs(monkeypatch):
 
 def test_a_url_typed_with_its_return_and_no_report_asks(monkeypatch):
     ran, asked = run(monkeypatch, None, TYPED_RETURN)
+    assert len(asked) == 1 and not any(line.startswith("type") for line in ran)
+
+
+def test_text_ending_in_return_after_a_click_on_an_unnamed_spot_asks(monkeypatch):
+    # The click put focus somewhere the table does not name; the Return at
+    # the end presses it. Before, the multiline rule asked; it still asks.
+    ran, asked = run(monkeypatch, None, 'click 20 20\ntype "Here is the report\\n"\ndone "sent"\n')
     assert len(asked) == 1 and not any(line.startswith("type") for line in ran)

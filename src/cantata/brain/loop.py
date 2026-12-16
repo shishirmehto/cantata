@@ -594,6 +594,7 @@ class Brain:
             and not targets
             and self._clicked_unnamed
             and a["text"][:1].strip() != ""
+            and not has_line_break(a["text"])  # a Return at the end presses whatever the click focused
             and not (reported and reported.get("role") not in TEXT_ROLES)
         )
         # Planned state after this line.

@@ -607,7 +607,11 @@ class SafetyGate:
             # password typed in a log-in task asks), and so do Space and
             # Return, even with a known focus: Return in a compose box sends
             # ("send Bob the report").
-            by_task = is_focus_key(cmd) or (not what and cmd.verb not in ("click", "double"))
+            by_task = (
+                is_focus_key(cmd)
+                or (cmd.verb in TEXT_VERBS and has_line_break(cmd.args["text"]))
+                or (not what and cmd.verb not in ("click", "double"))
+            )
             answers = await self.fallback.decide([question], text=text if by_task else action)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
