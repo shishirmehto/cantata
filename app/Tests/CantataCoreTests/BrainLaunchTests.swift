@@ -25,6 +25,12 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func claudeCodeNeedsNoKeyAndNamesAnthropic() {
+        #expect(BrainLaunch.spec(provider: "Claude Code", model: "") == "claude-code:default")
+        #expect(BrainLaunch.provider(named: "Claude Code").keyAccount == nil)
+        #expect(Disclosure.recipients(provider: "Claude Code", liveProvider: nil, openAIKey: false) == ["Anthropic"])
+    }
+
     @Test func autoGetsEveryKeyItCanRouteTo() {
         #expect(BrainLaunch.spec(provider: "Auto", model: "")
             == "auto:anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")

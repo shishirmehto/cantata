@@ -39,10 +39,10 @@ KINDS = ("quick", "code", "write", "general")
 # Vendor order per task kind. Members of other vendors (openrouter:, ollama:,
 # ...) come after these, in config order.
 PREFERENCE: dict[str, tuple[str, ...]] = {
-    "quick": ("gemini", "openai", "chatgpt", "anthropic"),
-    "code": ("chatgpt", "openai", "anthropic", "gemini"),
-    "write": ("anthropic", "chatgpt", "openai", "gemini"),
-    "general": ("anthropic", "chatgpt", "openai", "gemini"),
+    "quick": ("gemini", "openai", "chatgpt", "claude-code", "anthropic"),
+    "code": ("chatgpt", "openai", "claude-code", "anthropic", "gemini"),
+    "write": ("claude-code", "anthropic", "chatgpt", "openai", "gemini"),
+    "general": ("claude-code", "anthropic", "chatgpt", "openai", "gemini"),
 }
 
 VENDOR_FAMILY = {"claude": "anthropic", "codex": "chatgpt", "google": "gemini", "openai-responses": "openai"}
@@ -98,6 +98,10 @@ def connected(spec: str, config: Any) -> bool:
         from .chatgpt import find_codex
 
         return find_codex(config) is not None
+    if vendor == "claude-code":
+        from .claude_code import find_claude
+
+        return find_claude(config) is not None
     if vendor in KEY_VENDORS:
         return config.api_key(vendor) is not None
     return True  # local servers and the like: a failed call falls back

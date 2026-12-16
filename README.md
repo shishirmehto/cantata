@@ -331,6 +331,7 @@ Run `cantata serve` with the app connected and the MCP server drives the app thr
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+| `claude-code:` or `claude-code:<model>` | opt-in: your Claude plan through the Claude Code CLI you installed and signed in to yourself (`claude`, then `/login`). Runs the unmodified CLI with every tool, MCP server, hook and saved session off; Cantata never touches your Claude sign-in. In the app: Settings > Models > Claude Code |
 | `auto:` | every model you connected, one picked per task (below). In the app: Settings > Models > Auto |
 
 ### Auto: several models at once
@@ -346,7 +347,7 @@ Run `cantata serve` with the app connected and the MCP server drives the app thr
 
 If a model fails before it writes anything (an error, a rate limit, Codex signed out), the same step goes to the next model, and the failed one sits out two minutes. Change the members in `~/.config/cantata/config.toml`, for example `auto_members = ["anthropic:claude-sonnet-5-5", "chatgpt:", "gemini:gemini-3.1-flash-lite"]`, or name them in the spec: `auto:anthropic:claude-haiku-5-5,gemini:gemini-3.1-flash-lite`. Voice is its own role and is not routed: push to talk uses `--stt`, and Live mode uses `live_provider`, so you can talk through OpenAI or Gemini while Claude does the work.
 
-Subscriptions: only the ChatGPT plan can be used by Cantata directly, through the Codex CLI. Claude and Gemini need API keys: Anthropic does not allow apps to route requests through Pro or Max plans, and Gemini CLI no longer serves Google AI Pro or Ultra sign-ins. Google AI Pro includes monthly Gemini API credit, so a key from AI Studio is covered by the plan.
+Subscriptions: the ChatGPT plan works through the Codex CLI. For Claude, an API key is the default. Anthropic does not allow apps to offer Claude.ai login or route requests through plan credentials, but says this does not prevent you from signing in to the unmodified Claude Code binary with your own subscription ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). `claude-code:` relies on that, so it is opt-in: add it before your key, `auto_members = ["claude-code:", "anthropic:claude-haiku-5-5", "chatgpt:", "gemini:gemini-3.1-flash-lite"]`, and Auto uses your plan first and falls back to the key when Claude Code fails. Gemini needs an API key: Gemini CLI no longer serves Google AI Pro or Ultra sign-ins. Google AI Pro includes monthly Gemini API credit, so a key from AI Studio is covered by the plan.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 

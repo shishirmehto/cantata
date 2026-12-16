@@ -86,6 +86,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "claude_bin",
         # auto: picks among these models, so they are as sensitive as provider.
         "auto_members",
         # Where the screen and the voice go: a cloned repo must not pick
@@ -231,6 +232,10 @@ class Config:
     # installed or downloaded by Cantata, and never set by ./cantata.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Claude via your Claude Code (provider "claude-code:", opt-in): runs the
+    # user's own signed-in `claude` CLI. Same rules as codex_bin.
+    claude_bin: str = ""
 
     # provider "auto:": every connected model here is used, each task routed
     # to the best one (providers/auto.py). Members with no key, or chatgpt:
