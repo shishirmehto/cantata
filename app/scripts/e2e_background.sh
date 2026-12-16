@@ -48,8 +48,7 @@ CLIENTPID=$!
 sleep 4
 
 echo "== frame guard: frames must show only FixtureApp"
-SEND="$("$CANTATA_CLIENT" locate --app FixtureApp --id send-button)"
-PYTHONPATH="$ROOT/src" "$PY" "$APP/scripts/frame_guard.py" "$FIELD" "$BUTTON" "$SEND"
+FRAME_GUARD_OUT="$LOG/frame.jpg" PYTHONPATH="$ROOT/src" "$PY" "$APP/scripts/frame_guard.py" "$LOG/cantata-client.log"
 
 echo "== brain act (through the safety gate and computer.commands)"
 "$PY" "$APP/scripts/brain_ctl.py" act "click $FIELD" 'type "Jev"' "click $BUTTON" | tee "$LOG/act.json"
@@ -62,7 +61,7 @@ echo "== client log"
 grep -E "session.created|cmd |nack|error|safety" "$LOG/cantata-client.log" || true
 echo "== AX read-back: field=[$VALUE] result=[$RESULT]"
 echo "== frontmost before=[$FRONT_BEFORE] after=[$FRONT_AFTER]"
-if [ "$RESULT" = "Results for Jev" ] && [ "$FRONT_AFTER" != "FixtureApp" ]; then
+if [ "$RESULT" = "Results for Jev" ] && [ "$FRONT_AFTER" = "$FRONT_BEFORE" ]; then
   echo "PASS"
 else
   echo "FAIL"
