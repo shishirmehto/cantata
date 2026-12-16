@@ -101,6 +101,7 @@ class AstraLiveBackend:
         self._quiet_s = 0.0
         self._calls = 0
         self.generation = 0  # bumped by each new turn and each interrupt
+        self.running = False  # from turn/start until that turn completes or is interrupted
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -147,6 +148,9 @@ class AstraLiveBackend:
                 self._speaking = True
                 self._speech = list(self._preroll)
                 await self.q.put(LiveEvent("activity", active=True))
+                if self.running:  # the user talks over Astra: stop it now, not when they finish
+                    await self._interrupt()
+                    await self.q.put(LiveEvent("interrupted"))
             self._quiet_s = 0.0
             self._speech.append(pcm)
             return
@@ -172,7 +176,7 @@ class AstraLiveBackend:
         return False  # kept for the next turn or tool result, not sent on its own
 
     async def send_text(self, text: str) -> None:
-        if self.turn_task is None or self.turn_task.done():
+        if not self.running:  # never a second turn beside a running one
             await self._start_turn([], text)
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
@@ -194,7 +198,7 @@ class AstraLiveBackend:
 
     # ----------------------------------------------------------------- turns
     async def _start_turn(self, media: list[dict], text: str) -> None:
-        if self.turn_task is not None and not self.turn_task.done():
+        if self.running:
             await self._interrupt()  # barge-in: the newest request wins
             await self.q.put(LiveEvent("interrupted"))
         items = list(media)
@@ -205,12 +209,15 @@ class AstraLiveBackend:
         if self.effort:
             params["effort"] = self.effort
         self.generation += 1
+        self.running = True
         self.turn_task = asyncio.get_running_loop().create_task(self._turn(params, self.generation))
 
     async def _turn(self, params: dict, generation: int) -> None:
         try:
             turn = await self.client.request("turn/start", params)  # type: ignore[union-attr]
         except ProviderError as exc:
+            if generation == self.generation:
+                self.running = False
             await self.q.put(LiveEvent("error", text=str(exc)))
             await self.q.put(LiveEvent("turn_complete"))
             return
@@ -236,6 +243,7 @@ class AstraLiveBackend:
                 await self.client.reply(req, {"success": False, "contentItems": [
                     {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
         turn_id, self.turn_id = self.turn_id, ""
+        self.running = False
         await self._stop_turn(turn_id)
 
     async def _read(self, queue: asyncio.Queue) -> None:
@@ -276,6 +284,7 @@ class AstraLiveBackend:
                     await self.q.put(LiveEvent("error", text=f"Codex turn failed: {err.get('message') or 'unknown'}"))
                 if str(t.get("id") or "") == self.turn_id:
                     self.turn_id = ""
+                    self.running = False
                 await self.q.put(LiveEvent("turn_complete"))
             elif method == "error" and not params.get("willRetry"):
                 err = params.get("error") or {}

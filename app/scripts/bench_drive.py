@@ -38,7 +38,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 
 def osa(script: str) -> str:
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=8)
+    except subprocess.TimeoutExpired:
+        return ""  # the app is busy (an Open panel, a dialog): read as unknown
     return r.stdout.strip()
 
 
@@ -53,12 +56,20 @@ def chrome_url() -> str:
     )
 
 
-def close_chrome_tab(pattern: str) -> None:
-    osa(
-        'if application "Google Chrome" is running then tell application "Google Chrome"\n'
-        f'repeat with w in windows\nrepeat with t in (tabs of w)\nif URL of t contains "{pattern}" then close t\n'
-        "end repeat\nend repeat\nend tell"
+def chrome_tab_ids() -> set[str]:
+    out = osa(
+        'if application "Google Chrome" is running then tell application "Google Chrome" to get id of every tab of every window'
     )
+    return {x.strip() for x in out.replace("{", "").replace("}", "").split(",") if x.strip()}
+
+
+def close_new_chrome_tabs(before: set[str]) -> None:
+    """Close only tabs this task opened; the user's own tabs stay."""
+    for tid in chrome_tab_ids() - before:
+        osa(
+            'tell application "Google Chrome"\nrepeat with w in windows\n'
+            f'repeat with t in (tabs of w)\nif (id of t as text) is "{tid}" then close t\nend repeat\nend repeat\nend tell'
+        )
 
 
 def textedit_text() -> str:
@@ -68,8 +79,17 @@ def textedit_text() -> str:
     )
 
 
-def close_textedit() -> None:
-    osa('if application "TextEdit" is running then tell application "TextEdit" to close every document saving no')
+def textedit_docs() -> int:
+    out = osa('if application "TextEdit" is running then tell application "TextEdit" to get count of documents')
+    return int(out) if out.isdigit() else 0
+
+
+def close_new_textedit(before: int) -> None:
+    """Close only the untitled documents this task made (they are frontmost); never a saved file of the user's."""
+    for _ in range(max(0, textedit_docs() - before)):
+        osa(
+            'tell application "TextEdit" to if path of front document is missing value then close front document saving no'
+        )
 
 
 def quit_app(name: str) -> None:
@@ -177,14 +197,19 @@ def setup(steps: list[str]) -> None:
             time.sleep(0.8)
 
 
-def cleanup(steps: list[str]) -> None:
+def snapshot() -> dict:
+    return {"tabs": chrome_tab_ids(), "docs": textedit_docs(), "calc": bool(osa(
+        'tell application "System Events" to get (exists process "Calculator") as text') == "true")}  # fmt: skip
+
+
+def cleanup(steps: list[str], before: dict) -> None:
     for s in steps:
         kind, _, arg = s.partition(":")
         if kind == "tab":
-            close_chrome_tab(arg)
+            close_new_chrome_tabs(before["tabs"])
         elif kind == "textedit":
-            close_textedit()
-        elif kind == "quit":
+            close_new_textedit(before["docs"])
+        elif kind == "quit" and not before["calc"]:
             quit_app(arg)
     time.sleep(0.5)
 
@@ -239,7 +264,10 @@ def main(argv: list[str]) -> int:
          "--provider", "fake:scripted", "--decider", "local"],
         stdout=brain_log.open("w"), stderr=subprocess.STDOUT, env=env,
     )  # fmt: skip
-    time.sleep(2.5)
+    for _ in range(60):  # wait until the brain listens
+        if "listening on" in brain_log.read_text():
+            break
+        time.sleep(0.5)
     client = subprocess.Popen(
         [str(CLIENT), "connect", "--brain", f"ws://127.0.0.1:{a.port}", "--mode", "drive", "--drive-consent",
          "--capture", "screen", "--confirm", "no"],
@@ -247,17 +275,26 @@ def main(argv: list[str]) -> int:
     )  # fmt: skip
     results: list[Attempt] = []
     try:
-        time.sleep(4)
+        for _ in range(40):  # wait until the client's session is up
+            if "session.created" in client_log.read_text():
+                break
+            time.sleep(0.5)
+        else:
+            raise SystemExit("the client never connected: " + client_log.read_text()[-400:])
+        time.sleep(1.5)
         for run in range(1, a.runs + 1):
             for t in tasks:
                 setup(t.setup)
+                before = snapshot()
                 mark = brain_log.stat().st_size
                 t0 = time.monotonic()
                 err = ""
+                out: dict = {}
                 try:
                     lines = t.lines or calc_plan()
                     out = brain_ctl.call("act", lines=lines)
                     err = str(out.get("error") or "")
+                    (OUT / f"act-{t.name}-{run}.json").write_text(json.dumps(out, indent=1, default=str)[:20000])
                 except Exception as e:  # the harness keeps going; the row says what broke
                     err = f"{type(e).__name__}: {e}"
                 time.sleep(t.settle)
@@ -267,12 +304,13 @@ def main(argv: list[str]) -> int:
                     blines = [ln.rstrip() for ln in f if ln.strip()]
                 if err:
                     blines.append("act error: " + err)
+                blines += [str(v) for v in (out.get("value") or []) if "(ok)" not in str(v)] if not err else []
                 r = Attempt(t.name, t.kind, run, ok, round(time.monotonic() - t0, 1), observed[:80],
                             classify(ok, blines, observed), blines[-6:])  # fmt: skip
                 results.append(r)
                 print(f"{'PASS' if ok else 'FAIL'} {t.name:<24} run {run}  {r.cause:<15} saw: {observed[:60]!r}")
                 sys.stdout.flush()
-                cleanup(t.cleanup)
+                cleanup(t.cleanup, before)
     finally:
         client.terminate()
         brain.terminate()

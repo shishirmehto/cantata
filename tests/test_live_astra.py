@@ -116,31 +116,36 @@ def test_astra_is_a_live_provider_spec():
     assert b.silence_s == 0.7  # a pause mid-sentence must not cut the request in two
 
 
-def test_a_tool_call_from_a_turn_the_user_talked_over_never_runs():
+def test_talking_over_a_running_turn_cancels_its_action_and_refuses_its_late_calls():
     async def run():
         codex = FakeCodex()
         b = AstraLiveBackend(client=codex)
         await b.connect("live prompt", TOOLS)
-        await b.send_text("delete the draft")
+        await feed(b, tone(0.5) + silence(1.0))  # "delete the draft"
         await b.turn_task
         old_turn = b.turn_id
-        await b.send_text("no, stop")  # idle check: a running turn is not replaced by text
-        await feed(b, tone(0.5) + silence(1.0))  # the user speaks: barge-in
+        await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
+            "threadId": "th_1", "turnId": old_turn, "tool": "act", "arguments": {"lines": ["press delete"]}}})  # fmt: skip
+        await next_event(b, "tool_call")
+        await b.send_text("[Cantata note] a delegated task ended")  # never a second turn beside a running one
+        starts_before = [m for m, _ in codex.requests].count("turn/start")
+        await feed(b, tone(0.5) + silence(1.0))  # "no, stop": barge-in
         await b.turn_task
-        stale = {"id": 9, "method": "item/tool/call",
-                 "params": {"threadId": "th_1", "turnId": old_turn, "tool": "act", "arguments": {"lines": ["press delete"]}}}  # fmt: skip
-        await codex.queue.put(stale)
-        await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "x"}}})
+        await codex.queue.put({"id": 9, "method": "item/tool/call", "params": {
+            "threadId": "th_1", "turnId": old_turn, "tool": "act", "arguments": {"lines": ["press delete"]}}})  # fmt: skip
+        await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": old_turn}}})
         events = []
         async for ev in b.events():
             events.append(ev.kind)
             if ev.kind == "turn_complete":
                 break
-        return codex, old_turn, b.turn_id, events
+        return codex, old_turn, b.turn_id, starts_before, events
 
-    codex, old_turn, new_turn, events = asyncio.run(run())
-    assert new_turn != old_turn
+    codex, old_turn, new_turn, starts_before, events = asyncio.run(run())
+    assert starts_before == 1
+    assert new_turn and new_turn != old_turn
     assert ("turn/interrupt", {"threadId": "th_1", "turnId": old_turn}) in codex.requests
-    assert "tool_call" not in events
-    request, result = codex.replies[-1]
-    assert request["id"] == 9 and result["success"] is False
+    assert events[events.index("tool_cancel") :].count("tool_call") == 0
+    assert "interrupted" in events
+    replies = {req["id"]: result for req, result in codex.replies}
+    assert replies[7]["success"] is False and replies[9]["success"] is False
