@@ -86,6 +86,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        # auto: picks among these models, so they are as sensitive as provider.
+        "auto_members",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -229,6 +231,18 @@ class Config:
     # installed or downloaded by Cantata, and never set by ./cantata.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # provider "auto:": every connected model here is used, each task routed
+    # to the best one (providers/auto.py). Members with no key, or chatgpt:
+    # without a Codex CLI, are skipped.
+    auto_members: list[str] = field(
+        default_factory=lambda: [
+            "anthropic:claude-haiku-5-5",
+            "chatgpt:",
+            "openai:gpt-6-luna",
+            "gemini:gemini-3.1-flash-lite",
+        ]
+    )
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for

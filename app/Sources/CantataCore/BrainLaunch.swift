@@ -54,15 +54,22 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: autoName, vendor: "auto", keyAccount: nil, defaultModel: "",
+                 keyHint: "Uses every model you connected (Claude, OpenAI or your ChatGPT plan, Gemini) and picks one per task"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
+
+    /// "Auto": the brain routes each task among the connected models (providers/auto.py).
+    public static let autoName = "Auto"
+    /// The keys Auto can use. Saved ones are handed to the brain; it skips models without one.
+    public static let autoKeyAccounts = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
+    /// provider's key (for Auto, every key it can use), the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
@@ -72,7 +79,8 @@ public enum BrainLaunch {
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        let planner = provider(named: name).vendor == "auto" ? autoKeyAccounts : [provider(named: name).keyAccount].compactMap { $0 }
+        for a in planner + [liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
