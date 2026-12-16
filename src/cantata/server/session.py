@@ -850,6 +850,16 @@ class Session:
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
+    def planner_for(self, decider=None):
+        """The model's brain for a task, or None when no model can plan it
+        here (a scripted provider, or no key for the configured one)."""
+        if scripted(self.cfg.provider):
+            return None
+        try:
+            return self.brain(decider=decider, planning=True)
+        except Exception:
+            return None
+
     def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
@@ -885,6 +895,18 @@ class Session:
                         else "stopped"
                     )
                 )
+                if (
+                    intent.kind == "open"
+                    and why.split(":")[0] == "open_not_found"
+                    and (planner := self.planner_for(decider))
+                ):
+                    # Speech can mishear a name ("cloud" for "Claude"): the
+                    # model sees the screen and the request, and finds the app.
+                    log(f"task {t.id}: no app named {intent.text!r}, asking the model")
+                    self.tasks.note("no app by that name; asking the model", t.id)
+                    self.stopped.discard(t.id)
+                    await self.plan(planner, t)
+                    return
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
         except instant.InstantError as exc:

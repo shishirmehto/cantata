@@ -959,7 +959,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: out.ok ? Step.words(for: c.line) : Step.failedWords(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1001,6 +1001,12 @@ extension Step {
         case .clearInk: return "Cleared the drawings"
         default: return line
         }
+    }
+
+    /// Plain words for a command line that did not run ("open Foo" -> "Could not open Foo").
+    static func failedWords(for line: String) -> String {
+        if case .open(let name)? = CommandParser.parse(line)?.command { return "Could not open \(name)" }
+        return "Did not run: \(line)"
     }
 }
 
