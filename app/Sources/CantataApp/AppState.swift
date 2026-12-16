@@ -125,11 +125,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
-                status = .off
-            }
+            captureChanged(mode != oldValue)  // a fresh session in the new mode
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }

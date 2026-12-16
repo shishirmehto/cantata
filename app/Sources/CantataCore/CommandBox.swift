@@ -11,12 +11,14 @@ import Foundation
 public enum CommandBox {
     public enum Presentation: Equatable, Sendable { case popover, floating }
 
-    /// The popover only when the icon's button is drawn, visible, on its
-    /// screen and clear of the notch; the floating window otherwise.
-    /// All rects in screen coordinates.
-    public static func presentation(button: CGRect?, visible: Bool, screen: CGRect?, notch: CGRect?) -> Presentation {
-        guard visible, let b = button, b.width > 0, b.height > 0, let s = screen,
-              s.contains(CGPoint(x: b.midX, y: b.midY)) else { return .floating }
+    /// The popover only when the icon's button is drawn, visible, in its
+    /// screen's menu bar and clear of the notch; the floating window
+    /// otherwise. A button anywhere else sits in the menu bar's overflow
+    /// strip, which closes with the click and leaves the popover hanging
+    /// half off its anchor. All rects in screen coordinates.
+    public static func presentation(button: CGRect?, visible: Bool, menuBar: CGRect?, notch: CGRect?) -> Presentation {
+        guard visible, let b = button, b.width > 0, b.height > 0, let m = menuBar,
+              m.contains(CGPoint(x: b.midX, y: b.midY)) else { return .floating }
         if let n = notch, n.intersects(b) { return .floating }
         return .popover
     }
@@ -42,6 +44,13 @@ public enum CommandBox {
         if systemHeld { return "\(open.display) switches the keyboard input source on this Mac. \(fix)" }
         if !registered { return "\(open.display) is already used by another app. \(fix)" }
         return nil
+    }
+
+    /// The menu bar strip at the top of a screen: from the top of its
+    /// visible frame (or one status-bar height, when the bar hides) to the top.
+    public static func menuBar(screen s: CGRect, visibleFrame v: CGRect, thickness: CGFloat) -> CGRect {
+        let h = max(s.maxY - v.maxY, thickness)
+        return CGRect(x: s.minX, y: s.maxY - h, width: s.width, height: h)
     }
 
     /// Window origin (bottom-left, AppKit screen coordinates) of the floating
