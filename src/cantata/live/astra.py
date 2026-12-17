@@ -195,7 +195,7 @@ class AstraLiveBackend:
         self.tools: set[str] = set()
         self.frame: Frame | None = None
         self.turn_id = ""
-        self.turn_task: asyncio.Task | None = None
+        self._ended = ""  # a turn/completed read while the running turn had no id yet
         self.pending: dict[str, dict] = {}  # call_id -> Codex request awaiting its result
         self._speech: list[bytes] = []
         self._preroll: list[bytes] = []
@@ -325,8 +325,8 @@ class AstraLiveBackend:
 
         Everything waiting goes out together: as a steer once the running turn has an id, or as
         one new turn once no turn runs. What Codex refuses goes back to the front of `waiting`, and
-        newer speech queues behind it until the running turn ends. Every send checks `closed`
-        first: the loop condition is the only path to a request."""
+        newer speech queues behind it until the running turn ends. The loop condition checks
+        `closed`, and each request goes out in the same step as that check."""
         failed_starts = 0
         while not self.closed:
             if not self.waiting or (self.running and (not self.turn_id or self._refused == self.turn_id)):
@@ -411,9 +411,8 @@ class AstraLiveBackend:
         self.running = True
         self._turns += 1
         self._turn_calls = 0
-        self.turn_task = asyncio.get_running_loop().create_task(self.client.request("turn/start", params))  # type: ignore[union-attr]
         try:
-            turn = await self.turn_task
+            turn = await self.client.request("turn/start", params)  # type: ignore[union-attr]
         except ProviderError:
             log(f"turn {self._turns} did not start")
             self.running = False
@@ -421,8 +420,11 @@ class AstraLiveBackend:
         turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
         if self.closed:  # Live closed while this turn was starting
             await self._stop_turn(turn_id)
-            return
-        self.turn_id = turn_id
+        elif turn_id == self._ended:  # Codex finished it before its id arrived
+            log(f"turn {self._turns} completed before it was named")
+            self.running = False
+        else:
+            self.turn_id = turn_id
 
     async def _stop_turn(self, turn_id: str) -> None:
         if self.client and turn_id and not self.client.closed:
@@ -482,6 +484,8 @@ class AstraLiveBackend:
                     err = t.get("error") or {}
                     await self.q.put(LiveEvent("error", text=f"Codex turn failed: {err.get('message') or 'unknown'}"))
                 current = str(t.get("id") or "") == self.turn_id
+                if self.running and not self.turn_id:
+                    self._ended = str(t.get("id") or "")
                 if current:
                     log(f"turn {self._turns} completed: {t.get('status') or 'unknown'}, {self._turn_calls} tool calls")
                     self.turn_id = ""

@@ -120,8 +120,7 @@ def test_tool_calls_become_live_tools_and_results_carry_a_fresh_frame():
         codex = FakeCodex()
         b = AstraLiveBackend(client=codex)
         await b.connect("live prompt", TOOLS)
-        await b.send_text("open a new tab")
-        await b.turn_task
+        await b.send_text("open a new tab")  # returns once Codex has named the turn
         req = {"id": 7, "method": "item/tool/call",
                "params": {"threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}}  # fmt: skip
         await codex.queue.put(req)
@@ -521,3 +520,38 @@ def test_speech_waits_for_the_id_of_a_turn_a_note_started_after_a_refused_steer(
     before_id, steers, note_turn = asyncio.run(run())
     assert len(before_id) == 1  # only the refused one
     assert steers[1:] == [note_turn] and note_turn
+
+
+def test_no_turn_start_goes_out_after_close_while_the_worker_is_starting_one():
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await feed(b, tone(0.8) + silence(1.0))
+        await asyncio.sleep(0)  # the worker picks the utterance up and starts its turn
+        await b.close()
+        at_close = len(codex.requests)
+        await settle()
+        return [m for m, _ in codex.requests[at_close:]]
+
+    assert asyncio.run(run()) == []
+
+
+def test_a_turn_that_completes_before_its_id_arrives_does_not_hold_speech_forever():
+    async def run():
+        codex = GatedCodex()
+        codex.turn_gate = asyncio.Event()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await feed(b, tone(0.5) + silence(1.0))
+        await settle()
+        await codex.queue.put(completed("tu_2"))  # read before the turn/start answer
+        await settle()
+        codex.turn_gate.set()
+        await settle()
+        codex.turn_gate = None
+        await feed(b, tone(0.8) + silence(1.0))
+        await settle()
+        return speech_sent(codex)
+
+    assert [m for m, _ in asyncio.run(run())] == ["turn/start", "turn/start"]
