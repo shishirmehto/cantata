@@ -30,6 +30,7 @@ from cantata.audio.stt import (
     loopback_url,
     make_stt,
     normalize_language,
+    live_refused,
     probe_local,
     voice_stays_local,
 )
@@ -559,6 +560,48 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     sent = asyncio.run(run())
     assert sent[-1]["type"] == "live.state" and sent[-1]["data"]["on"] is False
+
+
+def test_a_speech_model_for_the_talk_keys_leaves_live_to_the_user():
+    """A downloaded model keeps the talk keys on this Mac but promises nothing
+    about Live; only "Voice stays on this Mac" refuses it."""
+    from cantata.cli import _config_from_args
+
+    assert live_refused(Config(stt="whisper-local"))
+    assert not live_refused(Config(stt="whisper:turbo")) and voice_stays_local(Config(stt="whisper:turbo"))
+    assert live_refused(Config(stt="whisper:turbo", voice_local=True))
+    assert not live_refused(Config())
+    args = build_parser().parse_args(["serve", "--stt", "whisper:turbo", "--voice-local"])
+    assert live_refused(_config_from_args(args))
+    assert not _config_from_args(build_parser().parse_args(["serve", "--stt", "whisper:turbo"])).voice_local
+
+
+def test_live_mode_starts_beside_a_speech_model_unless_voice_stays_local():
+    from cantata.server.session import Session
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, msg):
+            self.sent.append(json.loads(msg))
+
+    async def run(voice_local):
+        ws = WS()
+        cfg = Config(stt="whisper:turbo", voice_local=voice_local, live_provider="gemini-live:gemini-4-live")
+        s = Session(cfg, ws=ws)
+        try:
+            await s.live_start()
+        except ValueError as exc:
+            return str(exc), ws.sent
+        return None, ws.sent
+
+    err, sent = asyncio.run(run(True))
+    assert err == "live mode is off while voice stays on this Mac"
+    assert sent[-1]["data"]["error"].startswith("Voice stays on this Mac is on")
+    err, sent = asyncio.run(run(False))  # gets past the refusal (this test has no Gemini key)
+    assert err != "live mode is off while voice stays on this Mac"
+    assert not any("Voice stays on this Mac" in str(e["data"].get("error")) for e in sent)
 
 
 def test_instant_commands_never_open_live_while_voice_stays_local():

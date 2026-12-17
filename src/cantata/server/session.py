@@ -19,7 +19,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio import app_names
 from ..audio.local_speech import LocalSpeechError
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, live_refused, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -942,9 +942,9 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if live_refused(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
+            # Mac" rules that out, so refuse in code.
             await self.emit(
                 "live.state",
                 on=False,

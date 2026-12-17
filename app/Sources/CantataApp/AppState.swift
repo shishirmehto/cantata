@@ -292,7 +292,6 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
         }
     }
@@ -408,9 +407,8 @@ final class AppState: ObservableObject {
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
-    /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
+    /// "Voice stays on this Mac" refuses Live, which streams the mic. A speech
+    /// model downloaded in Settings > Voice only keeps the talk keys here.
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
@@ -420,7 +418,10 @@ final class AppState: ObservableObject {
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    /// While Live is on, or being asked for, the voice goes to its model.
+    var voiceStaysLocal: Bool {
+        BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) && !live && !wantsLive
+    }
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
@@ -438,7 +439,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: includeLive ? false : voiceStaysLocal)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -677,7 +678,7 @@ final class AppState: ObservableObject {
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.voiceLocal {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -806,7 +807,7 @@ final class AppState: ObservableObject {
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if voiceLocal {
             wantsLive = false
             overlay.model.showError("Voice stays on this Mac: Live is off")
             return
