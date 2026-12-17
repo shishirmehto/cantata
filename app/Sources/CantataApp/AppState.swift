@@ -700,6 +700,7 @@ final class AppState: ObservableObject {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
+                self.overlay.model.showError("Voice stays on this Mac: Live is off")
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
