@@ -334,9 +334,10 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
-        "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
+        "voice_local": {"type": "boolean", "description": "the talk keys' speech-to-text runs on this Mac (whisper-local or a speech model the brain runs)"},
+        "live_refused": {"type": "boolean", "description": "Voice stays on this Mac: this brain refuses Live mode"}
       },
-      "examples": [{"session": "s_1", "brain": "cantata/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}]
+      "examples": [{"session": "s_1", "brain": "cantata/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false, "live_refused": false}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",

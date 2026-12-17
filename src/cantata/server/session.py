@@ -347,9 +347,12 @@ class Session:
             brain="cantata/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
-            # Speech-to-text runs on this Mac (whisper-local): the app says
-            # "your voice stays on this Mac" only when its brain reports this.
+            # The talk keys' speech-to-text runs on this Mac: the app says
+            # "your voice stays on this Mac" only when its brain reports this
+            # and Live is off.
             voice_local=voice_stays_local(self.cfg),
+            # "Voice stays on this Mac": the app refuses Live before asking.
+            live_refused=live_refused(self.cfg),
         )
         await self.emit("computer.label.updated", label=self.status)
 

@@ -456,8 +456,11 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
-    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    /// The talk keys' speech-to-text runs on this Mac (whisper-local or a
+    /// speech model the brain runs). Absent from older brains.
     public var voice_local: Bool?
+    /// "Voice stays on this Mac": this brain refuses Live. Absent from older brains.
+    public var live_refused: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

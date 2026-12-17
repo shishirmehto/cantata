@@ -246,23 +246,24 @@ public enum BrainLaunch {
             var out: [String] = []
             if let m = LocalSpeechModel.named(model) {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
-                if local { out += ["--voice-local"] }  // the promise still refuses Live
             } else if local {
                 out += ["--stt", Self.localSTT]
             }
+            if local { out += ["--voice-local"] }  // the promise: the brain refuses Live
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]
             }
             return out
         }
 
-        /// Whether the talk keys are transcribed on this Mac, so the disclosure
-        /// may say "your voice stays on this Mac" while Live is off. The setting alone is not
+        /// Whether the disclosure may say "your voice stays on this Mac": the
+        /// talk keys are transcribed here and Live (on, or being asked for)
+        /// is not streaming the voice. The setting alone is not
         /// enough (a brain someone else started ignores it, and our own may
         /// not have restarted yet): true only when the connected brain
         /// reported local speech-to-text (`session.created.voice_local`).
         /// Before it reports, or for an older brain, false.
-        public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
+        public static func staysLocal(brainReported: Bool?, liveOn: Bool) -> Bool { brainReported == true && !liveOn }
     }
 
     /// Pick the command: the brain bundled in the app (DMG build), then the
