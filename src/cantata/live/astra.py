@@ -7,9 +7,13 @@ tools (act, find, check, say, ...). Each tool result goes back with a fresh
 screenshot, so Astra watches the screen act after act within the same turn,
 the way a realtime model would, until it ends its turn.
 
-A new utterance while a turn runs interrupts it (barge-in) and starts the
-next one. All turns of a Live session share one Codex thread, so "then open
-the second result" can refer back to the first request.
+Speech never interrupts Astra. An utterance that ends while a turn runs is
+added to that turn (turn/steer) once the turn has an id, and Astra decides
+whether it adds to, corrects or cancels the request. If the steer or the
+turn/start is refused, the speech waits and one next turn carries everything
+said meanwhile, in the order it was said. All turns of a Live session share
+one Codex thread, so "then open the second result" can refer back to the
+first request.
 
 Spec: `chatgpt-live:gpt-6.3-astra` (alias `astra:`). Codex runs locked down
 exactly as for the `chatgpt:` planner (see providers/chatgpt.py).
@@ -21,14 +25,16 @@ import asyncio
 import base64
 import io
 import json
+import math
+import sys
 import wave
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.base import ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .agent import voiced
 from .base import LiveEvent, Usage, resample_pcm16
 
 DEFAULT_MODEL = "gpt-6.3-astra"
@@ -36,6 +42,15 @@ WAV_RATE = 16_000  # speech needs no more; fewer audio bytes per turn
 PREROLL_S = 0.3  # keep the start of a word the VAD caught late
 MAX_UTTERANCE_S = 30.0  # also while the user keeps talking: a request goes out by then
 MIN_VOICED_S = 0.25  # less voiced audio than this is noise, not a request
+GAP_S = 0.3  # quiet between utterances that wait for the same turn
+MAX_QUEUED_S = 60.0  # newest audio kept when many utterances wait for one turn
+FLOOR_MIN = 1e-3  # -60 dBFS; digital silence must not pin the floor at zero
+FLOOR_SEED_MAX = 0.02  # a loud first chunk is speech, not the room
+FLOOR_RISE_DB_S = 6.0  # toward a louder quiet chunk
+FLOOR_FALL_S = 1.0  # the floor falls only to what a whole second of quiet stayed under: a dropout is not the room
+VOICE_MARGIN = 3.16  # voiced means +10 dB over the noise floor
+STEADY_S = 3.0  # this long a voiced sound with no syllable rhythm is a fan, not a voice
+STEADY_DB = 3.0  # chunk levels within this spread (10th to 90th percentile) are steady; speech swings far more
 
 PREAMBLE = (
     "You are running inside Cantata through the Codex CLI, as its Live mode. Each user message carries the "
@@ -44,6 +59,88 @@ PREAMBLE = (
     "before the next call. End your turn when the request is done or you need the user.\n\n"
 )
 TURN_TEXT = "The attached audio is the user speaking now. The image is the current screen."
+MORE_TEXT = (
+    "The attached audio is the user, who said more while you were working. It may add to, correct, or cancel "
+    "the request. Look at the screen and decide what still needs doing."
+)
+
+
+def log(msg: str) -> None:
+    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
+
+
+def rms(pcm: bytes) -> float:
+    """RMS of PCM16LE over the whole chunk, as a fraction of full scale."""
+    import array
+
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) // 2 * 2])
+    return math.sqrt(sum(x * x for x in a) / len(a)) / 32768 if a else 0.0
+
+
+def dbfs(level: float) -> float:
+    return 20 * math.log10(max(level, FLOOR_MIN))
+
+
+def spread_db(levels: list[float]) -> float:
+    """10th to 90th percentile of chunk levels in dB."""
+    s = sorted(levels)
+    return s[int(0.9 * (len(s) - 1))] - s[int(0.1 * (len(s) - 1))]
+
+
+@dataclass
+class NoiseFloor:
+    """Room level, and whether sound over it is a voice.
+
+    Between utterances quiet chunks move the floor: up slowly toward a louder room, down once a
+    whole second stayed under it. Sound over the floor never moves it by being loud. Speech swings
+    with its syllables; a fan that switches on holds one level. Once the last STEADY_S of an
+    utterance held steady, that level becomes the floor, so the fan is quiet from then on and the
+    utterance ends. If it was steady from its start, it was only the fan (see noise)."""
+
+    level: float | None = None
+    quiet: list[tuple[float, float]] = field(default_factory=list)  # (rms, s) of the last FLOOR_FALL_S of quiet
+    run: list[tuple[float, float]] = field(default_factory=list)  # (dBFS, s) of each chunk of the open utterance
+    noise: bool = False  # the open utterance was steady noise from its start
+
+    def voiced(self, pcm: bytes, seconds: float, speaking: bool) -> bool:
+        r = rms(pcm)
+        if self.level is None:
+            self.level = min(max(r, FLOOR_MIN), FLOOR_SEED_MAX)
+        loud = r > max(0.01, self.level * VOICE_MARGIN)
+        if not speaking:
+            if not loud:
+                self._room(r, seconds)
+                return False
+            self.run, self.noise = [], False
+        self.run.append((dbfs(r), seconds))
+        recent = last_seconds(self.run, STEADY_S)
+        if loud and recent and spread_db(recent) < STEADY_DB:
+            self.level = 10 ** (sorted(recent)[len(recent) // 2] / 20)
+            self.quiet = []
+            self.noise = spread_db([d for d, _ in self.run]) < STEADY_DB
+            return False
+        return loud
+
+    def _room(self, r: float, seconds: float) -> None:
+        self.quiet.append((r, seconds))
+        while sum(s for _, s in self.quiet[1:]) >= FLOOR_FALL_S:
+            self.quiet.pop(0)
+        level = self.level or FLOOR_MIN
+        if r > level:
+            self.level = min(r, level * 10 ** (FLOOR_RISE_DB_S * seconds / 20))
+        elif sum(s for _, s in self.quiet) >= FLOOR_FALL_S:
+            self.level = max(FLOOR_MIN, min(level, max(q for q, _ in self.quiet)))
+
+
+def last_seconds(chunks: list[tuple[float, float]], seconds: float) -> list[float]:
+    """Values of the newest (value, s) chunks that span `seconds`, or [] if all of them span less."""
+    total = 0.0
+    for n, (_, s) in enumerate(reversed(chunks), 1):
+        total += s
+        if total >= seconds:
+            return [v for v, _ in chunks[-n:]]
+    return []
 
 
 def wav_data_url(pcm: bytes, rate: int) -> str:
@@ -54,6 +151,10 @@ def wav_data_url(pcm: bytes, rate: int) -> str:
         w.setframerate(rate)
         w.writeframes(pcm)
     return "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def audio_item(pcm16: bytes) -> dict[str, str]:
+    return {"type": "audio", "url": wav_data_url(pcm16, WAV_RATE)}
 
 
 def tool_spec(t: ToolSpec) -> dict[str, Any]:
@@ -94,7 +195,7 @@ class AstraLiveBackend:
         self.tools: set[str] = set()
         self.frame: Frame | None = None
         self.turn_id = ""
-        self.turn_task: asyncio.Task | None = None
+        self._ended = ""  # a turn/completed read while the running turn had no id yet
         self.pending: dict[str, dict] = {}  # call_id -> Codex request awaiting its result
         self._speech: list[bytes] = []
         self._preroll: list[bytes] = []
@@ -102,7 +203,15 @@ class AstraLiveBackend:
         self._quiet_s = 0.0
         self._voiced_s = 0.0
         self._calls = 0
-        self.generation = 0  # bumped by each new turn and each interrupt
+        self.floor = NoiseFloor()
+        self.waiting: list[bytes] = []  # 16 kHz utterances Astra has not heard yet, oldest first
+        self._fresh = False  # waiting starts with a request said while no turn ran: TURN_TEXT, not MORE_TEXT
+        self._refused = ""  # the running turn refused a steer: speech waits for it to end
+        self._wake = asyncio.Event()  # something to send, or close
+        self._tasks: set[asyncio.Task] = set()
+        self.closed = False
+        self._turns = 0  # turn number for the log
+        self._turn_calls = 0  # tool calls the current turn made
         self.running = False  # from turn/start until that turn completes or is interrupted
 
     # ------------------------------------------------------------- lifecycle
@@ -134,9 +243,15 @@ class AstraLiveBackend:
         self.thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not self.thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
-        asyncio.get_running_loop().create_task(self._read(self.client.subscribe(self.thread_id)))
+        for coro in (self._read(self.client.subscribe(self.thread_id)), self._pump()):
+            task = asyncio.get_running_loop().create_task(coro)
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     async def close(self) -> None:
+        self.closed = True
+        self.waiting = []
+        self._wake.set()
         await self._interrupt()
         if self.client and self.thread_id:
             self.client.unsubscribe(self.thread_id)
@@ -144,16 +259,15 @@ class AstraLiveBackend:
 
     # ----------------------------------------------------------------- input
     async def send_audio(self, pcm: bytes, rate: int) -> None:
+        if self.closed:
+            return
         dur = len(pcm) / 2 / rate
-        if voiced(pcm):
-            if not self._speaking:
+        if self.floor.voiced(pcm, dur, self._speaking):
+            if not self._speaking:  # Astra keeps working: speech is added to its turn when it ends
                 self._speaking = True
                 self._voiced_s = 0.0
                 self._speech = list(self._preroll)
                 await self.q.put(LiveEvent("activity", active=True))
-                if self.running:  # the user talks over Astra: stop it now (fail closed), not when they finish
-                    await self._interrupt()
-                    await self.q.put(LiveEvent("interrupted"))
             self._quiet_s = 0.0
             self._voiced_s += dur
             self._speech.append(pcm)
@@ -178,16 +292,96 @@ class AstraLiveBackend:
         if self._voiced_s < MIN_VOICED_S:
             return  # a click or a cough: no request
         pcm16 = resample_pcm16(speech, rate, WAV_RATE)
-        await self.q.put(LiveEvent("transcript_in", text="(spoken request sent to Astra as audio)", final=True))
-        await self._start_turn([{"type": "audio", "url": wav_data_url(pcm16, WAV_RATE)}], TURN_TEXT)
+        seconds = len(pcm16) / 2 / WAV_RATE
+        floor = f"noise floor {dbfs(self.floor.level or 0):.0f} dBFS"
+        if self.floor.noise:
+            log(f"dropped {seconds:.1f} s of steady noise, {floor}")
+            return
+        if not self.running and not self.waiting:
+            route = "new turn"
+            self._fresh = True
+        elif self.turn_id and self._refused != self.turn_id and not self.waiting:
+            route = f"steer turn {self._turns}"
+        else:
+            route = f"held behind {len(self.waiting)} waiting until turn {self._turns} can take it"
+        log(f"utterance {seconds:.1f} s, voiced {self._voiced_s:.1f} s, {floor} -> {route}")
+        where = "sent to Astra" if not self.running else "added to what Astra is doing"
+        await self.q.put(LiveEvent("transcript_in", text=f"(your voice, {seconds:.1f} s, {where})", final=True))
+        self.waiting.append(pcm16)
+        self._cap()
+        self._wake.set()
+
+    def _cap(self) -> None:
+        """Hold at most MAX_QUEUED_S of speech: the oldest goes first."""
+        dropped = 0
+        while len(self.waiting) > 1 and sum(len(p) for p in self.waiting) / 2 / WAV_RATE > MAX_QUEUED_S:
+            self.waiting.pop(0)
+            dropped += 1
+        if dropped:
+            log(f"dropped the {dropped} oldest waiting utterances: over {MAX_QUEUED_S:.0f} s held")
+
+    async def _pump(self) -> None:
+        """The one sender of speech, so Astra hears utterances in the order they were said.
+
+        Everything waiting goes out together: as a steer once the running turn has an id, or as
+        one new turn once no turn runs. What Codex refuses goes back to the front of `waiting`, and
+        newer speech queues behind it until the running turn ends. The loop condition checks
+        `closed`, and each request goes out in the same step as that check."""
+        failed_starts = 0
+        while not self.closed:
+            if not self.waiting or (self.running and (not self.turn_id or self._refused == self.turn_id)):
+                self._wake.clear()
+                await self._wake.wait()
+                continue
+            batch, self.waiting = self.waiting, []
+            pcm16 = bytes(int(GAP_S * WAV_RATE) * 2).join(batch)
+            if self.running:
+                turn_id = self.turn_id
+                try:
+                    await self.client.request("turn/steer", {  # type: ignore[union-attr]
+                        "threadId": self.thread_id, "expectedTurnId": turn_id,
+                        "input": [audio_item(pcm16), *self._screen(), {"type": "text", "text": MORE_TEXT, "text_elements": []}]})  # fmt: skip
+                    log(f"steered turn {self._turns} with {len(batch)} utterances")
+                    continue
+                except ProviderError as exc:
+                    log(f"steer refused ({str(exc)[:80]}), held for the next turn")
+                    self._refused = turn_id
+            else:
+                log(f"turn {self._turns + 1} carries {len(batch)} utterances, {len(pcm16) / 2 / WAV_RATE:.1f} s")
+                try:
+                    await self._begin([audio_item(pcm16)], TURN_TEXT if self._fresh else MORE_TEXT)
+                    self._fresh = False
+                    failed_starts = 0
+                    continue
+                except ProviderError as exc:
+                    self._fresh = True  # Astra never heard it
+                    failed_starts += 1
+                    if failed_starts == 2:
+                        failed_starts = 0
+                        log(f"turn/start failed twice, dropped {len(batch) + len(self.waiting)} utterances")
+                        self.waiting = []
+                        await self.q.put(LiveEvent("error", text=f"Astra did not hear that: {exc}"))
+                        await self.q.put(LiveEvent("turn_complete"))
+                        continue
+            self.waiting[:0] = batch
+            self._cap()
+
+    def _screen(self) -> list[dict]:
+        return [{"type": "image", "url": self.frame.data_url()}] if self.frame is not None else []
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frame = frame
         return False  # kept for the next turn or tool result, not sent on its own
 
     async def send_text(self, text: str) -> None:
-        if not self.running:  # never a second turn beside a running one
-            await self._start_turn([], text)
+        if self.running or self.closed or self.waiting:  # never a second turn beside a running one
+            return
+        try:
+            await self._begin([], text)
+        except ProviderError as exc:
+            await self.q.put(LiveEvent("error", text=str(exc)))
+            await self.q.put(LiveEvent("turn_complete"))
+        self._wake.set()  # speech said while this turn started
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         req = self.pending.pop(call_id, None)
@@ -207,35 +401,30 @@ class AstraLiveBackend:
                 return
 
     # ----------------------------------------------------------------- turns
-    async def _start_turn(self, media: list[dict], text: str) -> None:
-        if self.running:
-            await self._interrupt()  # barge-in: the newest request wins
-            await self.q.put(LiveEvent("interrupted"))
-        items = list(media)
-        if self.frame is not None:
-            items.append({"type": "image", "url": self.frame.data_url()})
+    async def _begin(self, media: list[dict], text: str) -> None:
+        """Start a turn with the newest screen. Raises ProviderError if Codex refuses it."""
+        items = [*media, *self._screen()]
         items.append({"type": "text", "text": text, "text_elements": []})
         params: dict[str, Any] = {"threadId": self.thread_id, "input": items}
         if self.effort:
             params["effort"] = self.effort
-        self.generation += 1
         self.running = True
-        self.turn_task = asyncio.get_running_loop().create_task(self._turn(params, self.generation))
-
-    async def _turn(self, params: dict, generation: int) -> None:
+        self._turns += 1
+        self._turn_calls = 0
         try:
             turn = await self.client.request("turn/start", params)  # type: ignore[union-attr]
-        except ProviderError as exc:
-            if generation == self.generation:
-                self.running = False
-            await self.q.put(LiveEvent("error", text=str(exc)))
-            await self.q.put(LiveEvent("turn_complete"))
-            return
+        except ProviderError:
+            log(f"turn {self._turns} did not start")
+            self.running = False
+            raise
         turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
-        if generation != self.generation:  # the user spoke again while this turn was starting
+        if self.closed:  # Live closed while this turn was starting
             await self._stop_turn(turn_id)
-            return
-        self.turn_id = turn_id
+        elif turn_id == self._ended:  # Codex finished it before its id arrived
+            log(f"turn {self._turns} completed before it was named")
+            self.running = False
+        else:
+            self.turn_id = turn_id
 
     async def _stop_turn(self, turn_id: str) -> None:
         if self.client and turn_id and not self.client.closed:
@@ -245,13 +434,14 @@ class AstraLiveBackend:
                 pass
 
     async def _interrupt(self) -> None:
-        self.generation += 1  # a turn still starting is stopped as soon as Codex names it
+        if self.running:
+            log(f"interrupted turn {self._turns} (Live closed)")
         for call_id in list(self.pending):
             await self.q.put(LiveEvent("tool_cancel", args={"ids": [call_id]}))
             req = self.pending.pop(call_id)
             if self.client:
                 await self.client.reply(req, {"success": False, "contentItems": [
-                    {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
+                    {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
         turn_id, self.turn_id = self.turn_id, ""
         self.running = False
         await self._stop_turn(turn_id)
@@ -264,11 +454,12 @@ class AstraLiveBackend:
             if "id" in msg:  # a request from Codex
                 live = bool(self.turn_id) and params.get("turnId") == self.turn_id  # turnId is required
                 if method == "item/tool/call" and not live:
-                    # From a turn the user talked over: never act on it.
+                    # From a turn Live already stopped: never act on it.
                     await self.client.reply(msg, {"success": False, "contentItems": [  # type: ignore[union-attr]
-                        {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
+                        {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
                 elif method == "item/tool/call" and params.get("tool") in self.tools and not params.get("namespace"):
                     self._calls += 1
+                    self._turn_calls += 1
                     call_id = f"astra_{self._calls}"
                     self.pending[call_id] = msg
                     args = params.get("arguments")
@@ -292,9 +483,14 @@ class AstraLiveBackend:
                 if t.get("status") == "failed":
                     err = t.get("error") or {}
                     await self.q.put(LiveEvent("error", text=f"Codex turn failed: {err.get('message') or 'unknown'}"))
-                if str(t.get("id") or "") == self.turn_id:
+                current = str(t.get("id") or "") == self.turn_id
+                if self.running and not self.turn_id:
+                    self._ended = str(t.get("id") or "")
+                if current:
+                    log(f"turn {self._turns} completed: {t.get('status') or 'unknown'}, {self._turn_calls} tool calls")
                     self.turn_id = ""
                     self.running = False
+                    self._wake.set()  # one new turn carries what waited
                 await self.q.put(LiveEvent("turn_complete"))
             elif method == "error" and not params.get("willRetry"):
                 err = params.get("error") or {}
