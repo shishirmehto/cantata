@@ -150,7 +150,7 @@ def test_astra_is_a_live_provider_spec():
 async def running_turn_with_a_pending_act(codex: FakeCodex, b: AstraLiveBackend) -> str:
     await b.connect("live prompt", TOOLS)
     await feed(b, tone(0.5) + silence(1.0))  # "open Safari"
-    await b.turn_task
+    await settle()  # the turn starts and Codex names it
     turn = b.turn_id
     await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
         "threadId": "th_1", "turnId": turn, "tool": "act", "arguments": {"lines": ["open Safari"]}}})  # fmt: skip
@@ -492,3 +492,32 @@ def test_speech_held_while_steers_are_refused_is_capped():
     codex, n, held = asyncio.run(run())
     assert len(calls(codex, "turn/steer")) == 1  # refused once: the rest waits for the turn to end
     assert 50.0 <= held <= 60.0 and n >= 8
+
+
+def test_speech_waits_for_the_id_of_a_turn_a_note_started_after_a_refused_steer():
+    async def run():
+        codex = GatedCodex()
+        codex.steer_fails = True
+        b = AstraLiveBackend(client=codex)
+        turn = await running_turn_with_a_pending_act(codex, b)
+        await feed(b, tone(0.8) + silence(1.0))  # refused: held for the next turn
+        await settle()
+        await codex.queue.put(completed(turn))
+        await settle()  # the next turn carries it
+        await codex.queue.put(completed(b.turn_id))
+        await settle()
+        codex.steer_fails = False
+        codex.turn_gate = asyncio.Event()
+        note = asyncio.create_task(b.send_text("[Cantata note] task ended"))
+        await settle()
+        await feed(b, tone(0.6) + silence(1.0))  # said while the note's turn starts
+        await settle()
+        before_id = [p["expectedTurnId"] for p in calls(codex, "turn/steer")]
+        codex.turn_gate.set()
+        await note
+        await settle()
+        return before_id, [p["expectedTurnId"] for p in calls(codex, "turn/steer")], b.turn_id
+
+    before_id, steers, note_turn = asyncio.run(run())
+    assert len(before_id) == 1  # only the refused one
+    assert steers[1:] == [note_turn] and note_turn
