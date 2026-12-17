@@ -258,3 +258,17 @@ def test_steady_room_noise_does_not_hold_the_utterance_open():
     assert len(sent_by_then) == 1  # out about silence_s after the speech, not at 30 s
     assert len(starts) == 1  # the noise itself never becomes a request
     assert 1.0 <= wav_seconds(starts[0]["input"][0]) <= 2.2
+
+
+def test_a_long_sentence_over_room_noise_goes_out_whole():
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        await b.connect("live prompt", TOOLS)
+        await feed(b, noise(3.0) + tone(8.0) + noise(1.5))
+        await settle()
+        return calls(codex, "turn/start")
+
+    starts = asyncio.run(run())
+    assert len(starts) == 1
+    assert 8.0 <= wav_seconds(starts[0]["input"][0]) <= 9.2

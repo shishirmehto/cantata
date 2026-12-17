@@ -45,7 +45,8 @@ GAP_S = 0.3  # quiet between utterances that wait for the same turn
 MAX_QUEUED_S = 60.0  # newest audio kept when many utterances wait for one turn
 FLOOR_MIN = 1e-3  # -60 dBFS; digital silence must not pin the floor at zero
 FLOOR_SEED_MAX = 0.02  # a loud first chunk is speech, not the room
-FLOOR_RISE_DB_S = 6.0  # learns a new fan in ~2 s, yet a long word stays voiced
+FLOOR_RISE_DB_S = 6.0  # toward a louder quiet chunk
+FLOOR_CREEP_DB_S = 1.0  # toward a louder voiced chunk: a noise step ends in seconds, 15 s of talk stays voiced
 VOICE_MARGIN = 3.16  # voiced means +10 dB over the noise floor
 
 PREAMBLE = (
@@ -80,7 +81,7 @@ def dbfs(level: float) -> float:
 
 @dataclass
 class NoiseFloor:
-    """Room level: falls at once to a quieter chunk, rises FLOOR_RISE_DB_S toward a louder one."""
+    """Room level: falls at once to a quieter chunk and rises slowly toward a louder one."""
 
     level: float | None = None
 
@@ -92,7 +93,8 @@ class NoiseFloor:
         if r <= self.level:
             self.level = max(r, FLOOR_MIN)
         else:
-            self.level = min(r, self.level * 10 ** (FLOOR_RISE_DB_S * seconds / 20))
+            rise = FLOOR_CREEP_DB_S if loud else FLOOR_RISE_DB_S
+            self.level = min(r, self.level * 10 ** (rise * seconds / 20))
         return loud
 
 
@@ -159,6 +161,7 @@ class AstraLiveBackend:
         self.floor = NoiseFloor()
         self.waiting: list[bytes] = []  # 16 kHz utterances said while no running turn could take them
         self._steering = asyncio.Lock()  # steers go out in the order they were said
+        self.closed = False
         self._turns = 0  # turn number for the log
         self._turn_calls = 0  # tool calls the current turn made
         self.generation = 0  # bumped by each new turn and each interrupt
@@ -196,6 +199,8 @@ class AstraLiveBackend:
         asyncio.get_running_loop().create_task(self._read(self.client.subscribe(self.thread_id)))
 
     async def close(self) -> None:
+        self.closed = True
+        self.waiting = []
         await self._interrupt()
         if self.client and self.thread_id:
             self.client.unsubscribe(self.thread_id)
@@ -258,8 +263,10 @@ class AstraLiveBackend:
         items.append({"type": "text", "text": MORE_TEXT, "text_elements": []})
         async with self._steering:
             try:
-                await self.client.request("turn/steer", {  # type: ignore[union-attr]
+                steered = await self.client.request("turn/steer", {  # type: ignore[union-attr]
                     "threadId": self.thread_id, "expectedTurnId": turn_id, "input": items})  # fmt: skip
+                if self.turn_id == turn_id:  # Codex names the turn that now carries the speech
+                    self.turn_id = str((steered or {}).get("turnId") or turn_id)
                 log(f"steered turn {self._turns}")
                 return
             except ProviderError as exc:
@@ -270,7 +277,7 @@ class AstraLiveBackend:
 
     async def _start_waiting(self) -> None:
         """One new turn with everything said while the last turn could not take it."""
-        if not self.waiting or self.running:
+        if not self.waiting or self.running or self.closed:
             return
         gap = bytes(int(GAP_S * WAV_RATE) * 2)
         pcm16 = gap.join(self.waiting)[-int(MAX_QUEUED_S * WAV_RATE) * 2 :]
@@ -352,7 +359,7 @@ class AstraLiveBackend:
             req = self.pending.pop(call_id)
             if self.client:
                 await self.client.reply(req, {"success": False, "contentItems": [
-                    {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
+                    {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
         turn_id, self.turn_id = self.turn_id, ""
         self.running = False
         await self._stop_turn(turn_id)
@@ -365,9 +372,9 @@ class AstraLiveBackend:
             if "id" in msg:  # a request from Codex
                 live = bool(self.turn_id) and params.get("turnId") == self.turn_id  # turnId is required
                 if method == "item/tool/call" and not live:
-                    # From a turn the user talked over: never act on it.
+                    # From a turn Live already stopped: never act on it.
                     await self.client.reply(msg, {"success": False, "contentItems": [  # type: ignore[union-attr]
-                        {"type": "inputText", "text": "Interrupted: the user said something new."}]})  # fmt: skip
+                        {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
                 elif method == "item/tool/call" and params.get("tool") in self.tools and not params.get("namespace"):
                     self._calls += 1
                     self._turn_calls += 1
