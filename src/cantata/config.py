@@ -219,6 +219,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # "Voice stays on this Mac" (Settings > Voice): Live, which streams the
+    # voice to its model, is refused, and the CLI keeps the talk keys on a
+    # local speech-to-text. A speech model alone keeps only the talk keys here.
+    voice_local: bool = False
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)

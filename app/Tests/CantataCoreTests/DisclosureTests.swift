@@ -14,9 +14,6 @@ import Testing
     @Test func voiceThatStaysOnTheMacIsNotListedAsSent() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true)
             == "Cantata sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac.")
-        // Live is refused while voice stays local, so its company is not a recipient.
-        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true, voiceLocal: true)
-            == ["Anthropic", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: true)
             == ["Anthropic", "Google", "OpenAI"])
         #expect(Disclosure.indicator(capture: .screen, targetApp: nil, recipients: ["OpenAI"], voiceLocal: true)
@@ -28,26 +25,25 @@ import Testing
 
     @Test func localVoiceWorksWithConsentAndNamedCompanies() {
         // OpenAI stays named with its key saved even with local voice: the safety check uses it.
-        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: true, voiceLocal: true)
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: true)
             == ["Anthropic", "OpenAI"])
         // The ChatGPT plan and a remote Ollama are still named (#53).
-        #expect(Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false, voiceLocal: true)
+        #expect(Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false)
             == ["OpenAI"])
-        #expect(Disclosure.recipients(provider: "Local", liveProvider: "gemini-live:x", openAIKey: false,
-                                      localBaseURL: "http://gpu-box.lan:11434/v1", voiceLocal: true)
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "http://gpu-box.lan:11434/v1")
             == ["the Ollama server at gpu-box.lan"])
-        // Consent: what was accepted with local voice covers the same set; once the
-        // brain no longer reports local voice and Live is on, its company is new and asked for.
+        // Consent: Live, once on, names its company and the voice going to it.
         var consent = Disclosure.Consent()
-        let local = Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:x", openAIKey: false, voiceLocal: true)
-        consent.accept(local)
-        #expect(consent.covers(local))
-        let cloud = Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:x", openAIKey: false)
-        #expect(!consent.covers(cloud) && consent.unaccepted(cloud) == ["Google"])
-        // The setup-level first run passes it through.
+        let liveOff = Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false)
+        consent.accept(liveOff)
+        let liveOn = Disclosure.consentItems(recipients: Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:x",
+                                                                                openAIKey: false), liveProvider: "gemini-live:x")
+        #expect(!consent.covers(liveOn) && consent.unaccepted(liveOn) == ["Google", "Live voice: Google"])
+        // With Live on, the talk keys' local speech-to-text is no reason to say the voice stays here.
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
                                     openAIKey: false, voiceLocal: true)
-            == "Cantata sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac.")
+            == "Cantata sends your screen, your voice and the text of the app you are using to Anthropic and Google, while it is running.")
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true, openAIKey: false)
             .contains("to Anthropic and Google"))
     }
@@ -57,11 +53,28 @@ import Testing
         #expect(both == "Cantata sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac. "
             + Disclosure.memorySent)
         #expect(!both.contains("your voice and"))
-        // The setup-level overload passes both through.
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
+        // The setup-level overload passes both through while Live is off.
+        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: false,
                                     openAIKey: false, voiceLocal: true, memoryOn: true)
             == "Cantata sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac. "
             + Disclosure.memorySent)
+    }
+
+    @Test func liveVoiceNeedsItsOwnConsentEvenFromAnAcceptedCompany() {
+        // The ChatGPT plan planner already sends screens to OpenAI; Live on Astra
+        // still asks before the voice goes there.
+        var consent = Disclosure.Consent()
+        let planner = Disclosure.recipients(provider: "ChatGPT plan", liveProvider: nil, openAIKey: false)
+        consent.accept(planner)
+        let live = Disclosure.consentItems(recipients: Disclosure.recipients(provider: "ChatGPT plan", liveProvider: "chatgpt-live:gpt-6.3-astra",
+                                                                              openAIKey: false), liveProvider: "chatgpt-live:gpt-6.3-astra")
+        #expect(live == ["OpenAI", "Live voice: OpenAI"])
+        #expect(!consent.covers(live) && consent.unaccepted(live) == ["Live voice: OpenAI"])
+        #expect(Disclosure.newRecipientsLine(consent.unaccepted(live)) == "New since you last agreed: your voice to OpenAI (Live).")
+        consent.accept(live)
+        #expect(consent.covers(live))
+        // No Live provider: nothing extra to accept.
+        #expect(Disclosure.consentItems(recipients: ["OpenAI"], liveProvider: nil) == ["OpenAI"])
     }
 
     @Test func firstRunMentionsMemoryOnlyWhenOn() {

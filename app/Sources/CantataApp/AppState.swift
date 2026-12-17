@@ -183,9 +183,12 @@ final class AppState: ObservableObject {
     @Published var wantsLive = false
     /// Who receives data right now (with the Live model while Live is on or asked for).
     var shownRecipients: [String] { recipients(includeLive: live || wantsLive) }
+    /// What the disclosure shown now asks consent for: its recipients and,
+    /// with Live on or asked for, the voice going to the Live model's company.
+    var shownConsent: [String] { consentItems(includeLive: live || wantsLive) }
     /// Accepted, and the acceptance covers everyone who would receive data now.
     /// No frame is sent before this (connect() waits for it).
-    var disclosureAccepted: Bool { consent.covers(shownRecipients) }
+    var disclosureAccepted: Bool { consent.covers(shownConsent) }
     /// Set when something wanted to connect before the disclosure was accepted.
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
@@ -292,7 +295,6 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
         }
     }
@@ -408,24 +410,34 @@ final class AppState: ObservableObject {
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
-    /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
+    /// "Voice stays on this Mac" refuses Live, which streams the mic. A speech
+    /// model downloaded in Settings > Voice only keeps the talk keys here.
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
 
-    /// True only when the connected brain reported that the voice stays on
-    /// this Mac: what the disclosure says, and what drops the Live model's
-    /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    /// True only when the connected brain reported that the talk keys are
+    /// transcribed on this Mac and Live is neither on nor being asked for:
+    /// what the disclosure may say. The setting alone never counts.
+    var voiceStaysLocal: Bool {
+        BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal, liveOn: live || wantsLive)
+    }
+
+    /// The connected brain refuses Live ("Voice stays on this Mac" where it
+    /// was started; `session.created.live_refused`). nil before it says so.
+    @Published var brainRefusesLive: Bool?
+
+    /// Live is refused before any consent or microphone: by the setting here,
+    /// or by the brain we are connected to.
+    var liveRefused: Bool { voiceLocal || brainRefusesLive == true }
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
+        if on { wantsLive = false }
         if on && live { endLive(notify: true) }
         brainSettingsChanged()
     }
@@ -437,8 +449,13 @@ final class AppState: ObservableObject {
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+    }
+
+    /// Consent needed: the recipients, plus the voice for Live (`Disclosure.liveVoice`).
+    func consentItems(includeLive: Bool) -> [String] {
+        Disclosure.consentItems(recipients: recipients(includeLive: includeLive),
+                                liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -488,7 +505,7 @@ final class AppState: ObservableObject {
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive
-        consent.accept(shownRecipients)
+        consent.accept(shownConsent)
         needsDisclosure = false
         wantsLive = false
         if liveWanted {
@@ -501,7 +518,7 @@ final class AppState: ObservableObject {
     /// Shown under the disclosure when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
-        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
+        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownConsent))
     }
 
     var menuBarTitle: String {
@@ -550,6 +567,7 @@ final class AppState: ObservableObject {
         session = nil
         overlay.model.forgetBrain()
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainRefusesLive = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -671,16 +689,18 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainRefusesLive = created.live_refused
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.liveRefused {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
+                self.overlay.model.showError("Voice stays on this Mac: Live is off")
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -693,6 +713,7 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            if !l.on, self.live, let error = l.error { self.overlay.model.showError(error) }  // endLive clears liveDetail
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
             if !l.on && self.listening {  // ⌃Space pressed while Live was going off
@@ -806,14 +827,14 @@ final class AppState: ObservableObject {
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if liveRefused {
             wantsLive = false
             overlay.model.showError("Voice stays on this Mac: Live is off")
             return
         }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
-        guard consent.covers(recipients(includeLive: true)) else {
+        guard consent.covers(consentItems(includeLive: true)) else {
             wantsLive = true
             needsDisclosure = true
             showDisclosure()
