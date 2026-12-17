@@ -93,6 +93,16 @@ import Testing
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
     }
 
+    @Test func typedNewlineIsTheReturnKey() throws {
+        var held = HeldState()
+        let evs = try EventPlanner.plan(.type(text: "mail.google.com\n"), mapping: nil, held: &held)
+        #expect(evs.map(\.kind) == [.unicode, .keyDown, .keyUp])
+        #expect(evs[0].text == "mail.google.com")
+        #expect(evs[1].key == "return" && evs[2].key == "return")
+        let two = try EventPlanner.plan(.type(text: "line one\r\nline two"), mapping: nil, held: &held)
+        #expect(two.map { $0.text ?? $0.key ?? "" } == ["line one", "return", "return", "line two"])
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))

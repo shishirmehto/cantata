@@ -144,7 +144,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `cantata-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai",
+                                                  "chatgpt-live", "astra"]  // Astra on your ChatGPT plan, through Codex
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
