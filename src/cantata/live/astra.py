@@ -18,7 +18,9 @@ first request.
 Spec: `chatgpt-live:gpt-6.3-astra` (alias `astra:`). Codex runs locked down
 exactly as for the `chatgpt:` planner (see providers/chatgpt.py). A
 `chatgpt-live:` model that Codex's model list does not say hears audio, such
-as GPT-6.1 Terra, runs on the transcript path instead (codex_turns.py).
+as GPT-6.1 Terra, runs on the transcript path instead (codex_turns.py). If
+Codex names such a model for the thread, Live does not start; if it reroutes a
+turn to one, the turn stops and no more voice goes out (_deafen).
 """
 
 from __future__ import annotations
@@ -135,6 +137,8 @@ class AstraLiveBackend:
         self._turns = 0  # turn number for the log
         self._turn_calls = 0  # tool calls the current turn made
         self.running = False  # from turn/start until that turn completes or is interrupted
+        self.served_model = ""  # the model Codex says serves the thread, once it names one
+        self._deaf = ""  # Codex rerouted Live to this model, which does not hear audio: no voice goes out
 
     @property
     def _speaking(self) -> bool:
@@ -169,6 +173,13 @@ class AstraLiveBackend:
         self.thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not self.thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
+        served = str((started or {}).get("model") or "")
+        if served and served != self.model and not hears_audio(served):  # self.model was checked by create()
+            raise ProviderError(
+                f"Codex would serve Live with {served}, not {self.model}, and {served} does not hear audio, so Live "
+                f"did not start. To use {served}, set the Live provider to chatgpt-text-live:{served}."
+            )
+        self.served_model = served
         for coro in (self._read(self.client.subscribe(self.thread_id)), self._pump()):
             task = asyncio.get_running_loop().create_task(coro)
             self._tasks.add(task)
@@ -200,6 +211,10 @@ class AstraLiveBackend:
                 log(f"dropped {ev.seconds:.1f} s of steady noise, noise floor {ev.floor_dbfs:.0f} dBFS")
             return  # a click or a cough: no request
         pcm16, seconds = ev.pcm16, ev.seconds
+        if self._deaf:
+            log(f"utterance {seconds:.1f} s not sent: {self._deaf[:60]} does not hear audio")
+            await self.q.put(LiveEvent("error", name="notice", text=self._deaf_notice()))
+            return
         floor = f"noise floor {ev.floor_dbfs:.0f} dBFS"
         if not self.running and not self.waiting:
             route = "new turn"
@@ -233,6 +248,8 @@ class AstraLiveBackend:
         `closed`, and each request goes out in the same step as that check."""
         failed_starts = 0
         while not self.closed:
+            if self._deaf:
+                self.waiting = []  # never audio to a model that does not hear it
             if not self.waiting or (self.running and (not self.turn_id or self._refused == self.turn_id)):
                 self._wake.clear()
                 await self._wake.wait()
@@ -355,6 +372,20 @@ class AstraLiveBackend:
         self.running = False
         await self._stop_turn(turn_id)
 
+    async def _deafen(self, model: str) -> None:
+        """Codex now serves Live with `model`, which does not hear audio: stop the turn, send no more
+        voice, and tell the user. No fallback: turning Live off and on starts over."""
+        self._deaf = model
+        self.waiting = []
+        await self._interrupt(f"{model[:60]} does not hear audio")
+        await self.q.put(LiveEvent("error", name="notice", text=self._deaf_notice()))
+
+    def _deaf_notice(self) -> str:
+        return (
+            f"Codex now serves Live with {self._deaf}, which does not hear audio, so Cantata stopped sending your "
+            f"voice. Turn Live off and on to use {self.model} again."
+        )
+
     async def _refuse(self, what: str, params: dict) -> None:
         """Codex stepped outside what Cantata allows (the locked-down chatgpt: planner's allowlist):
         stop the running turn and the turn that did it, and say so."""
@@ -401,6 +432,12 @@ class AstraLiveBackend:
                     await self._refuse(f"Codex started a {kind} step", params)
             elif method == "item/agentMessage/delta":
                 await self.q.put(LiveEvent("transcript_out", text=str(params.get("delta") or "")))
+            elif method == "model/rerouted" and (to := str(params.get("toModel") or "")):
+                log(f"Codex rerouted turn {self._turns} from {str(params.get('fromModel') or '?')[:60]} to {to[:60]}")
+                self.served_model = to
+                await self.q.put(LiveEvent("model", text=to))
+                if to != self.model and not self._deaf and not hears_audio(to):
+                    await self._deafen(to)
             elif method == "thread/tokenUsage/updated":
                 last = (params.get("tokenUsage") or {}).get("last") or {}
                 usage = Usage(in_text=int(last.get("inputTokens") or 0), out_text=int(last.get("outputTokens") or 0))

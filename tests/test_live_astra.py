@@ -17,11 +17,27 @@ from test_live_transcript import mac_session, take_input, until
 from cantata.live import TOOLS, LiveAgent, make_backend
 from cantata.live.astra import AstraLiveBackend
 from cantata.providers.base import ProviderError
+from cantata.server.session import LiveStartError
 from cantata.types import Frame
 
 
+@pytest.fixture(autouse=True)
+def codex_home(monkeypatch, tmp_path):
+    """No test reads the user's ~/.codex: Codex's model list is the one a test writes here."""
+    home = tmp_path / "codex"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def models_list(home, **modalities) -> None:
+    models = [{"slug": slug, "input_modalities": kinds} for slug, kinds in modalities.items()]
+    (home / "models_cache.json").write_text(json.dumps({"models": models}))
+
+
 class FakeCodex:
-    def __init__(self):
+    def __init__(self, model: str = ""):
+        self.model = model  # what thread/start says serves the thread; "" names none
         self.account = {"type": "chatgpt"}
         self.closed = False
         self.requests: list[tuple[str, dict]] = []
@@ -33,7 +49,7 @@ class FakeCodex:
     async def request(self, method, params, timeout=60):
         self.requests.append((method, params))
         if method == "thread/start":
-            return {"thread": {"id": "th_1"}}
+            return {"thread": {"id": "th_1"}, **({"model": self.model} if self.model else {})}
         if method == "turn/start":
             turn_id = f"tu_{len(self.requests)}"
             if self.turn_gate is not None:
@@ -771,6 +787,81 @@ def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more
         "Stopped: this turn is no longer running.",
     ]
     assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+
+
+ASTRA_HEARS = {"gpt-6.3-astra": ["text", "image", "audio"], "gpt-6.1-terra": ["text", "image"]}
+
+
+def test_live_on_astra_does_not_start_when_codex_would_serve_a_model_that_does_not_hear(codex_home, monkeypatch):
+    import cantata.live
+
+    models_list(codex_home, **ASTRA_HEARS)
+    codex = FakeCodex(model="gpt-6.1-terra")
+    monkeypatch.setattr(cantata.live, "make_backend", lambda spec, cfg, **kw: AstraLiveBackend(client=codex))
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        with pytest.raises(LiveStartError):
+            await s.live_start("chatgpt-live:gpt-6.3-astra")
+        return s.live, [json.loads(m)["data"] for m in sent if isinstance(m, str) and '"live.state"' in m]
+
+    live, states = asyncio.run(run())
+    assert live is None and calls(codex, "turn/start") == []
+    assert [(st["on"], st["error"]) for st in states] == [
+        (
+            False,
+            "ProviderError: Codex would serve Live with gpt-6.1-terra, not gpt-6.3-astra, and gpt-6.1-terra does not "
+            "hear audio, so Live did not start. To use gpt-6.1-terra, set the Live provider to "
+            "chatgpt-text-live:gpt-6.1-terra.",
+        )
+    ]
+
+
+def test_once_codex_reroutes_astra_to_a_model_that_does_not_hear_no_more_voice_goes_out(codex_home):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        await until(lambda: b.turn_id)
+        tid = b.turn_id
+        await codex.queue.put({"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid,
+                               "fromModel": "gpt-6.3-astra", "toModel": "gpt-6.1-terra", "reason": "highRiskCyberActivity"}})  # fmt: skip
+        await until(lambda: not b.running)
+        await feed(b, tone(1.0) + silence(1.0))  # the user speaks again
+        frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
+        await until(lambda: len([f for f in frames() if f["type"] == "say"]) == 2)
+        await agent.close()
+        return codex, tid, frames()
+
+    codex, tid, frames = asyncio.run(run())
+    assert [[item["type"] for item in p["input"]] for p in calls(codex, "turn/start")] == [["audio", "text"]]
+    assert calls(codex, "turn/steer") == []
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+    assert [f["data"]["model"] for f in frames if f["type"] == "live.state"] == ["gpt-6.1-terra"]
+    told = (
+        "Codex now serves Live with gpt-6.1-terra, which does not hear audio, so Cantata stopped sending your voice. "
+        "Turn Live off and on to use gpt-6.3-astra again."
+    )
+    assert [f["data"]["text"] for f in frames if f["type"] == "say"] == [told, told]
+
+
+def test_the_astra_label_names_the_model_codex_says_serves_it(codex_home):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        b = AstraLiveBackend(client=FakeCodex(model="gpt-6.3-astra"))
+        await b.connect("live prompt", TOOLS)
+        return b.served_model
+
+    assert asyncio.run(run()) == "gpt-6.3-astra"
 
 
 # ------------------------------------------------------------------ safety
