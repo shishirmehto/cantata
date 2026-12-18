@@ -3,12 +3,17 @@
 Makes real calls on your own Claude Code sign-in. From the repo root:
 
     .venv/bin/python scripts/bench_claude_code.py --n 12 --out /tmp/claude-code-bench.jsonl
+    .venv/bin/python scripts/bench_claude_code.py --n 10 --gap 0.3
     .venv/bin/python scripts/bench_claude_code.py --reset-proof
 
 Modes run interleaved, one call each per round: "before" is the provider at --before-ref (loaded from git),
 "after" is this checkout's provider on its warm child, and "after-first" is an "after" call that had to start
 the child. Each call sends the same task and a synthetic 1280x800 screenshot with three tabs; "hit" means the
 reply clicked inside the Docs tab.
+
+--gap S measures the warm child when the next call comes soon, as when the brain acts for S seconds and plans
+again: each round's "after" call follows an "after-lead" call on the same child by S seconds. (Interleaved
+rounds alone give each warm child seconds of rest, which hides the CLI's own post-turn work.)
 
 --reset-proof checks that the per-call reset empties the conversation: on one warm child, call 1 plants a word
 and an image, call 2 asks for the word and must answer NONE. It prints each call's input tokens (input + cache
@@ -147,7 +152,7 @@ def summary(rows: list[dict]) -> None:
         f"\n{'mode':12} {'n':>3} {'err':>3} {'hit':>3}  {'total p50/p95 s':>16}  {'ttft p50/p95 s':>15}"
         f"  {'api p50/p95 s':>14}  {'total-api p50/p95 s':>20}"
     )
-    for mode in ("before", "after-first", "after"):
+    for mode in ("before", "after-first", "after-lead", "after"):
         got = [r for r in rows if r["mode"] == mode]
         ok = [r for r in got if not r["error"]]
         if not got:
@@ -172,19 +177,25 @@ async def bench(args: argparse.Namespace, claude: str) -> None:
     frame = screenshot()
     out = open(args.out, "a") if args.out else None
     rows = []
+
+    async def record(mode: str, i: int, p) -> None:
+        row = {"mode": mode, "round": i, "model": args.model, "gap_s": args.gap, **await one_call(p, msgs, (frame,))}
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+        if out:
+            out.write(json.dumps(row) + "\n")
+            out.flush()
+
     for i in range(args.n):
         for mode in ("before", "after") if i % 2 == 0 else ("after", "before"):
             if mode == "before":
-                p = before.ClaudeCodeProvider(args.model, claude_bin=claude)
-            else:
-                p = cc.ClaudeCodeProvider(args.model, claude_bin=claude)
-                mode = "after" if cc._IDLE else "after-first"  # one key here, so any idle child is ours
-            row = {"mode": mode, "round": i, "model": args.model, **await one_call(p, msgs, (frame,))}
-            rows.append(row)
-            print(json.dumps(row), flush=True)
-            if out:
-                out.write(json.dumps(row) + "\n")
-                out.flush()
+                await record("before", i, before.ClaudeCodeProvider(args.model, claude_bin=claude))
+                continue
+            p = cc.ClaudeCodeProvider(args.model, claude_bin=claude)
+            if args.gap is not None:
+                await record("after-lead" if cc._IDLE else "after-first", i, p)
+                await asyncio.sleep(args.gap)
+            await record("after" if cc._IDLE else "after-first", i, p)  # one key here, so any idle child is ours
     await cc.close_all()
     summary(rows)
 
@@ -231,6 +242,7 @@ def main() -> int:
     ap.add_argument("--n", type=int, default=12, help="rounds; each runs one call per mode")
     ap.add_argument("--out", help="append one JSON line per call to this file")
     ap.add_argument("--before-ref", default="origin/main", help="git ref whose provider is 'before'")
+    ap.add_argument("--gap", type=float, help="seconds between an after-lead call and the measured after call")
     ap.add_argument("--reset-proof", action="store_true", help="prove the per-call reset instead of timing")
     args = ap.parse_args()
     claude = cc.find_claude()

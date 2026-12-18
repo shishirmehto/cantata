@@ -40,7 +40,8 @@ OK = [
 # Claude Code 2.1 does, and answers each other user message with the next scripted turn. Turns are numbered
 # across every process the test starts, by counting the user messages already recorded. A turn is
 # {"events": [...]} (default: one reply whose input_tokens is the number of user messages in this
-# conversation), "sleep" (seconds before answering) and "exit" (seconds after answering, then it exits).
+# conversation), "sleep" (seconds before answering), "pace" (seconds between events) and "exit" (seconds after
+# answering, then it exits). Like Claude Code, it keeps each image it receives under its projects folder.
 FAKE = r"""
 import json, os, sys, time
 
@@ -96,11 +97,18 @@ while line := sys.stdin.readline():
     with open(CFG["record"]) as f:
         n = sum(1 for r in f if json.loads(r)["kind"] == "user")
     record(kind="user", pid=os.getpid(), message=msg)
+    if not isinstance(content, str) and any(c.get("type") == "image" for c in content):
+        slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(os.getcwd()))
+        saved = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", slug, "s1", "tool-results")
+        os.makedirs(saved, exist_ok=True)
+        with open(os.path.join(saved, "image-1.jpg"), "wb") as f:
+            f.write(b"jpg")
     conversation += 1
     turn = CFG["turns"][n] if n < len(CFG["turns"]) else {}
     time.sleep(turn.get("sleep", 0))
     for ev in turn.get("events") or reply(conversation):
         out(ev)
+        time.sleep(turn.get("pace", 0))
     if "exit" in turn:
         time.sleep(turn["exit"])
         sys.exit(0)
@@ -136,9 +144,21 @@ class Fake:
 
 
 @pytest.fixture(autouse=True)
-def no_child_outlives_a_test():
+def no_child_outlives_a_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))  # never the user's own
     yield
     claude_code.kill_all()
+
+
+async def settled():
+    """Wait for the reset each idle child got when its call ended."""
+    for child in list(claude_code._IDLE):
+        if child.resetting is not None:
+            await asyncio.wait({child.resetting})
+
+
+def saved_images(tmp_path):
+    return sorted(p.name for p in (tmp_path / "claude-home").glob("projects/*/*/tool-results/*"))
 
 
 async def text(p, msgs=MSGS, images=(FRAME,)):
@@ -280,11 +300,14 @@ def test_calls_share_one_process_and_each_starts_an_empty_conversation(tmp_path)
     p = ClaudeCodeProvider(claude_bin=fake.bin)
 
     async def go():
-        return [(await text(p), p.timing.input_tokens) for _ in range(2)]
+        got = [(await text(p), p.timing.input_tokens) for _ in range(2)]
+        await settled()
+        return got
 
     assert asyncio.run(go()) == [("click 1 2\n", 1), ("click 1 2\n", 1)]  # 1: only this call's message
     assert len(fake.pids()) == 1
-    assert [r["kind"] for r in fake.records()] == ["start", "clear", "user", "clear", "user"]
+    # The reset goes out as soon as a call ends, so it overlaps whatever the caller does next.
+    assert [r["kind"] for r in fake.records()] == ["start", "clear", "user", "clear", "user", "clear"]
 
 
 @posix_only
@@ -520,9 +543,79 @@ def test_folders_of_a_killed_brain_are_removed_once(tmp_path, monkeypatch):
     alive = tmp_path / f"cantata-claude-{os.getppid()}-c"
     for d in (stale, kept, alive):
         d.mkdir()
+        claude_code._cli_project_dir(str(d)).mkdir(parents=True)  # what Claude Code kept for that child
     (kept / "note").write_text("not ours to delete")
     fake = Fake(tmp_path)
     assert collect(ClaudeCodeProvider(claude_bin=fake.bin)) == "click 1 2\n"
     assert not stale.exists() and kept.exists() and alive.exists()
+    projects = tmp_path / "claude-home" / "projects"
+    assert sorted(d.name.rsplit("-", 2)[1] for d in projects.iterdir()) == [str(os.getppid())]
     [start] = fake.records("start")
     assert os.path.basename(start["cwd"]).startswith(f"cantata-claude-{os.getpid()}-")
+
+
+@posix_only
+def test_the_screenshots_claude_code_keeps_are_removed_after_each_call(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        during = [saved_images(tmp_path) async for _ in p.stream(MSGS, images=(FRAME,))][0]
+        await settled()  # the reset that follows the call
+        after_reset = saved_images(tmp_path)
+        stream = p.stream(MSGS, images=(FRAME,))
+        await anext(stream)
+        await stream.aclose()  # stopped mid-turn: the child is killed
+        return during, after_reset, saved_images(tmp_path)
+
+    assert asyncio.run(go()) == (["image-1.jpg"], [], [])
+
+
+@posix_only
+def test_cancelling_the_caller_mid_reply_always_cancels_it(tmp_path):
+    long = [OK[0], OK[1], *[event(f"w{n} ") for n in range(60)], OK[-1]]
+    fake = Fake(tmp_path, turns=[{"events": long, "pace": 0.005}] * 8)
+
+    async def go():
+        outcomes = []
+        for n in range(8):
+            p = ClaudeCodeProvider(claude_bin=fake.bin)  # its own timing, so the wait below sees this reply
+            task = asyncio.create_task(text(p))
+            while not p.timing.first_token_at:
+                await asyncio.sleep(0.001)
+            await asyncio.sleep(0.01 * n)
+            task.cancel()
+            [res] = await asyncio.gather(task, return_exceptions=True)
+            outcomes.append(type(res).__name__)
+        return outcomes
+
+    assert asyncio.run(go()) == ["CancelledError"] * 8
+    assert all(gone(pid) for pid in fake.pids())
+
+
+@posix_only
+def test_a_cancel_that_lands_as_the_reset_finishes_stops_the_child(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        await text(p)
+        await settled()
+        [child] = claude_code._IDLE
+        reset = child.resetting = asyncio.get_running_loop().create_future()  # a reset we finish by hand
+        task = asyncio.create_task(claude_code._ready(child.key))
+        await asyncio.sleep(0)  # now waiting for that reset
+        reset.set_result(None)  # the reset succeeds ...
+        task.cancel()  # ... and the caller is cancelled in the same moment
+        [res] = await asyncio.gather(task, return_exceptions=True)
+        return type(res).__name__, child.dead, claude_code._IDLE
+
+    assert asyncio.run(go()) == ("CancelledError", True, [])
+
+
+def test_only_cantata_s_own_folders_are_removed_from_claude_code_s_projects(tmp_path):
+    for name in ("cantata-claude-1-ab", "my-project"):
+        claude_code._cli_project_dir(str(tmp_path / name)).mkdir(parents=True)
+        claude_code._remove_cli_project_dir(str(tmp_path / name))
+    projects = tmp_path / "claude-home" / "projects"
+    assert [d.name.endswith("-my-project") for d in projects.iterdir()] == [True]

@@ -20,22 +20,27 @@ side of the line:
   user's own sign-in.
 - Every tool is off (`--tools ""`), no MCP server is loaded
   (`--strict-mcp-config`), user and project settings (hooks, plugins) are not
-  read (`--setting-sources ""`), nothing is saved (`--no-session-persistence`),
-  and it runs in an empty folder. A CLI whose start-up event lists any tool
-  or MCP server is stopped. The model only writes text, which goes through the
-  same LineParser, safety gate and modes as every provider.
+  read (`--setting-sources ""`), no session is saved (`--no-session-persistence`),
+  and it runs in an empty folder. Claude Code still keeps each screenshot it
+  receives under its projects folder for that folder; Cantata removes it
+  when the conversation is reset after each call, and when the child stops. A CLI whose start-up event lists any tool or MCP server is
+  stopped. The model only writes text, which goes through the same
+  LineParser, safety gate and modes as every provider.
 
 Warm child. Starting `claude` costs about half a second, so one `claude -p`
 process (stream-json in, stream-json out with partial messages) stays alive
 per CLI, model and system prompt, and text deltas reach the brain while the
-model writes. Every `stream()` call still starts an empty conversation: it
-sends `/clear` first and goes on only after the CLI reports
-`conversation_reset`, so nothing from one call reaches the next. A CLI that
+model writes. Every `stream()` call still starts an empty conversation: the
+child is sent `/clear` as soon as a call ends (the CLI takes about 0.35 s to
+reset right after a turn, which then overlaps the brain's acting), and the
+next call goes on only after the CLI reported `conversation_reset`, so
+nothing from one call reaches the next. A CLI that
 does not report it is stopped. A child that fails, times out or is stopped
 mid-turn is killed and never reused; a reused child that died while idle gets
 one retry on a new child. At most 2 children wait idle, each is stopped after
 5 minutes idle or when its event loop shuts down, and each has its own empty
-folder, removed with it. Planner text never starts with "/", so it cannot run
+folder, removed with it; the next brain removes those of a brain that was
+killed. Planner text never starts with "/", so it cannot run
 a slash command.
 """
 
@@ -172,6 +177,7 @@ class _Child:
         self.loop = asyncio.get_running_loop()
         self.dead = False
         self.idle_timer: asyncio.TimerHandle | None = None
+        self.resetting: asyncio.Task | None = None  # the /clear sent when its last call ended
         self.watcher = self.loop.create_task(self._watch())
 
     @classmethod
@@ -245,9 +251,15 @@ class _Child:
                 reset = reset or ev.get("type") == "conversation_reset"
             if not reset or ev.get("is_error"):
                 raise ProviderError("Claude Code did not start a new conversation, so Cantata stopped it")
+            _remove_cli_project_dir(self.workdir)  # the last call's screenshots
         except BaseException as exc:
             self.kill(f"its reset failed ({type(exc).__name__})")
             raise
+
+    async def ready(self) -> None:
+        """Wait for the reset sent when this child's last call ended (it raises, and the child is dead, if it failed)."""
+        task, self.resetting = self.resetting, None
+        await (task if task is not None else self.clear())
 
     def kill(self, reason: str) -> None:
         """Stop the process and remove its folder. Safe from any state and any loop, any number of times."""
@@ -258,11 +270,17 @@ class _Child:
         self.dead = True
         if self.idle_timer is not None:
             self.idle_timer.cancel()
+        if self.resetting is not None and self.resetting is not _current_task():
+            try:
+                self.resetting.cancel()
+            except RuntimeError:  # its event loop is closed
+                pass
         try:
             self.proc.kill()
         except (ProcessLookupError, RuntimeError):
             pass
         shutil.rmtree(self.workdir, ignore_errors=True)
+        _remove_cli_project_dir(self.workdir)
         log(f"stopped a child: {reason} ({len(_IDLE)} idle)")
 
 
@@ -273,21 +291,47 @@ def _sweep_stale_folders() -> None:
         return
     _swept = True
     root = Path(tempfile.gettempdir())
+    gone = {pid for pid in {f.name.split("-")[2] for f in root.glob("cantata-claude-*-*")} if _brain_gone(pid)}
     for folder in root.glob("cantata-claude-*-*"):
-        pid = folder.name.split("-")[2]
-        if not pid.isdigit() or int(pid) == os.getpid():
-            continue
-        try:
-            os.kill(int(pid), 0)
-            continue  # that brain still runs
-        except ProcessLookupError:
-            pass
-        except OSError:
-            continue  # alive, owned by someone else
-        try:
-            folder.rmdir()  # only an empty folder: never anything a child left in it
-        except OSError:
-            pass
+        if folder.name.split("-")[2] in gone:
+            _remove_cli_project_dir(str(folder))
+            try:
+                folder.rmdir()  # only an empty folder: never anything a child left in it
+            except OSError:
+                pass
+
+
+def _brain_gone(pid: str) -> bool:
+    """Whether the brain with this pid (from a folder name) has exited. Never this brain."""
+    if not pid.isdigit() or int(pid) == os.getpid():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass  # alive, owned by someone else
+    return False
+
+
+def _cli_project_dir(workdir: str) -> Path:
+    """Where Claude Code keeps data for a session started in `workdir` (it saves received images there)."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(workdir))
+    return Path(home, "projects", slug)
+
+
+def _remove_cli_project_dir(workdir: str) -> None:
+    """Remove what Claude Code kept for one of Cantata's own child folders, and never any other project."""
+    if Path(workdir).name.startswith("cantata-claude-"):
+        shutil.rmtree(_cli_project_dir(workdir), ignore_errors=True)
+
+
+def _current_task() -> asyncio.Task | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:  # no running loop: atexit
+        return None
 
 
 _swept = False
@@ -312,6 +356,8 @@ def _take(key: Key) -> _Child | None:
 def _release(child: _Child) -> None:
     if child.dead:  # it exited on its own after its result, while the caller read the last lines
         return
+    child.resetting = child.loop.create_task(child.clear())  # now, while the caller acts on the reply
+    child.resetting.add_done_callback(lambda t: t.cancelled() or t.exception())  # a failed reset already killed it
     child.idle_timer = child.loop.call_later(IDLE_S, child.kill, f"idle for {IDLE_S:.0f} s")
     _IDLE.append(child)
     while len(_IDLE) > MAX_IDLE:
@@ -324,10 +370,14 @@ async def _ready(key: Key) -> _Child:
     child = _take(key)
     if child is not None:
         try:
-            await child.clear()
+            await child.ready()
             return child
         except _Gone:
             pass
+        except BaseException:
+            # A cancel can land as the reset finishes: the child is out of the pool and no caller holds it.
+            child.kill("the call ended before it began")
+            raise
     child = await _Child.spawn(key)
     await child.clear()
     return child
@@ -346,14 +396,6 @@ async def close_all() -> None:
     mine = [c for c in _IDLE if c.loop is loop]
     kill_all()
     await asyncio.gather(*(c.proc.wait() for c in mine))
-
-
-def _left(deadline: float) -> float:
-    """Seconds until `deadline` on the running loop's clock; TimeoutError once it passed."""
-    left = deadline - asyncio.get_running_loop().time()
-    if left <= 0:
-        raise TimeoutError
-    return left
 
 
 class ClaudeCodeProvider:
@@ -384,14 +426,15 @@ class ClaudeCodeProvider:
         self.timing = StreamTiming()
         self.served_model = ""
         system = "\n\n".join(m.content for m in messages if m.role == "system")
-        # A deadline per read, not asyncio.timeout(): that would span the yields
-        # below and could cancel the brain's own task while it handles a line.
+        # The deadline guards each await on its own, never a span with a yield in
+        # it: that could cancel the brain's own task while it handles a line.
         deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
         child: _Child | None = None
         try:
-            child = await asyncio.wait_for(_ready((self.claude_bin, self.model, system)), self.turn_timeout_s)
-            left = _left(deadline)
-            await asyncio.wait_for(child.send(user_message(messages, images)), left)
+            async with asyncio.timeout_at(deadline):
+                child = await _ready((self.claude_bin, self.model, system))
+            async with asyncio.timeout_at(deadline):
+                await child.send(user_message(messages, images))
             async for delta in self._read(child, deadline):
                 yield delta
         except BaseException as exc:
@@ -405,8 +448,10 @@ class ClaudeCodeProvider:
     async def _read(self, child: _Child, deadline: float) -> AsyncIterator[str]:
         rejected: dict | None = None  # this turn's rate-limit report, when the plan refused it
         while True:
-            left = _left(deadline)
-            ev = await asyncio.wait_for(child.event(), left)
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError  # even when the next line is already buffered
+            async with asyncio.timeout_at(deadline):
+                ev = await child.event()
             kind = ev.get("type")
             if kind == "system" and ev.get("subtype") == "init":
                 self.timing.mark_headers()
