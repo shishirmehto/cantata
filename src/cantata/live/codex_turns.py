@@ -207,29 +207,22 @@ class CodexTurns:
                     if (usage := self._usage(thread, params)) is not None:
                         yield usage
                     continue
-                if turn_of(msg) not in ("", turn_id):  # from an earlier turn
+                if (refused := await self._refuse(msg)) is not None:
+                    if (other := turn_of(msg)) not in ("", turn_id):  # the turn doing it stops too
+                        fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": other})
+                    raise refused
+                if turn_of(msg) not in ("", turn_id):  # from an earlier turn: never acted on
                     if method == "item/tool/call":
                         await self.client.reply(msg, STOPPED_REPLY)
-                    elif "id" in msg:
-                        await ChatGPTProvider._deny(self.client, msg)
                     continue
-                if "id" in msg:  # a request from Codex
+                if "id" in msg:  # a call of an offered tool: _refuse denied every other request
                     tool = params.get("tool")
-                    if method != "item/tool/call" or tool not in self._tools or params.get("namespace"):
-                        await ChatGPTProvider._deny(self.client, msg)
-                        raise ProviderError(f"Codex asked for {tool or method or 'a tool'}, which Cantata does not allow; the turn was stopped")  # fmt: skip
                     self._calls += 1
                     call_id = f"codex_{self._calls}"
                     self._pending[call_id] = msg
                     args = arguments(params.get("arguments"))
                     steps.append(f"{tool} {json.dumps(args, ensure_ascii=False)}")
                     yield LiveEvent("tool_call", call_id=call_id, name=tool, args=args)
-                elif method == "item/started":
-                    item = params.get("item") or {}
-                    kind = item.get("type")
-                    offered = item.get("tool") in self._tools and not item.get("namespace")
-                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and not offered):
-                        raise ProviderError(f"Codex started a {kind} step, which Cantata does not allow; the turn was stopped")  # fmt: skip
                 elif method == "item/agentMessage/delta":
                     said.append(str(params.get("delta") or ""))
                     yield LiveEvent("transcript_out", text=said[-1])
@@ -280,6 +273,26 @@ class CodexTurns:
         if not client.account:  # kept out of self.client, so the next request asks again
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         self.client = client
+
+    async def _refuse(self, msg: dict) -> ProviderError | None:
+        """The error for a message outside what Cantata allows, whatever turn it names, else None.
+        A request is denied first. Only a call of an offered Live tool, and items of the kinds
+        in ALLOWED_ITEMS, pass."""
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if "id" in msg:
+            tool = params.get("tool")
+            if method == "item/tool/call" and tool in self._tools and not params.get("namespace"):
+                return None
+            await ChatGPTProvider._deny(self.client, msg)  # type: ignore[arg-type]
+            return ProviderError(f"Codex asked for {tool or method or 'a tool'}, which Cantata does not allow; the turn was stopped")  # fmt: skip
+        if method == "item/started":
+            item = params.get("item") or {}
+            kind = item.get("type")
+            offered = item.get("tool") in self._tools and not item.get("namespace")
+            if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and not offered):
+                return ProviderError(f"Codex started a {kind} step, which Cantata does not allow; the turn was stopped")  # fmt: skip
+        return None
 
     # --------------------------------------------------------------- threads
     def _rotates(self) -> bool:

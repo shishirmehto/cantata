@@ -532,6 +532,40 @@ def test_anything_but_an_offered_live_tool_stops_the_turn_with_an_error(step, re
     assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]  # the stopped thread is retired
 
 
+def under(turn_id, step):
+    """`step` as Codex sends it for another turn of the same thread."""
+
+    def build(th, tu):
+        msg = step(th, tu)
+        msg["params"]["turnId"] = turn_id
+        return msg
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "step, reply",
+    [
+        (started("commandExecution", command="ls"), None),
+        (started("fileChange", changes=[]), None),
+        (call("shell", {"cmd": "ls"}), (None, {"code": -32601, "message": "not supported by Cantata"})),
+        (asks("item/commandExecution/requestApproval", itemId="i", command="ls"), ({"decision": "cancel"}, None)),
+    ],
+    ids=["shell", "patch", "call not offered", "approval"],
+)
+def test_anything_outside_the_allowlist_stops_the_turn_whatever_turn_it_names(step, reply):
+    codex = FakeCodex([under("tu_0", step), completed()])
+
+    async def run():
+        turns = await opened(codex)
+        with pytest.raises(ProviderError, match="which Cantata does not allow; the turn was stopped"):
+            await drive(turns, "list my files", frame(1))
+
+    asyncio.run(run())
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_0"}, {"threadId": "th_1", "turnId": "tu_1"}]  # fmt: skip
+    assert [(result, error) for _, result, error in codex.replies] == ([reply] if reply else [])
+
+
 def test_each_model_call_logs_its_tokens_as_numbers_only(capsys):
     codex = FakeCodex(
         [call("act", {"lines": ['type "marmalade"']}), tokens(9000, 6100, 4096, 42, 30), completed()],
