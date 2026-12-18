@@ -273,9 +273,10 @@ class CodexTurns:
         if self._next is not None:
             self._next.cancel()
         self._thread = self._next = None
-        self.client = await shared_client(self._argv, self.workdir)  # type: ignore[arg-type]
-        if not self.client.account:
+        client = await shared_client(self._argv, self.workdir)  # type: ignore[arg-type]
+        if not client.account:  # kept out of self.client, so the next request asks again
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        self.client = client
 
     # --------------------------------------------------------------- threads
     def _rotates(self) -> bool:

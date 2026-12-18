@@ -389,6 +389,34 @@ def test_a_request_after_codex_stopped_starts_it_again_on_a_new_thread(monkeypat
     assert [(e.kind, e.text) for e in events if e.kind == "model"] == [("model", "gpt-6.1-terra-2026-12")]
 
 
+def test_codex_that_comes_back_signed_out_gets_no_request_however_often_it_is_asked(monkeypatch):
+    first, second = FakeCodex([completed()]), FakeCodex([completed()], [completed()])
+    second.account = None  # the user signed out while Codex was down
+
+    async def shared_client(argv, cwd):
+        return second
+
+    monkeypatch.setattr(codex_turns, "shared_client", shared_client)
+
+    async def run():
+        turns = CodexTurns(client=first, argv=["/nonexistent/codex", "app-server"])
+        await turns.open("Live prompt", TOOLS)
+        await drive(turns, "open a tab", frame(1))
+        first.closed = True
+        errors = []
+        for n in (2, 3):
+            with pytest.raises(ProviderError) as err:
+                await drive(turns, f"request {n}", frame(n))
+            errors.append(str(err.value))
+        return errors
+
+    errors = asyncio.run(run())
+    assert (
+        errors == ["the Codex CLI is not signed in. Run `codex login` in Terminal and choose Sign in with ChatGPT."] * 2
+    )
+    assert second.requests == []
+
+
 # ------------------------------------------------------------------ served model, plan limit, safety
 def test_the_served_model_comes_from_thread_start_and_follows_a_reroute():
     codex = FakeCodex(
