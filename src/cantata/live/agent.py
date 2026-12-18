@@ -113,6 +113,9 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
+# Once the screen changed, the result still waits until this long after the action: the first change is often
+# only the pointer, and an app answers in ~0.17 s (median) plus up to one 0.25 s capture interval (4 fps).
+EFFECT_SETTLE_S = 0.45
 
 
 @dataclass
@@ -470,12 +473,16 @@ class LiveAgent:
         await self._reply(ev, result)
 
     async def _await_effect(self, ev: LiveEvent, acked: float) -> None:
-        """Hold an act result until a frame changed after the last line's acknowledgement, at most
-        POST_ACTION_WAIT_S: the result goes back with the screen, and a screen from before the
-        action's effect reads as a miss. Frames that changed before the acknowledgement (the cursor
-        during a confirmation, an earlier line's effect) do not count."""
+        """Hold an act result until the screen changed after the last line's acknowledgement and
+        EFFECT_SETTLE_S passed, at most POST_ACTION_WAIT_S: the result goes back with the newest
+        frame, and a screen from before the action's effect reads as a miss. Frames that changed
+        before the acknowledgement (the cursor during a confirmation, an earlier line's effect) do
+        not count. The first change after it is often only the pointer landing on the target (Drive
+        moves the real pointer, and frames show it), so the reply waits for the app to respond."""
         try:
-            await self.s.ring.wait_change_after(acked, POST_ACTION_WAIT_S)
+            if await self.s.ring.wait_change_after(acked, POST_ACTION_WAIT_S) is not None:
+                if (settle := acked + EFFECT_SETTLE_S - self.s.clock.now()) > 0:
+                    await asyncio.sleep(settle)
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
                 raise  # the model's turn is gone: nothing to answer

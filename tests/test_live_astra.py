@@ -652,6 +652,24 @@ def test_a_screen_change_before_the_acknowledgement_is_not_the_actions_effect():
     assert attached > acks[-1]  # taken after the last line ran, not the gray frame from before it
 
 
+def test_the_pointer_landing_on_the_target_is_not_the_clicks_effect():
+    """Drive moves the real pointer and frames show it: that frame arrives right after the
+    acknowledgement, before the app responds to the click."""
+    effect = responds_after(0.15)
+
+    async def live_act(s, line, tasks):
+        async def pointer_moves():
+            await asyncio.sleep(0.01)
+            s.ring.push(Frame(screen("gray"), 320, 200, s.clock.now()))
+
+        tasks.append(asyncio.create_task(pointer_moves()))
+        return await effect(s, line, tasks)
+
+    request, result, acks, times = act_on_astra(live_act, lines=("press return",))  # a click needs the resolver
+    attached = times[result["contentItems"][1]["imageUrl"]]
+    assert attached > acks[0] + 0.12  # the app's response, not the pointer frame at +10 ms
+
+
 def test_a_stop_while_the_result_waits_still_reports_what_ran():
     request, result, acks, times = act_on_astra(responds_after(1.0), stop_after_s=0.1)
     assert result["success"] is True
