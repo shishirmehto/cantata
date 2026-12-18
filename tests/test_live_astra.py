@@ -569,26 +569,27 @@ def screen(color: str) -> bytes:
 
 def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
     """One Astra `act` through the real LiveAgent. `live_act(s, line)` stands in for the client:
-    it returns the line's status and may push frames. Returns (reply, clock at each ack, frame times)."""
+    it returns the line's status and may push frames (`shot(s, color)`). Returns the reply, the status of
+    each line the client ran, and the colour of the screen the result carries."""
     from cantata.config import Config
     from cantata.live.agent import LiveAgent
     from cantata.server.session import Session
 
     async def run():
         s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
-        before = s.ring.push(Frame(screen("black"), 320, 200, s.clock.now()))
+        before = shot(s, "black")
         codex = FakeCodex()
         b = AstraLiveBackend(client=codex)
         agent = LiveAgent(s, b, None, None)
         await agent.start()
         s.live = agent  # Stop reaches Live's tools, as after live.start
         await b.send_frame(before)  # what Astra holds while the action runs
-        acks: list[float] = []
+        acks: list[str] = []
         tasks: list[asyncio.Task] = []
 
         async def client(lines):
             status = await live_act(s, lines[0], tasks)
-            acks.append(s.clock.now())
+            acks.append(status)
             if stop_after_s is not None:
                 tasks.append(asyncio.create_task(stop_later(s, stop_after_s)))
             return [status]
@@ -604,10 +605,21 @@ def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
         s.live = None
         await agent.close()
         [(request, result)] = codex.replies
-        times = {f.data_url(): f.t for f in s.ring.latest(8)}
-        return request, result, acks, times
+        items = result["contentItems"]
+        shown = colors.get(items[1]["imageUrl"]) if len(items) > 1 else None
+        return request, result, acks, shown
 
     return asyncio.run(run())
+
+
+colors: dict[str, str] = {}
+
+
+def shot(s, color: str) -> Frame:
+    """Push a frame of one colour, as the client sends a changed screen."""
+    frame = Frame(screen(color), 320, 200, s.clock.now())
+    colors[frame.data_url()] = color
+    return s.ring.push(frame)
 
 
 async def stop_later(s, seconds):
@@ -620,7 +632,7 @@ def responds_after(seconds, color="white"):
 
     async def respond(s):
         await asyncio.sleep(seconds)
-        s.ring.push(Frame(screen(color), 320, 200, s.clock.now()))
+        shot(s, color)
 
     async def live_act(s, line, tasks):
         tasks.append(asyncio.create_task(respond(s)))
@@ -632,9 +644,9 @@ def responds_after(seconds, color="white"):
 def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
     """The screen changes about 170 ms after a click. A result sent with the frame from before the click
     makes Astra think the click missed, so it clicks again."""
-    request, result, acks, times = act_on_astra(responds_after(0.15))
+    request, result, acks, shown = act_on_astra(responds_after(0.15))
     assert request["id"] == 7 and result["success"] is True
-    assert times[result["contentItems"][1]["imageUrl"]] > acks[0]  # the attached frame postdates the action
+    assert shown == "white"  # the app's response, not the black screen from before the click
 
 
 def test_a_screen_change_before_the_acknowledgement_is_not_the_actions_effect():
@@ -643,13 +655,13 @@ def test_a_screen_change_before_the_acknowledgement_is_not_the_actions_effect():
     effect = responds_after(0.15)
 
     async def live_act(s, line, tasks):
-        s.ring.push(Frame(screen("gray"), 320, 200, s.clock.now()))  # changed before the action ran
+        shot(s, "gray")  # changed before the action ran
         await asyncio.sleep(0.05)
         return await effect(s, line, tasks)
 
-    request, result, acks, times = act_on_astra(live_act, lines=('type "jev"', "press return"))
-    attached = times[result["contentItems"][1]["imageUrl"]]
-    assert attached > acks[-1]  # taken after the last line ran, not the gray frame from before it
+    request, result, acks, shown = act_on_astra(live_act, lines=('type "jev"', "press return"))
+    assert acks == ['type "jev" (ok)', "press return (ok)"]
+    assert shown == "white"  # taken after the last line ran, not the gray frame from before it
 
 
 def test_the_pointer_landing_on_the_target_is_not_the_clicks_effect():
@@ -660,18 +672,17 @@ def test_the_pointer_landing_on_the_target_is_not_the_clicks_effect():
     async def live_act(s, line, tasks):
         async def pointer_moves():
             await asyncio.sleep(0.01)
-            s.ring.push(Frame(screen("gray"), 320, 200, s.clock.now()))
+            shot(s, "gray")
 
         tasks.append(asyncio.create_task(pointer_moves()))
         return await effect(s, line, tasks)
 
-    request, result, acks, times = act_on_astra(live_act, lines=("press return",))  # a click needs the resolver
-    attached = times[result["contentItems"][1]["imageUrl"]]
-    assert attached > acks[0] + 0.12  # the app's response, not the pointer frame at +10 ms
+    request, result, acks, shown = act_on_astra(live_act, lines=("press return",))  # a click needs the resolver
+    assert shown == "white"  # the app's response, not the gray pointer frame at +10 ms
 
 
 def test_a_stop_while_the_result_waits_still_reports_what_ran():
-    request, result, acks, times = act_on_astra(responds_after(1.0), stop_after_s=0.1)
+    request, result, acks, shown = act_on_astra(responds_after(1.0), stop_after_s=0.1)
     assert result["success"] is True
     assert json.loads(result["contentItems"][0]["text"]) == {"ok": True, "done": ["press cmd+t (ok)"]}
 
@@ -681,6 +692,6 @@ def test_an_act_with_no_visible_effect_answers_within_the_bound():
         return f"{line} (ok)"
 
     started = time.monotonic()
-    request, result, acks, times = act_on_astra(live_act, lines=("press cmd+c",))
+    request, result, acks, shown = act_on_astra(live_act, lines=("press cmd+c",))
     assert result["success"] is True
     assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang
