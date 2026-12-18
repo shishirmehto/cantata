@@ -8,6 +8,7 @@ agent transcripts, agent audio, function calls, barge-in, usage). The
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
 
@@ -87,6 +88,10 @@ class LiveBackend(Protocol):
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None: ...
     def events(self) -> AsyncIterator[LiveEvent]: ...
     async def close(self) -> None: ...
+
+
+def log(msg: str) -> None:
+    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
 
 
 def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:

@@ -25,7 +25,6 @@ import asyncio
 import base64
 import io
 import json
-import sys
 import wave
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
@@ -33,7 +32,7 @@ from typing import Any, AsyncIterator, Sequence
 from ..providers.base import ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage
+from .base import LiveEvent, Usage, log
 from .speech import RATE as WAV_RATE
 from .speech import Dropped, Segmenter, Started, Utterance
 
@@ -52,10 +51,6 @@ MORE_TEXT = (
     "The attached audio is the user, who said more while you were working. It may add to, correct, or cancel "
     "the request. Look at the screen and decide what still needs doing."
 )
-
-
-def log(msg: str) -> None:
-    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
 
 
 def wav_data_url(pcm: bytes, rate: int) -> str:
