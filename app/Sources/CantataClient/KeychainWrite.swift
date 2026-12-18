@@ -10,11 +10,11 @@ public enum KeychainWrite {
 }
 
 /// API keys live in the login Keychain as generic passwords (service
-/// `ai.gistly.cantata.app`, account = the env var name). They are never read back
+/// `io.github.shishirmehto.cantata.app`, account = the env var name). They are never read back
 /// into the UI, only "Saved in Keychain", and never written to files.
 /// `CANTATA_KEYCHAIN_SERVICE` points tests at a throwaway service.
 public enum KeychainStore {
-    public static var service = ProcessInfo.processInfo.environment["CANTATA_KEYCHAIN_SERVICE"] ?? "ai.gistly.cantata.app"
+    public static var service = ProcessInfo.processInfo.environment["CANTATA_KEYCHAIN_SERVICE"] ?? "io.github.shishirmehto.cantata.app"
 
     @discardableResult
     public static func save(_ value: String, account: String) -> Bool {

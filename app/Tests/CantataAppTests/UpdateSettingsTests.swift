@@ -7,7 +7,7 @@ import Testing
 /// turned on, and with it off the daily tick never starts a check.
 @MainActor
 @Test func dailyUpdateCheckIsOffByDefaultAndTickDoesNothing() {
-    let suite = "ai.gistly.cantata.app.update-default-tests"
+    let suite = "io.github.shishirmehto.cantata.app.update-default-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -29,7 +29,7 @@ import Testing
 
 @MainActor
 @Test func updateMenuFollowsThePhase() {
-    let suite = "ai.gistly.cantata.app.update-menu-tests"
+    let suite = "io.github.shishirmehto.cantata.app.update-menu-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }

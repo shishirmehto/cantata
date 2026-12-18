@@ -38,8 +38,8 @@ import Testing
 
 @MainActor
 func onboardingState() -> AppState {
-    KeychainStore.service = "ai.gistly.cantata.onboarding-tests"  // never the real keys
-    let suite = "ai.gistly.cantata.app.onboarding-tests"
+    KeychainStore.service = "io.github.shishirmehto.cantata.onboarding-tests"  // never the real keys
+    let suite = "io.github.shishirmehto.cantata.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store)
