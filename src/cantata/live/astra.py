@@ -26,7 +26,6 @@ import base64
 import io
 import json
 import math
-import sys
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +34,7 @@ from typing import Any, AsyncIterator, Sequence
 from ..providers.base import ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage, resample_pcm16
+from .base import LiveEvent, Usage, log, resample_pcm16
 
 DEFAULT_MODEL = "gpt-6.3-astra"
 WAV_RATE = 16_000  # speech needs no more; fewer audio bytes per turn
@@ -65,10 +64,6 @@ MORE_TEXT = (
 )
 
 
-def log(msg: str) -> None:
-    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
-
-
 def rms(pcm: bytes) -> float:
     """RMS of PCM16LE over the whole chunk, as a fraction of full scale."""
     import array
@@ -80,6 +75,22 @@ def rms(pcm: bytes) -> float:
 
 def dbfs(level: float) -> float:
     return 20 * math.log10(max(level, FLOOR_MIN))
+
+
+def count(value: Any) -> int:
+    """A token count from Codex; anything else counts as 0 rather than stopping the reader."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def tokens(last: dict) -> str:
+    """One model call's tokens, from Codex's thread/tokenUsage `last` breakdown."""
+    i, c, o, r = (
+        count(last.get(k)) for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+    )
+    return f"{i} in ({c} cached), {o} out ({r} reasoning)"
 
 
 def spread_db(levels: list[float]) -> float:
@@ -291,7 +302,8 @@ class AstraLiveBackend:
         self._quiet_s = 0.0
         await self.q.put(LiveEvent("activity", active=False))
         if self._voiced_s < MIN_VOICED_S:
-            return  # a click or a cough: no request
+            log(f"dropped {self._voiced_s:.2f} s of voice: under {MIN_VOICED_S} s, a click or a cough")
+            return
         pcm16 = resample_pcm16(speech, rate, WAV_RATE)
         seconds = len(pcm16) / 2 / WAV_RATE
         floor = f"noise floor {dbfs(self.floor.level or 0):.0f} dBFS"
@@ -343,12 +355,18 @@ class AstraLiveBackend:
                         "threadId": self.thread_id, "expectedTurnId": turn_id,
                         "input": [audio_item(pcm16), *self._screen(), {"type": "text", "text": MORE_TEXT, "text_elements": []}]})  # fmt: skip
                     log(f"steered turn {self._turns} with {len(batch)} utterances")
+                    await self.q.put(
+                        LiveEvent("stage", name="turn input", text=f"steered turn {self._turns}")
+                    )  # after: a refused steer waits for the next turn
                     continue
                 except ProviderError as exc:
                     log(f"steer refused ({str(exc)[:80]}), held for the next turn")
                     self._refused = turn_id
             else:
                 log(f"turn {self._turns + 1} carries {len(batch)} utterances, {len(pcm16) / 2 / WAV_RATE:.1f} s")
+                await self.q.put(
+                    LiveEvent("stage", name="turn input", text=f"turn {self._turns + 1}")
+                )  # before: speech heard while it starts is not in it
                 try:
                     await self._begin([audio_item(pcm16)], TURN_TEXT if self._fresh else MORE_TEXT)
                     self._fresh = False
@@ -477,8 +495,8 @@ class AstraLiveBackend:
                 await self.q.put(LiveEvent("transcript_out", text=str(params.get("delta") or "")))
             elif method == "thread/tokenUsage/updated":
                 last = (params.get("tokenUsage") or {}).get("last") or {}
-                usage = Usage(in_text=int(last.get("inputTokens") or 0), out_text=int(last.get("outputTokens") or 0))
-                await self.q.put(LiveEvent("usage", usage=usage))
+                usage = Usage(in_text=count(last.get("inputTokens")), out_text=count(last.get("outputTokens")))
+                await self.q.put(LiveEvent("usage", usage=usage, text=tokens(last)))
             elif method == "turn/completed":
                 t = params.get("turn") or {}
                 if t.get("status") == "failed":
