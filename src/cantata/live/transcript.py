@@ -249,7 +249,7 @@ class TranscriptLiveBackend:
         future = asyncio.get_running_loop().create_future()
         self._instant[call_id] = future
         try:
-            self.q.put_nowait(LiveEvent("tool_call", call_id=call_id, name="instant", args={"text": text}))
+            self.q.put_nowait(LiveEvent("instant", call_id=call_id, name="instant", args={"text": text}))
             return await future
         finally:
             self._instant.pop(call_id, None)

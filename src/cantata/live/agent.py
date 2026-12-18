@@ -384,7 +384,7 @@ class LiveAgent:
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
-        if ev.kind == "tool_call":
+        if ev.kind in ("tool_call", "instant"):
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -438,15 +438,16 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
-        handler = {
+        tools = {
             "act": self.tool_act,
             "find": self.tool_find,
             "check": self.tool_check,
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
-            "instant": self.tool_instant,  # internal: from a transcript backend, never offered to a model
-        }.get(ev.name)
+        }
+        # An instant event is Cantata's own request (a transcript backend heard the user), never a model's call.
+        handler = self.tool_instant if ev.kind == "instant" else tools.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:

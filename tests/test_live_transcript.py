@@ -535,3 +535,19 @@ def test_provider_turns_need_a_model_that_sees_the_screen_and_a_screen_to_show_i
     with pytest.raises(ProviderError, match="no screen frame yet"):
         asyncio.run(drive(turns, "open a tab", None))
     assert provider.calls == []
+
+
+def test_a_model_cannot_call_the_instant_command_tool():
+    async def run():
+        s, client = mac_session()
+        backend = FakeLiveBackend(script=[])
+        agent = LiveAgent(s, backend, None, None)
+        await agent.start()
+        await backend.q.put(LiveEvent("tool_call", call_id="fc_1", name="instant", args={"text": "open Terminal"}))
+        await until(lambda: backend.results)
+        await agent.close()
+        return backend.results, client.lines
+
+    results, lines = asyncio.run(run())
+    assert results == [("instant", {"ok": False, "error": "unknown tool instant"})]
+    assert lines == []
