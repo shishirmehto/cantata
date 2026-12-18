@@ -36,8 +36,9 @@ LIVE_VENDORS = {
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
-    "chatgpt-live": "astra",
+    "chatgpt-live": "astra",  # Astra for a model that hears audio, else as chatgpt-text-live (astra.create)
     "astra": "astra",
+    "chatgpt-text-live": "codex_turns",  # a ChatGPT model through Codex on the transcript path: voice stays on the Mac
     "fake": "fake",
 }
 

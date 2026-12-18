@@ -142,7 +142,11 @@ def test_tool_calls_become_live_tools_and_results_carry_a_fresh_frame():
     assert done.kind == "turn_complete"
 
 
-def test_astra_is_a_live_provider_spec():
+def test_astra_is_a_live_provider_spec(monkeypatch, tmp_path):
+    models = [{"slug": "gpt-6.3-astra", "input_modalities": ["text", "image", "audio"]}]
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": models}))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))  # Codex's model list says Astra hears audio
+    monkeypatch.setattr("cantata.live.astra.find_codex", lambda config: "/nonexistent/codex")
     b = make_backend("chatgpt-live:gpt-6.3-astra", None, silence_ms=300)
     assert b.name == "chatgpt-live:gpt-6.3-astra"
     assert b.silence_s == 0.7  # a pause mid-sentence must not cut the request in two

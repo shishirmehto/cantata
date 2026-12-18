@@ -16,7 +16,9 @@ one Codex thread, so "then open the second result" can refer back to the
 first request.
 
 Spec: `chatgpt-live:gpt-6.3-astra` (alias `astra:`). Codex runs locked down
-exactly as for the `chatgpt:` planner (see providers/chatgpt.py).
+exactly as for the `chatgpt:` planner (see providers/chatgpt.py). A
+`chatgpt-live:` model that Codex's model list does not say hears audio, such
+as GPT-6.1 Terra, runs on the transcript path instead (codex_turns.py).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import wave
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
@@ -193,7 +196,7 @@ class AstraLiveBackend:
         else:
             route = f"held behind {len(self.waiting)} waiting until turn {self._turns} can take it"
         log(f"utterance {seconds:.1f} s, voiced {ev.voiced_s:.1f} s, {floor} -> {route}")
-        where = "sent to Astra" if not self.running else "added to what Astra is doing"
+        where = f"sent to {self.model}" if not self.running else f"added to what {self.model} is doing"
         await self.q.put(LiveEvent("transcript_in", text=f"(your voice, {seconds:.1f} s, {where})", final=True))
         self.waiting.append(pcm16)
         self._cap()
@@ -386,10 +389,32 @@ class AstraLiveBackend:
         await self.q.put(LiveEvent("closed"))
 
 
-def create(model: str, config: Any, silence_ms: int = 700, **kw) -> AstraLiveBackend:
+def hears_audio(model: str) -> bool:
+    """True when Codex's model list (models_cache.json in CODEX_HOME, ~/.codex by default) gives
+    `model` audio input. Only its `models` array is looked at. No list, an unreadable one, or a
+    model it does not name is False: audio never goes to a model that may not hear it."""
+    path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+    try:
+        models = json.loads(path.read_text(encoding="utf-8")).get("models")
+    except (OSError, ValueError, AttributeError):
+        return False
+    for m in models if isinstance(models, list) else ():
+        if isinstance(m, dict) and m.get("slug") == model:
+            modalities = m.get("input_modalities")
+            return isinstance(modalities, list) and "audio" in modalities
+    return False
+
+
+def create(model: str, config: Any, silence_ms: int = 700, **kw) -> Any:
+    """Astra for a model that hears audio, else Live on the transcript path (codex_turns.create)."""
+    model = model or DEFAULT_MODEL
+    if not hears_audio(model):
+        from . import codex_turns
+
+        return codex_turns.create(model, config, silence_ms, name=f"chatgpt-live:{model}")
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".cantata").expanduser()
     return AstraLiveBackend(
-        model or DEFAULT_MODEL,
+        model,
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),

@@ -4,6 +4,7 @@ screen and text, threads stay small, and Codex can do nothing but call the Live 
 Everything runs against FakeCodex: no test starts Codex or reads the real ~/.codex."""
 
 import asyncio
+import json
 from contextlib import aclosing
 
 import pytest
@@ -11,10 +12,11 @@ from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, until
 
 from cantata.audio import app_names
 from cantata.config import Config
-from cantata.live import TOOLS, LiveAgent
+from cantata.live import TOOLS, LiveAgent, make_backend
 from cantata.live import astra, codex_turns
+from cantata.live.astra import AstraLiveBackend
 from cantata.live.codex_turns import CodexTurns
-from cantata.live.transcript import transcript_backend
+from cantata.live.transcript import TranscriptLiveBackend, transcript_backend
 from cantata.providers import chatgpt
 from cantata.providers.base import PlanLimit, ProviderError
 from cantata.types import Frame
@@ -470,3 +472,46 @@ def test_each_model_call_logs_its_tokens_as_numbers_only(capsys):
     logged = [line for line in capsys.readouterr().err.splitlines() if line.startswith("live: ")]
     assert "live: tokens: 6100 in (4096 cached), 42 out (30 reasoning), thread total 9000" in logged
     assert not [line for line in logged if "marmalade" in line or "quokka" in line], logged
+
+
+# ------------------------------------------------------------------ routing
+def models_cache(tmp_path, text: str) -> None:
+    (tmp_path / "codex" / "models_cache.json").write_text(text, encoding="utf-8")
+
+
+CACHE = json.dumps(
+    {
+        "identity": {"note": "never read"},
+        "models": [
+            {"slug": "gpt-6.3-astra", "input_modalities": ["text", "image", "audio"]},
+            {"slug": "gpt-6.1-terra", "input_modalities": ["text", "image"]},
+        ],
+    }
+)
+
+
+def route(spec: str, silence_ms: int = 300) -> tuple[str, str, float]:
+    """(backend class, its name, seconds of quiet that end an utterance)."""
+    b = make_backend(spec, None, silence_ms=silence_ms)
+    silence = b.silence_s if isinstance(b, AstraLiveBackend) else b.segmenter.silence_s
+    if isinstance(b, TranscriptLiveBackend):
+        assert isinstance(b.turns, CodexTurns)
+    return type(b).__name__, b.name, silence
+
+
+def test_chatgpt_live_goes_to_astra_only_for_a_model_that_hears_audio(tmp_path):
+    models_cache(tmp_path, CACHE)
+    assert route("chatgpt-live:gpt-6.3-astra") == ("AstraLiveBackend", "chatgpt-live:gpt-6.3-astra", 0.7)
+    assert route("chatgpt-live:gpt-6.1-terra") == ("TranscriptLiveBackend", "chatgpt-live:gpt-6.1-terra", 0.7)
+    assert route("astra:gpt-6.1-terra") == ("TranscriptLiveBackend", "chatgpt-live:gpt-6.1-terra", 0.7)
+    assert route("chatgpt-live:gpt-9-unknown")[0] == "TranscriptLiveBackend"
+    assert route("chatgpt-text-live:gpt-6.3-astra") == ("TranscriptLiveBackend", "chatgpt-text-live:gpt-6.3-astra", 0.7)  # fmt: skip
+    assert route("chatgpt-text-live:") == ("TranscriptLiveBackend", "chatgpt-text-live:gpt-6.1-terra", 0.7)
+    assert route("chatgpt-live:gpt-6.1-terra", silence_ms=1200)[2] == 1.2  # a longer wait in config is kept
+
+
+@pytest.mark.parametrize("cache", [None, "{not json", '{"models": {"gpt-6.3-astra": ["audio"]}}', '["models"]'])
+def test_without_a_readable_model_list_no_audio_leaves_the_mac(tmp_path, cache):
+    if cache is not None:
+        models_cache(tmp_path, cache)
+    assert route("chatgpt-live:gpt-6.3-astra") == ("TranscriptLiveBackend", "chatgpt-live:gpt-6.3-astra", 0.7)

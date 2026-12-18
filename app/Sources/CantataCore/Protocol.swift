@@ -145,7 +145,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai",
-                                                  "chatgpt-live", "astra"]  // Astra on your ChatGPT plan, through Codex
+                                                  "chatgpt-live", "astra",  // your ChatGPT plan, through Codex
+                                                  "chatgpt-text-live"]  // the same, transcribed on this Mac
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

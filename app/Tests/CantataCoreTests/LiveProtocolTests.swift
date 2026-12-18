@@ -41,6 +41,8 @@ import Testing
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
         #expect(LiveProviders.forApp("chatgpt-live:gpt-6.3-astra") == "chatgpt-live:gpt-6.3-astra")
+        #expect(LiveProviders.forApp("chatgpt-text-live:gpt-6.1-terra") == "chatgpt-text-live:gpt-6.1-terra")
+        #expect(Disclosure.company(vendor: "chatgpt-text-live") == "OpenAI")
     }
 
     @Test func readsTheSpeechModelTool() {
