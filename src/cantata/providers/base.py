@@ -31,6 +31,7 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "PlanLimit",
 ]
 
 
@@ -45,6 +46,10 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
 
 
+class PlanLimit(ProviderError):
+    """The plan's usage limit was reached (ChatGPT or Claude subscription): not a fault, retry after the reset."""
+
+
 @dataclass
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""
@@ -55,6 +60,7 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    api_ms: float | None = None  # the API's own time for the turn, when the provider reports it
 
     def mark_headers(self) -> None:
         if self.headers_at is None:
