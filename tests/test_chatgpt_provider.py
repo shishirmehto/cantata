@@ -23,7 +23,7 @@ from websockets.asyncio.server import unix_serve
 from cantata.cli import _key_vendor, chatgpt_plan_check
 from cantata.config import Config
 from cantata.providers import chatgpt, get_provider
-from cantata.providers.base import Message, ProviderError
+from cantata.providers.base import Message, PlanLimit, ProviderError
 from cantata.server import Hub
 from cantata.server.session import HEADER
 from cantata.types import Frame
@@ -633,6 +633,12 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
 def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
     codex.mode("signed-out")
     with pytest.raises(ProviderError, match="not signed in.*codex login"):
+        collect(provider_for(codex))
+
+
+def test_a_chatgpt_plan_at_its_usage_limit_raises_plan_limit(codex):
+    codex.mode("usage-limit")
+    with pytest.raises(PlanLimit, match="ChatGPT plan has reached its usage limit: .*3:45 PM"):
         collect(provider_for(codex))
 
 
