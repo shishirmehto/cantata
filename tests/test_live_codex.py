@@ -547,3 +547,26 @@ def test_live_state_names_the_served_model_and_follows_a_change(monkeypatch):
         {"on": False, "provider": "chatgpt-live:gpt-6.1-terra", "model": None, "fps": None},
     ]
     assert [schema_errors(f) for f in states] == [[], [], []]
+
+
+def test_a_plan_limit_reaches_the_user_as_a_plan_limit_error():
+    codex = FakeCodex([failed("usageLimitExceeded", "Try again at 5:40 PM.")])
+
+    async def run():
+        s, client = mac_session()
+        sent = []
+        send = client.send
+        client.send = lambda msg: sent.append(msg) or send(msg)
+        agent = LiveAgent(s, transcript_backend(CodexTurns(client=codex), Config(), stt=ScriptedSTT()), None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        await agent.backend.send_text("[Cantata note] Delegated task #1 ended (done): ok")
+        await until(lambda: any('"error"' in m for m in sent if isinstance(m, str)))
+        await agent.close()
+        return [json.loads(m) for m in sent if isinstance(m, str)]
+
+    frames = asyncio.run(run())
+    (error,) = [f for f in frames if f["type"] == "error"]
+    assert error["data"] == {"code": "plan_limit", "message": "ChatGPT plan limit reached. Try again at 5:40 PM."}
+    assert schema_errors(error) == []
