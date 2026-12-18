@@ -555,3 +555,56 @@ def test_a_turn_that_completes_before_its_id_arrives_does_not_hold_speech_foreve
         return speech_sent(codex)
 
     assert [m for m, _ in asyncio.run(run())] == ["turn/start", "turn/start"]
+
+
+def screen(color: str) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 200), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
+    """The screen changes about 170 ms after a click. A result sent with the frame from before the click
+    makes Astra think the click missed, so it clicks again."""
+    from cantata.config import Config
+    from cantata.live.agent import LiveAgent
+    from cantata.server.session import Session
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
+        before = s.ring.push(Frame(screen("black"), 320, 200, s.clock.now()))
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        await agent.start()
+        await b.send_frame(before)  # what Astra holds while the click runs
+        clicks: list[float] = []
+        changes: list[asyncio.Task] = []
+
+        async def the_page_responds():
+            await asyncio.sleep(0.15)
+            s.ring.push(Frame(screen("white"), 320, 200, s.clock.now()))
+
+        async def live_act(lines):
+            clicks.append(s.clock.now())
+            changes.append(asyncio.create_task(the_page_responds()))
+            return [f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        await b.send_text("open a new tab")
+        await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
+            "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}})  # fmt: skip
+        for _ in range(200):
+            if codex.replies:
+                break
+            await asyncio.sleep(0.01)
+        await agent.close()
+        return codex.replies, clicks, {f.data_url(): f.t for f in s.ring.latest(8)}
+
+    replies, clicks, frames = asyncio.run(run())
+    [(request, result)] = replies
+    assert request["id"] == 7 and result["success"] is True
+    image = result["contentItems"][1]["imageUrl"]
+    assert frames[image] > clicks[0]  # the attached frame postdates the action

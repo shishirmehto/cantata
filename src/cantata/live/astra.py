@@ -170,6 +170,7 @@ class AstraLiveBackend:
     max_fps = 1.0  # frames only refresh what the next turn or tool result shows
     audio_rate = 24_000
     prefers_crops = False
+    result_frames = True  # each tool result goes back with the screen
 
     def __init__(
         self,

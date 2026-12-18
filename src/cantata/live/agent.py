@@ -112,6 +112,7 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
 
 
 @dataclass
@@ -466,6 +467,8 @@ class LiveAgent:
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         try:
+            if self.backend.result_frames and (frame := self.s.ring.newest()) is not None:
+                await self.backend.send_frame(frame)  # the one the result carries: the screen as it is now
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
@@ -541,18 +544,26 @@ class LiveAgent:
         if not lines:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
+        error = ""
+        acted_t: float | None = None  # when the last line that ran was sent
         async with self.act_lock:
             for line in lines[:12]:
-                resolved, err = await self._resolve_line(line.strip())
-                if err:
-                    return {"ok": False, "done": done, "error": err}
+                resolved, error = await self._resolve_line(line.strip())
+                if error:
+                    break
+                sent_t = self.s.clock.now()
                 out = await self.s.live_act([resolved])
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
                 if act_failed(status):
-                    return {"ok": False, "done": done, "error": status}
-        return {"ok": True, "done": done}
+                    error = status
+                    break
+                acted_t = sent_t
+        if acted_t is not None and self.backend.result_frames:
+            # The result goes back with the screen: show the action's effect, not the frame before it.
+            await self.s.ring.wait_change_after(acted_t, POST_ACTION_WAIT_S)
+        return {"ok": False, "done": done, "error": error} if error else {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
