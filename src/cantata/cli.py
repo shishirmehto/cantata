@@ -1046,6 +1046,9 @@ def cmd_bench(args) -> int:
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
     if args.target == "speech":
+        if getattr(args, "provider", None):
+            print("bench speech takes --providers (a comma list of Live providers), not --provider", file=sys.stderr)
+            return 2
         from .bench_speech import bench_speech
 
         cfg = _config_from_args(args)
@@ -1241,7 +1244,12 @@ def build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--phrases", default="all", help="all | instant | model | comma list of phrase ids")
     sb.add_argument("--voices", default="Samantha,Rishi,Aman", help="comma list of macOS `say` voices")
     sb.add_argument(
-        "--max-model-turns", type=int, default=12, help="per provider: stop sending phrases that call its model"
+        "--max-model-turns",
+        type=int,
+        default=20,
+        help="per provider: send no phrase that might call its model once it used this many model turns. "
+        "Each phrase sent to Astra costs one model turn on the ChatGPT plan (on Terra only the model phrases do), "
+        "so the default 20 is one round of all 20 phrases",
     )
     sb.add_argument(
         "--settle",
