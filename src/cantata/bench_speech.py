@@ -236,6 +236,7 @@ class Run:
     phrase: str
     category: str
     voice: str
+    backend: str = ""  # the class that ran it: a spec's vendor picks the module, not the model
     silence_ms: int | None = None  # the backend's end-of-speech silence; inside every number
     speech_s: float = 0.0
     first_action_ms: float | None = None
@@ -343,6 +344,7 @@ async def run_one(
     backend = None
     try:
         backend = make(spec, cfg, silence_ms=cfg.live_silence_ms, **kw)
+        row.backend = type(backend).__name__
         if (silence_s := getattr(backend, "silence_s", None)) is not None:
             row.silence_ms = round(silence_s * 1000)
         agent = LiveAgent(s, backend, StubResolver(), YesDecider())
@@ -377,7 +379,7 @@ async def feed(stage: Stage, agent, backend, pcm: bytes, span, *, timeout: float
     s = stage.s
     chunk = int(RATE * CHUNK_S) * 2
     n = math.ceil(len(pcm) / chunk)
-    end_i = min(n - 1, int(span[1] / CHUNK_S))
+    end_i = min(n - 1, max(0, (round(span[1] * RATE) - 1) // (chunk // 2)))  # chunk of the last voiced sample
     silence = bytes(chunk)
     t0 = time.monotonic()
     speech_end = s.clock.now()
@@ -460,6 +462,9 @@ async def rate_limits(client) -> dict:
 
 
 async def thread_usage(client, backend) -> tuple[int | None, str]:
+    # Ask the app-server that owns the thread when the backend holds its own.
+    owner = getattr(backend, "client", None) or getattr(getattr(backend, "turns", None), "client", None)
+    client = owner or client
     total, errors = None, []
     for tid in thread_ids(backend):
         try:
@@ -605,7 +610,12 @@ def table(rows: list[Run], blocks: list[dict]) -> str:
     for b in blocks:
         rs = [r for r in rows if r.provider == b["provider"]]
         silence = sorted({r.silence_ms for r in rs if r.silence_ms is not None})
-        lines += ["", f"{b['provider']}: end-of-speech silence {'/'.join(map(str, silence)) or '-'} ms"]
+        kinds = sorted({r.backend for r in rs if r.backend})
+        lines += [
+            "",
+            f"{b['provider']}: ran on {', '.join(kinds) or '-'}, end-of-speech silence "
+            f"{'/'.join(map(str, silence)) or '-'} ms",
+        ]
         if b["skipped"]:
             lines.append(
                 f"  cost guard: {b['skipped']} runs not sent after {b['model_turns']} model turns "
