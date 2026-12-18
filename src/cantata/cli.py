@@ -1045,6 +1045,17 @@ def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
+    if args.target == "speech":
+        if getattr(args, "provider", None):
+            print("bench speech takes --providers (a comma list of Live providers), not --provider", file=sys.stderr)
+            return 2
+        from .bench_speech import bench_speech
+
+        cfg = _config_from_args(args)
+        try:
+            return asyncio.run(bench_speech(args, cfg))
+        except KeyboardInterrupt:
+            return 130
     if args.target == "live":
         from .bench_live import bench_live
 
@@ -1191,9 +1202,13 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser(
+        "bench",
+        help="measure capture and provider latency, Live mode vs the planner (bench live), "
+        "or Live providers on spoken requests (bench speech)",
+    )
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live", "speech"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
@@ -1214,10 +1229,34 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--cantata", help="path to the native client (default app/build/cantata-client)")
     lb.add_argument("--fixture", help="path to FixtureApp.app (default app/build/FixtureApp.app)")
     lb.add_argument("--wav", help="request WAV (16-bit mono); default: generated with `say`")
-    lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run")
+    lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run (bench speech: from speech end)")
     lb.add_argument("--pause", type=float, default=2.0, help="seconds between runs")
-    lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir)")
+    lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir); bench speech caches its WAVs here")
     lb.add_argument("--json", help="also copy results.json here")
+    sb = b.add_argument_group(
+        "bench speech (in process, no UI, never posts input; also uses --timeout, --out-dir and --json)"
+    )
+    sb.add_argument(
+        "--providers",
+        default="chatgpt-live:gpt-6.3-astra,chatgpt-live:gpt-6.1-terra",
+        help="comma list of Live providers (fake:<name> runs offline)",
+    )
+    sb.add_argument("--phrases", default="all", help="all | instant | model | comma list of phrase ids")
+    sb.add_argument("--voices", default="Samantha,Rishi,Aman", help="comma list of macOS `say` voices")
+    sb.add_argument(
+        "--max-model-turns",
+        type=int,
+        default=20,
+        help="per provider: send no phrase that might call its model once it used this many model turns. "
+        "Each phrase sent to Astra costs one model turn on the ChatGPT plan (on Terra only the model phrases do), "
+        "so the default 20 is one round of all 20 phrases",
+    )
+    sb.add_argument(
+        "--settle",
+        type=float,
+        default=1.5,
+        help="seconds after the last action with no turn_complete and no model turn running: complete",
+    )
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")

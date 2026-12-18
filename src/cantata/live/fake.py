@@ -2,7 +2,8 @@
 
 It behaves like a realtime model from the outside: it listens to the audio
 it is sent (energy VAD), and when an utterance ends (`silence_ms` of quiet
-after speech) it waits `think_s` and calls the next scripted tool. Everything
+after speech) it waits `think_s` and calls the next scripted tools. Its turn
+ends once every call of that turn has its result, as a model's would. Everything
 around it is real: audio path, frame pacing, tools, AX resolver, safety gate,
 client execution. Use it to measure Cantata's own overhead; model latency
 must come from a real backend.
@@ -48,6 +49,7 @@ class FakeLiveBackend:
         self._quiet_s = 0.0
         self._utterance = 0
         self._calls = 0
+        self._open: set[str] = set()  # calls of the running turn still waiting for a result
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.system = system
@@ -77,8 +79,10 @@ class FakeLiveBackend:
             await asyncio.sleep(self.think_s)
         for name, args in calls:
             self._calls += 1
+            self._open.add(f"call_{self._calls}")
             await self.q.put(LiveEvent("tool_call", call_id=f"call_{self._calls}", name=name, args=dict(args)))
-        await self.q.put(LiveEvent("turn_complete"))
+        if not calls:
+            await self.q.put(LiveEvent("turn_complete"))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frames_sent += 1
@@ -91,6 +95,10 @@ class FakeLiveBackend:
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         self.results.append((name, result))
         await self.q.put(LiveEvent("usage", usage=Usage()))
+        if call_id in self._open:
+            self._open.discard(call_id)
+            if not self._open:
+                await self.q.put(LiveEvent("turn_complete"))
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
