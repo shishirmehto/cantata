@@ -551,3 +551,82 @@ def test_a_model_cannot_call_the_instant_command_tool():
     results, lines = asyncio.run(run())
     assert results == [("instant", {"ok": False, "error": "unknown tool instant"})]
     assert lines == []
+
+
+def test_a_tool_call_stopped_before_or_while_it_runs_gets_exactly_one_answer():
+    async def run():
+        s, client = mac_session()
+        backend = FakeLiveBackend(script=[])
+        agent = LiveAgent(s, backend, None, None)
+        running = asyncio.Event()
+
+        async def slow_find(target=""):
+            running.set()
+            await asyncio.sleep(10)
+
+        agent.tool_find = slow_find
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="find", args={"target": "Save"}))
+        await until(running.is_set)
+        await agent._on_event(LiveEvent("tool_call", call_id="c2", name="act", args={"lines": ["press tab"]}))
+        agent.cancel_tools()  # Stop: c1 runs, c2 has not taken its first step
+        await until(lambda: len(backend.results) == 2)
+        await asyncio.sleep(0.05)
+        return backend.results, client.lines
+
+    results, lines = asyncio.run(run())
+    assert sorted(results) == [("act", {"ok": False, "error": "stopped by the user"}),
+                               ("find", {"ok": False, "error": "stopped by the user"})]  # fmt: skip
+    assert lines == []
+
+
+def test_live_keeps_listening_after_a_stop_that_lands_before_the_instant_command_starts():
+    async def run():
+        s, client = mac_session()
+        agent = await live(s, FakeTurns(), ScriptedSTT("next tab", "scroll down"))
+        record, stopping = agent._on_event, []
+
+        async def on_event(ev):
+            if ev.kind == "instant" and not stopping:  # the user's Stop runs just before the tool task
+                stopping.append(asyncio.create_task(s.stop()))
+            await record(ev)
+
+        agent._on_event = on_event
+        await say(agent)
+        await until(lambda: stopping and stopping[0].done())
+        s.ring.push(Frame(jpeg("gray"), 1280, 800, s.clock.now(), meta={"display": 0}))  # a frame after Stop
+        await say(agent)
+        await until(lambda: client.lines)
+        await agent.close()
+        return client.lines
+
+    assert asyncio.run(run()) == ["scroll 640 400 0 360"]
+
+
+def test_an_instant_command_that_never_answers_does_not_stop_live_from_listening(monkeypatch):
+    monkeypatch.setattr("cantata.live.transcript.ANSWER_WAIT_S", 0.05)
+
+    async def run():
+        turns = FakeTurns([])
+        backend = transcript_backend(turns, Config(), stt=ScriptedSTT("next tab", "fill in the form"))
+        await backend.connect("prompt", TOOLS)
+        for i in range(0, len(SAID) * 2, 4800):
+            await backend.send_audio((SAID * 2)[i : i + 4800], 24000)
+        while (ev := await asyncio.wait_for(backend.q.get(), 3)).kind != "turn_complete":
+            if ev.kind == "instant" and ev.args["text"] == "fill in the form":  # the first one is never answered
+                await backend.send_tool_result(ev.call_id, ev.name, {"ok": True, "matched": False})
+        await backend.close()
+        return turns.texts
+
+    assert asyncio.run(run()) == ["fill in the form"]
+
+
+def test_provider_turns_end_with_an_error_when_a_result_never_comes(monkeypatch):
+    monkeypatch.setattr("cantata.live.transcript.ANSWER_WAIT_S", 0.05)
+    turns = opened(ScriptedProvider("act: press tab"))
+
+    async def run():
+        async with asyncio.timeout(3):
+            return [ev.kind async for ev in turns.turn("go to the next field", frame(1))]  # nobody answers
+
+    with pytest.raises(ProviderError, match="no result for act"):
+        asyncio.run(run())

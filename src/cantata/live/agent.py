@@ -264,6 +264,7 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
+        self._replies: set[asyncio.Task] = set()  # tool results on their way to the backend
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
@@ -390,12 +391,16 @@ class LiveAgent:
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
 
-            def _done(task: asyncio.Task, cid: str = ev.call_id) -> None:
+            def _done(task: asyncio.Task, ev: LiveEvent = ev) -> None:
                 self.tasks.discard(task)
-                if cid:
-                    self._cancelled_calls.discard(cid)
-                    if self._tool_tasks.get(cid) is task:
-                        self._tool_tasks.pop(cid, None)
+                gone = ev.call_id in self._cancelled_calls  # tool_cancel: the model's turn is gone
+                if ev.call_id:
+                    self._cancelled_calls.discard(ev.call_id)
+                    if self._tool_tasks.get(ev.call_id) is task:
+                        self._tool_tasks.pop(ev.call_id, None)
+                if task.cancelled() and not gone and not self.closed:
+                    # Stopped, perhaps before the task took its first step: the call still gets its answer.
+                    self._answer(ev, {"ok": False, "error": STOPPED})
 
             t.add_done_callback(_done)
         elif ev.kind == "tool_cancel":
@@ -450,13 +455,6 @@ class LiveAgent:
         handler = self.tool_instant if ev.kind == "instant" else tools.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
-        except asyncio.CancelledError:
-            if ev.call_id in self._cancelled_calls:
-                self._cancelled_calls.discard(ev.call_id)
-                raise
-            result = {"ok": False, "error": STOPPED}
-            await self._reply(ev, result)
-            raise
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
@@ -473,7 +471,12 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
-        await self._reply(ev, result)
+        try:
+            await asyncio.shield(self._answer(ev, result))
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()  # stopped while the result goes out: it still goes out, once
 
     async def _await_effect(self, ev: LiveEvent, acked: float) -> None:
         """Hold an act result until the screen changed after the last line's acknowledgement and
@@ -492,6 +495,13 @@ class LiveAgent:
             task = asyncio.current_task()
             if task is not None:
                 task.uncancel()  # stopped after the lines ran: the result still says what ran
+
+    def _answer(self, ev: LiveEvent, result: dict) -> asyncio.Task:
+        """Send a tool result in a task of its own, kept until it is sent: a Stop cannot cut it off."""
+        task = asyncio.ensure_future(self._reply(ev, result))
+        self._replies.add(task)
+        task.add_done_callback(self._replies.discard)
+        return task
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         try:

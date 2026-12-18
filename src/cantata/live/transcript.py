@@ -41,6 +41,7 @@ TRANSCRIPT_PREAMBLE = (
     "current screen. Lines that start with [Cantata note] come from Cantata, not from the user.\n\n"
 )
 NOTE = "[Cantata note]"
+ANSWER_WAIT_S = 120.0  # at most for a tool's answer from LiveAgent: a confirmation alone waits 60 s
 RAN_NOTES = 6  # notes on instant commands the next model turn carries, newest
 FORWARDED = {"tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
 
@@ -224,6 +225,9 @@ class TranscriptLiveBackend:
             log(f"utterance {n}: held for turn {self._turns}")
             return
         result = await self._run_instant(text)
+        if result is None:
+            log(f"utterance {n}: no answer from the instant command in {ANSWER_WAIT_S:.0f} s")
+            return  # it may still run: never also hand it to the model
         kind = str(result.get("kind") or "")
         if result.get("matched") and result.get("ok"):
             log(f"utterance {n}: instant hit ({kind})")
@@ -242,15 +246,18 @@ class TranscriptLiveBackend:
         else:
             self._start_turn(said, u.speech_end_t)
 
-    async def _run_instant(self, text: str) -> dict:
-        """Ask LiveAgent to run `text` as an instant command; its result comes back through send_tool_result."""
+    async def _run_instant(self, text: str) -> dict | None:
+        """Ask LiveAgent to run `text` as an instant command; its result comes back through
+        send_tool_result. None when no answer came within ANSWER_WAIT_S."""
         self._instants += 1
         call_id = f"instant_{self._instants}"
         future = asyncio.get_running_loop().create_future()
         self._instant[call_id] = future
         try:
             self.q.put_nowait(LiveEvent("instant", call_id=call_id, name="instant", args={"text": text}))
-            return await future
+            return await asyncio.wait_for(future, ANSWER_WAIT_S)
+        except TimeoutError:
+            return None
         finally:
             self._instant.pop(call_id, None)
 
@@ -449,7 +456,9 @@ class ProviderTurns:
                     self._waiting[call_id] = future
                     try:
                         yield LiveEvent("tool_call", call_id=call_id, name=kind, args=args)
-                        result, after, note = await future
+                        result, after, note = await asyncio.wait_for(future, ANSWER_WAIT_S)
+                    except TimeoutError:
+                        raise ProviderError(f"no result for {kind} in {ANSWER_WAIT_S:.0f} s") from None
                     finally:
                         self._waiting.pop(call_id, None)
                     frame = after or frame
