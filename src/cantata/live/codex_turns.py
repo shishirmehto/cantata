@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
@@ -195,6 +196,7 @@ class CodexTurns:
         notes = self._notes = []
         outcome = "not finished"
         thread: CodexThread | None = None
+        starting: asyncio.Future | None = None  # the turn/start request
         turn_id = ""
         finished = False  # Codex completed the turn: nothing to interrupt
         self._stopped = False
@@ -214,8 +216,9 @@ class CodexTurns:
             params: dict[str, Any] = {"threadId": thread.id, "input": items}
             if self.effort:
                 params["effort"] = self.effort
-            turn = await self.client.request("turn/start", params)
-            turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
+            # Shielded: Stop while Codex starts the turn still learns its id, to interrupt it (finally).
+            starting = asyncio.ensure_future(self.client.request("turn/start", params))
+            turn_id = turn_id_of(await asyncio.shield(starting))
             if not turn_id:
                 raise ProviderError("Codex turn/start returned no turn id")
             thread.requests += 1
@@ -272,6 +275,9 @@ class CodexTurns:
                         raise failure("Codex turn failed", t.get("error"))
                     outcome = str(t.get("status") or "completed")
                     return
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = STOPPED  # the backend ends a turn early only for Stop or close
+            raise
         finally:
             self.running = False
             for call_id in [c for c, req in self._pending.items() if turn_of(req) == turn_id]:
@@ -280,6 +286,8 @@ class CodexTurns:
                 thread.clean = False
                 if turn_id:
                     fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
+                elif starting is not None and not starting.done():
+                    starting.add_done_callback(partial(self._interrupt_named, thread.id))
             if "".join(said).strip():
                 steps.append(f"wrote {json.dumps(''.join(said).strip()[:100], ensure_ascii=False)}")
             remember(self.history, text, notes, steps, outcome)
@@ -300,6 +308,11 @@ class CodexTurns:
             self._stopped = True
             self._thread.queue.put_nowait(WAKE)
         await self.client.reply(req, {"success": bool(result.get("ok", True)), "contentItems": items})
+
+    def _interrupt_named(self, thread_id: str, starting: asyncio.Future) -> None:
+        """turn/start answered after its request ended: interrupt the turn it names."""
+        if not starting.cancelled() and starting.exception() is None and (turn_id := turn_id_of(starting.result())):
+            fire(self.client, "turn/interrupt", {"threadId": thread_id, "turnId": turn_id})  # type: ignore[arg-type]
 
     async def _restart(self) -> None:
         """Codex stopped (it crashed, or was updated): start it again, as the chatgpt: planner does on
@@ -430,6 +443,11 @@ class CodexTurns:
         if not (n["inputTokens"] or n["outputTokens"]):
             return None
         return LiveEvent("usage", usage=Usage(in_text=n["inputTokens"], out_text=n["outputTokens"]))
+
+
+def turn_id_of(started: Any) -> str:
+    """The turn id in a turn/start answer; "" when it names none."""
+    return str(((started or {}).get("turn") or {}).get("id") or "")
 
 
 def turn_of(msg: dict) -> str:

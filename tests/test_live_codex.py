@@ -8,7 +8,7 @@ import json
 from contextlib import aclosing
 
 import pytest
-from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, until
+from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, take_input, until
 from test_protocol_spec import errors as schema_errors
 
 import cantata.live
@@ -61,6 +61,7 @@ class FakeCodex:
         self.unsubscribed: list[str] = []
         self.failing_starts = 0  # thread/starts still to refuse
         self.start_gate: asyncio.Event | None = None  # set: thread/start answers once it opens
+        self.turn_gate: asyncio.Event | None = None  # set: turn/start answers once it opens
         self._answered: dict[int, asyncio.Event] = {}
         self._threads = self._turns = 0
         self._ids = 100
@@ -78,6 +79,8 @@ class FakeCodex:
         if method == "turn/start":
             self._turns += 1
             turn_id = f"tu_{self._turns}"
+            if self.turn_gate is not None:
+                await self.turn_gate.wait()
             script = self.scripts.pop(0) if self.scripts else [completed()]
             asyncio.get_running_loop().create_task(self._play(params["threadId"], turn_id, script))
             return {"turn": {"id": turn_id}}
@@ -272,6 +275,31 @@ def test_speech_during_a_turn_reaches_codex_with_the_next_tool_result_and_never_
     assert codex.sent("turn/steer") == [] and codex.sent("turn/interrupt") == []
 
 
+def test_the_user_taking_the_mouse_mid_act_ends_the_request_and_nothing_more_acts():
+    codex = FakeCodex([call("act", {"lines": ["press tab"]}), call("act", {"lines": ["press down"]}), completed()])
+
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        turns = CodexTurns(client=codex)
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the form")), None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        await say(agent)
+        await until(lambda: "press tab" in client.lines)
+        await take_input(s)
+        await until(lambda: not agent.backend.running)
+        live = s.live is agent
+        await agent.close()
+        return live, client.lines, turns.history
+
+    live, lines, history = asyncio.run(run())
+    assert live and lines == ["press tab"]
+    assert tool_replies(codex) == [codex_turns.STOPPED_REPLY]  # Stop ended the turn before the act answered
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert history == [("fill in the form", 'stopped by the user: act {"lines": ["press tab"]}')]
+
+
 def test_a_tool_result_stopped_by_the_user_ends_the_request():
     codex = FakeCodex([call("act", {"lines": ["press tab"]}), call("act", {"lines": ["press down"]}), completed()])
 
@@ -284,6 +312,25 @@ def test_a_tool_result_stopped_by_the_user_ends_the_request():
     assert [e.args for e in events if e.kind == "tool_call"] == [{"lines": ["press tab"]}]
     assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
     assert turns.history == [("fill in the form", 'stopped by the user: act {"lines": ["press tab"]}')]
+
+
+def test_stop_while_codex_starts_the_turn_still_interrupts_it_once_it_is_named():
+    codex = FakeCodex([call("act", {"lines": ["press tab"]}), completed()])
+    codex.turn_gate = asyncio.Event()
+
+    async def run():
+        turns = await opened(codex)
+        request = asyncio.create_task(drive(turns, "fill in the form", frame(1)))
+        await until(lambda: codex.sent("turn/start"))
+        request.cancel()  # the user pressed Stop
+        await asyncio.gather(request, return_exceptions=True)
+        codex.turn_gate.set()  # Codex names the turn only now
+        await until(lambda: codex.sent("turn/interrupt"))
+        return turns
+
+    turns = asyncio.run(run())
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert turns.history == [("fill in the form", "stopped by the user")]
 
 
 def test_a_request_stops_at_its_tool_call_cap_and_both_the_user_and_the_model_hear_why():
