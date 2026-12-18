@@ -5,7 +5,7 @@ import pytest
 from cantata.config import Config
 from cantata.providers import get_provider
 from cantata.providers.auto import AutoProvider, RouteAgain, task_kind
-from cantata.providers.base import Message, ProviderError
+from cantata.providers.base import Message, PlanLimit, ProviderError
 
 MSGS = [Message("system", "sys"), Message("user", "Task: do it")]
 KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
@@ -293,3 +293,26 @@ def _brain(p, max_turns=2):
         printer=lambda msg: None,
     )
     return brain, backend
+
+
+def test_a_plan_at_its_limit_sits_out_far_longer_than_an_error():
+    t = [0.0]
+    chatgpt = Scripted("chatgpt:", fail=PlanLimit("Your ChatGPT plan has reached its usage limit"))
+    claude = Scripted("claude-code:", text=("press cmd+t\n",))
+    p = auto(chatgpt, claude, now=lambda: t[0])
+    assert p.route("run the unit tests in the terminal") == "chatgpt:"  # code tasks prefer the ChatGPT plan
+    assert collect(p) == "press cmd+t\n"  # the same turn went to Claude Code
+    t[0] = 600.0  # an HTTP error would have cooled down by now; a plan limit has not
+    assert p.route("run the unit tests in the terminal") == "claude-code:"
+    t[0] = 1801.0
+    assert p.route("run the unit tests in the terminal") == "chatgpt:"
+
+
+def test_reports_the_model_the_member_says_served_the_turn():
+    member = Scripted("claude-code:")
+    member.served_model = "claude-haiku-5-5"
+    p = auto(member)
+    p.route("open Safari")
+    collect(p)
+    assert p.served_model == "claude-haiku-5-5"
+    assert auto(Scripted("openai:gpt-6-luna")).served_model == ""

@@ -9,7 +9,7 @@ read-only, never-approve, ephemeral, with exactly one dynamic tool.
 Environment:
   CODEX_STUB_LOG    JSONL file: argv and every message received
   CODEX_STUB_LINES  JSON list of turns, each a list of command lines (the last repeats)
-  CODEX_STUB_MODE   lines (default) | text | shell | hang | signed-out | api-key | no-shell-feature |
+  CODEX_STUB_MODE   lines (default) | text | shell | hang | usage-limit | signed-out | api-key | no-shell-feature |
                     mcp-list-fails | mcp-list-garbage | mcp-still-on | mcp-status-unsupported
 """
 
@@ -201,6 +201,16 @@ def serve():
                 }
             )
             if MODE == "hang":
+                continue
+            if MODE == "usage-limit":  # the ChatGPT plan refuses the turn, as Codex 0.178 reports it
+                err = {
+                    "message": "You've hit your usage limit. Try again at 3:45 PM.",
+                    "codexErrorInfo": "usageLimitExceeded",
+                    "additionalDetails": None,
+                }
+                out({"method": "error", "params": {**base, "error": err, "willRetry": False}})
+                turn_failed = {"id": turn, "status": "failed", "error": err, "items": []}
+                out({"method": "turn/completed", "params": {"threadId": tid, "turn": turn_failed}})
                 continue
             if MODE == "shell":
                 out(

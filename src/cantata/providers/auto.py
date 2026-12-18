@@ -14,8 +14,11 @@ vendor order:
 Fallback: when a model fails before it writes anything (an HTTP error, a rate
 limit, Codex signed out), the same turn goes to the next model that writes
 coordinates in the same space, and the failed one sits out `COOLDOWN_S`. A
-model that fails after it started writing is not retried: its lines may
-already have run.
+plan that reached its usage limit (PlanLimit: the ChatGPT plan through Codex,
+the Claude plan through Claude Code) sits out `PLAN_LIMIT_COOLDOWN_S`, so the
+next tasks go straight to the next model instead of failing first. A model
+that fails after it started writing is not retried: its lines may already
+have run.
 
 Coordinate space: the brain asks `route(task)` at the start of every turn and
 reads `coordinate_space` after it, so the system prompt always matches the
@@ -29,9 +32,10 @@ import time
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from ..config import split_spec
-from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, PlanLimit, Provider, ProviderError, StreamTiming, ToolSpec
 
 COOLDOWN_S = 120.0
+PLAN_LIMIT_COOLDOWN_S = 1800.0  # a plan limit lasts hours; try that plan again after this
 COOLING: dict[str, float] = {}  # spec -> monotonic time its cooldown ends
 
 KINDS = ("quick", "code", "write", "general")
@@ -159,6 +163,12 @@ class AutoProvider:
     def coordinate_space(self) -> str:
         return self._space(self._picked) or "pixels"
 
+    @property
+    def served_model(self) -> str:
+        """The model that answered the last turn, as its vendor reports it; "" when unknown."""
+        member = self._built.get(self._picked)
+        return str(getattr(member, "served_model", "") or "")
+
     def _member(self, spec: str) -> Provider:
         p = self._built.get(spec)
         if p is None:
@@ -176,8 +186,8 @@ class AutoProvider:
             self._cool(spec)
             return None
 
-    def _cool(self, spec: str) -> None:
-        self._cool_until[spec] = self._clock() + self.cooldown_s
+    def _cool(self, spec: str, seconds: float | None = None) -> None:
+        self._cool_until[spec] = self._clock() + (self.cooldown_s if seconds is None else seconds)
 
     def _cooling(self, spec: str) -> bool:
         return self._cool_until.get(spec, 0.0) > self._clock()
@@ -228,7 +238,7 @@ class AutoProvider:
                 self.timing = getattr(member, "timing", self.timing)
                 return
             except Exception as exc:
-                self._cool(spec)
+                self._cool(spec, PLAN_LIMIT_COOLDOWN_S if isinstance(exc, PlanLimit) else None)
                 if wrote:
                     raise
                 failures.append(f"{spec}: {exc}")
