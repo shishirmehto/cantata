@@ -32,7 +32,7 @@ import wave
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
-from ..providers.base import ProviderError
+from ..providers.base import PlanLimit, ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage, log
@@ -40,6 +40,7 @@ from .speech import RATE as WAV_RATE
 from .speech import Dropped, Segmenter, Started, Utterance
 
 DEFAULT_MODEL = "gpt-6.3-astra"
+PLAN_LIMIT = "usageLimitExceeded"  # CodexErrorInfo for a reached plan limit; rateLimitExceeded is an ordinary error
 GAP_S = 0.3  # quiet between utterances that wait for the same turn
 MAX_QUEUED_S = 60.0  # newest audio kept when many utterances wait for one turn
 
@@ -68,6 +69,16 @@ def wav_data_url(pcm: bytes, rate: int) -> str:
 
 def audio_item(pcm16: bytes) -> dict[str, str]:
     return {"type": "audio", "url": wav_data_url(pcm16, WAV_RATE)}
+
+
+def failure(what: str, error: Any) -> ProviderError:
+    """A Codex TurnError as PlanLimit for a reached ChatGPT plan limit, else ProviderError."""
+    error = error if isinstance(error, dict) else {}
+    message = str(error.get("message") or "unknown")[:200]
+    info = error.get("codexErrorInfo")
+    if info == PLAN_LIMIT or (isinstance(info, dict) and PLAN_LIMIT in info):
+        return PlanLimit(f"ChatGPT plan limit reached. {message}")
+    return ProviderError(f"{what}: {message}")
 
 
 def tool_spec(t: ToolSpec) -> dict[str, Any]:
@@ -110,6 +121,7 @@ class AstraLiveBackend:
         self.frame: Frame | None = None
         self.turn_id = ""
         self._ended = ""  # a turn/completed read while the running turn had no id yet
+        self._failed = ""  # the turn an error notification ended: its failed turn/completed says it again
         self.pending: dict[str, dict] = {}  # call_id -> Codex request awaiting its result
         self.segmenter = Segmenter(self.silence_s)
         self._calls = 0
@@ -371,9 +383,8 @@ class AstraLiveBackend:
                 await self.q.put(LiveEvent("usage", usage=usage))
             elif method == "turn/completed":
                 t = params.get("turn") or {}
-                if t.get("status") == "failed":
-                    err = t.get("error") or {}
-                    await self.q.put(LiveEvent("error", text=f"Codex turn failed: {err.get('message') or 'unknown'}"))
+                if t.get("status") == "failed" and str(t.get("id") or "") != self._failed:
+                    await self.q.put(error_event(failure("Codex turn failed", t.get("error"))))
                 current = str(t.get("id") or "") == self.turn_id
                 if self.running and not self.turn_id:
                     self._ended = str(t.get("id") or "")
@@ -384,9 +395,14 @@ class AstraLiveBackend:
                     self._wake.set()  # one new turn carries what waited
                 await self.q.put(LiveEvent("turn_complete"))
             elif method == "error" and not params.get("willRetry"):
-                err = params.get("error") or {}
-                await self.q.put(LiveEvent("error", text=f"Codex error: {err.get('message') or 'unknown'}"))
+                self._failed = str(params.get("turnId") or "")
+                await self.q.put(error_event(failure("Codex error", params.get("error"))))
         await self.q.put(LiveEvent("closed"))
+
+
+def error_event(exc: ProviderError) -> LiveEvent:
+    """The error for LiveAgent: a reached plan limit goes to the app as one (plan_limit)."""
+    return LiveEvent("error", name="plan_limit" if isinstance(exc, PlanLimit) else "", text=str(exc))
 
 
 def hears_audio(model: str) -> bool:

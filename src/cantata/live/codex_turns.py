@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
-from ..providers.base import PlanLimit, ProviderError
+from ..providers.base import ProviderError
 from ..providers.chatgpt import (
     ALLOWED_ITEMS,
     INSTALL_HINT,
@@ -40,7 +40,7 @@ from ..providers.chatgpt import (
 )
 from ..types import Frame, ToolSpec
 from .agent import STOPPED
-from .astra import tool_spec
+from .astra import failure, tool_spec
 from .base import LiveEvent, Usage, log
 from .transcript import TranscriptLiveBackend, recap, remember, transcript_backend
 
@@ -64,7 +64,6 @@ MAX_CALLS = 12
 # it at the next tool boundary). Longer delays every instant command ("next tab") by the
 # difference. 700 ms is what Astra waits, so a request ends at the same point on either path.
 SILENCE_MS = 700
-PLAN_LIMIT = "usageLimitExceeded"  # CodexErrorInfo for a reached plan limit; rateLimitExceeded is an ordinary error
 
 PREAMBLE = (
     "You are running inside Cantata through the Codex CLI, as its Live mode. Use only the tools listed here. "
@@ -452,16 +451,6 @@ def arguments(raw: Any) -> dict:
 
 def number(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
-def failure(what: str, error: Any) -> ProviderError:
-    """PlanLimit for a reached ChatGPT plan limit, else ProviderError."""
-    error = error if isinstance(error, dict) else {}
-    message = str(error.get("message") or "unknown")[:200]
-    info = error.get("codexErrorInfo")
-    if info == PLAN_LIMIT or (isinstance(info, dict) and PLAN_LIMIT in info):
-        return PlanLimit(f"ChatGPT plan limit reached. {message}")
-    return ProviderError(f"{what}: {message}")
 
 
 def capped_reply(n: int) -> dict:

@@ -11,7 +11,9 @@ import struct
 import time
 import wave
 
-from cantata.live import TOOLS, make_backend
+from test_live_transcript import mac_session, until
+
+from cantata.live import TOOLS, LiveAgent, make_backend
 from cantata.live.astra import AstraLiveBackend
 from cantata.providers.base import ProviderError
 from cantata.types import Frame
@@ -698,3 +700,41 @@ def test_an_act_with_no_visible_effect_answers_within_the_bound():
     request, result, acks, shown = act_on_astra(live_act, lines=("press cmd+c",))
     assert result["success"] is True
     assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang
+
+
+# ------------------------------------------------------------------ what the user is told
+def frames_sent(client) -> list:
+    """Record what the brain sends the app."""
+    sent = []
+    send = client.send
+    client.send = lambda msg: sent.append(msg) or send(msg)
+    return sent
+
+
+def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
+    limit = {"message": "You've hit your usage limit. Try again at 5:40 PM.", "codexErrorInfo": "usageLimitExceeded"}
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("open a new tab")
+        tid = b.turn_id
+        await codex.queue.put({"method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": tid, "delta": "On it"}})  # fmt: skip
+        await codex.queue.put({"method": "error", "params": {"threadId": "th_1", "turnId": tid, "error": limit, "willRetry": False}})  # fmt: skip
+        await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": tid, "status": "failed", "error": limit}}})  # fmt: skip
+        await until(
+            lambda: any('"final": true' in m for m in sent if isinstance(m, str))
+        )  # the turn's end reached the app
+        errors = list(agent.metrics.errors)
+        await agent.close()
+        return errors, [json.loads(m) for m in sent if isinstance(m, str)]
+
+    errors, frames = asyncio.run(run())
+    text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
+    assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
+    assert errors == [text]
