@@ -782,3 +782,45 @@ def test_an_instant_command_still_on_its_way_to_live_at_stop_never_runs():
         return turns.texts, client.lines
 
     assert asyncio.run(run()) == ([], ["scroll 640 400 0 360"])
+
+
+def test_act_and_draw_tell_the_model_which_lines_past_the_limit_did_not_run():
+    async def run():
+        s, client = mac_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        act = await agent.tool_act([f"press {k}" for k in "abcdefghijklmn"])
+        acted = list(client.lines)
+        draw = await agent.tool_draw([f"circle {100 + 10 * k} 100 20" for k in range(14)])
+        return act, acted, draw, client.lines[len(acted) :]
+
+    act, acted, draw, drawn = asyncio.run(run())
+    assert acted == [f"press {k}" for k in "abcdefghijkl"]
+    assert (act["ok"], len(act["done"])) == (False, 12)
+    assert act["error"] == "act runs at most 12 lines per call; these 2 did not run: press m; press n"
+    assert len(drawn) == 12 and (draw["ok"], len(draw["done"])) == (False, 12)
+    assert draw["error"] == (
+        "draw runs at most 12 lines per call; these 2 did not run: circle 220 100 20; circle 230 100 20"
+    )
+
+
+def test_the_text_model_learns_which_act_lines_past_the_limit_did_not_run():
+    async def run():
+        s, client = mac_session()
+        lines = [f'type "row {k} of the quarterly report"' for k in range(14)]
+        provider = ScriptedProvider("\n".join(f"act: {line}" for line in lines), "done")
+        turns = ProviderTurns(provider, name="chatgpt-live:gpt-6.1-terra")
+        agent = LiveAgent(
+            s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the report rows")), None, None
+        )
+        s.live = agent
+        await agent.start()
+        await say(agent)
+        await until(lambda: turns.history)
+        await agent.close()
+        return provider.calls[1][0][1].content
+
+    step_two = asyncio.run(run())
+    assert (
+        'these 2 did not run: type \\"row 12 of the quarterly report\\"; type \\"row 13 of the quarterly report\\""'
+        in step_two
+    )

@@ -113,6 +113,7 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
 STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
+MAX_LINES = 12  # an act or draw call runs at most this many lines; the result names the rest
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
 # Once the screen changed, the result still waits until this long after the action: the first change is often
 # only the pointer, and an app answers in ~0.17 s (median) plus up to one 0.25 s capture interval (4 fps).
@@ -202,6 +203,11 @@ def _trailing_group(text: str) -> str | None:
             if depth == 0:
                 return text[i + 1 : -1]
     return None
+
+
+def not_run(tool: str, rest: list[str]) -> str:
+    """The error for lines past MAX_LINES: the model plans them again, never assumes they ran."""
+    return f"{tool} runs at most {MAX_LINES} lines per call; these {len(rest)} did not run: " + "; ".join(rest)[:300]
 
 
 def act_failed(status: str) -> bool:
@@ -590,7 +596,7 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
-            for line in lines[:12]:
+            for line in lines[:MAX_LINES]:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}
@@ -600,6 +606,8 @@ class LiveAgent:
                 self.last_act_t = self.s.clock.now()
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
+        if len(lines) > MAX_LINES:
+            return {"ok": False, "done": done, "error": not_run("act", lines[MAX_LINES:])}
         return {"ok": True, "done": done}
 
     async def tool_instant(self, text: str = "") -> dict:
@@ -618,7 +626,7 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         frame = self.s.ring.newest()
         ready: list[str] = []
-        for line in lines[:12]:
+        for line in lines[:MAX_LINES]:
             line = line.strip()
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
@@ -635,6 +643,8 @@ class LiveAgent:
             ready.append(p.raw)
         async with self.act_lock:
             out = await self.s.live_act(ready)
+        if len(lines) > MAX_LINES:
+            return {"ok": False, "done": out, "error": not_run("draw", lines[MAX_LINES:])}
         return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
 
     async def tool_check(self, question: str = "") -> dict:

@@ -404,6 +404,7 @@ TASK_OPS = {"delegate", "add", "status", "stop"}
 HISTORY_ENTRIES = 6
 HISTORY_CHARS = 1500
 STEP_LINES = 20  # this request's calls and results shown to the model
+RESULT_CHARS = 600  # of each result shown to the model: enough for an error naming lines that did not run
 _BULLET = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
 _CALL = re.compile(r"^([a-z]+)\s*:\s*(.*)$", re.I)
 _DONE = re.compile(r"^done\b", re.I)
@@ -454,6 +455,12 @@ def call_text(kind: str, args: dict) -> str:
     if kind == "task":
         return f"task: {args['op']} {args['text']}".rstrip()
     return f"{kind}: {next(iter(args.values()))}"
+
+
+def result_text(result: dict) -> str:
+    """A tool result as the model reads it: ok and error first, so the cut never hides why it failed."""
+    first = {key: result[key] for key in ("ok", "error") if key in result}
+    return json.dumps({**first, **result}, default=str)[:RESULT_CHARS]
 
 
 class ProviderTurns:
@@ -530,7 +537,7 @@ class ProviderTurns:
                     finally:
                         self._waiting.pop(call_id, None)
                     frame = after or frame
-                    steps.append(f"{call_text(kind, args)} -> {json.dumps(result, default=str)[:300]}")
+                    steps.append(f"{call_text(kind, args)} -> {result_text(result)}")
                     if note:
                         notes.append(note)
                         heard = True
