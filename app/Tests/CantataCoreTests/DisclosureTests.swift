@@ -118,6 +118,14 @@ import Testing
                                     liveOn: true, openAIKey: false).contains("to Anthropic and Google,"))
     }
 
+    /// Live on the Claude plan sends screenshots and transcripts to Anthropic
+    /// through Claude Code: Anthropic is named whenever it is on.
+    @Test func claudePlanLiveNamesAnthropic() {
+        #expect(Disclosure.company(vendor: "claude-code-live") == "Anthropic" && Disclosure.company(vendor: "claude-live") == "Anthropic")
+        #expect(Disclosure.recipients(provider: ChatGPTPlan.providerName, liveProvider: "claude-code-live:claude-haiku-5-5",
+                                      openAIKey: false) == ["OpenAI", "Anthropic"])
+    }
+
     /// The ChatGPT plan sends screenshots to OpenAI through the Codex CLI, with
     /// no OpenAI key saved: it must never read as "stays on this Mac".
     @Test func chatGPTPlanNamesOpenAIWithoutAKey() {
