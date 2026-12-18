@@ -116,6 +116,7 @@ class CodexTurns:
         self._requests = 0
         self._calls = 0
         self._pending: dict[str, dict] = {}  # call_id -> the item/tool/call request it answers
+        self._notes: list[str] = []  # what the user said while the running request ran
 
     # ------------------------------------------------------------- lifecycle
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -186,6 +187,7 @@ class CodexTurns:
             params["effort"] = self.effort
         steps: list[str] = []
         said: list[str] = []
+        notes = self._notes = []
         outcome = "not finished"
         turn_id = ""
         self.running = True
@@ -253,7 +255,7 @@ class CodexTurns:
                     fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
             if "".join(said).strip():
                 steps.append(f"wrote {json.dumps(''.join(said).strip()[:100], ensure_ascii=False)}")
-            remember(self.history, text, [], steps, outcome)
+            remember(self.history, text, notes, steps, outcome)
 
     async def tool_result(self, call_id: str, name: str, result: dict, frame: Frame | None, note: str = "") -> None:
         req = self._pending.pop(call_id, None)
@@ -261,6 +263,7 @@ class CodexTurns:
             return
         items = [{"type": "inputText", "text": json.dumps(result, default=str)[:4000]}]
         if note:
+            self._notes.append(note)  # a later thread's recap keeps it
             items.append({"type": "inputText", "text": f"{SAID_MORE}\n{note}"})
         if frame is not None:
             items.append({"type": "inputImage", "imageUrl": frame.data_url()})

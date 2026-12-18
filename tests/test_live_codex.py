@@ -303,6 +303,24 @@ def test_requests_share_a_thread_until_its_token_total_passes_the_budget_then_a_
     )
 
 
+def test_a_new_thread_recaps_what_the_user_said_while_an_earlier_request_ran():
+    codex = FakeCodex([call("act", {"lines": ["press cmd+o"]}), completed()], [completed()])
+
+    async def run():
+        turns = await opened(codex, budget=0)
+        answer = lambda name, args: ({"ok": True}, frame(2), "no wait, the March report")  # noqa: E731
+        await drive(turns, "open the April report", frame(1), answer)
+        await drive(turns, "print it", frame(3))
+
+    asyncio.run(run())
+    assert codex.sent("turn/start")[1]["input"][1]["text"] == (
+        "Cantata Live, request 2.\n"
+        "Earlier requests, oldest first:\n"
+        '- "open the April report / no wait, the March report" -> completed: act {"lines": ["press cmd+o"]}\n'
+        "\nWhat the user said (transcribed on the Mac):\nprint it\n\nThe image is the current screen."
+    )
+
+
 def test_a_zero_budget_starts_a_fresh_thread_for_every_request():
     codex = FakeCodex()
 
