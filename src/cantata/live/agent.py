@@ -112,6 +112,7 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
 # Once the screen changed, the result still waits until this long after the action: the first change is often
 # only the pointer, and an app answers in ~0.17 s (median) plus up to one 0.25 s capture interval (4 fps).
@@ -444,6 +445,7 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "instant": self.tool_instant,  # internal: from a transcript backend, never offered to a model
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -451,7 +453,7 @@ class LiveAgent:
             if ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
                 raise
-            result = {"ok": False, "error": "stopped by the user"}
+            result = {"ok": False, "error": STOPPED}
             await self._reply(ev, result)
             raise
         except TypeError as exc:
@@ -581,6 +583,13 @@ class LiveAgent:
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
+
+    async def tool_instant(self, text: str = "") -> dict:
+        """Run what the user said as an instant command when it is one (Session.live_instant).
+        A transcript backend asks this before it calls its model."""
+        async with self.act_lock:
+            result = await self.s.live_instant(text)
+        return {"ok": True, "matched": False} if result is None else result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
