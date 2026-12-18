@@ -286,6 +286,47 @@ def test_a_tool_result_stopped_by_the_user_ends_the_request():
     assert turns.history == [("fill in the form", 'stopped by the user: act {"lines": ["press tab"]}')]
 
 
+def test_a_request_stops_at_its_tool_call_cap_and_both_the_user_and_the_model_hear_why():
+    codex = FakeCodex([call("act", {"lines": [f"press {key}"]}) for key in ("tab", "down", "up")] + [completed()])
+
+    async def run():
+        s, client = mac_session()
+        sent = []
+        send = client.send
+        client.send = lambda msg: sent.append(msg) or send(msg)
+        turns = CodexTurns(client=codex, max_calls=2)
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=ScriptedSTT("tab through the form")), None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        await say(agent)
+        frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
+        await until(lambda: any(f["type"] == "say" for f in frames()) and not agent.backend.running)
+        await agent.close()
+        return client.lines, turns.history, [f["data"] for f in frames() if f["type"] == "say"]
+
+    lines, history, said = asyncio.run(run())
+    assert lines == ["press tab", "press down"]
+    assert tool_replies(codex)[2] == {
+        "success": False,
+        "contentItems": [
+            {
+                "type": "inputText",
+                "text": "Not run: this request reached 2 tool calls, the most Cantata allows in one request, "
+                "so Cantata stopped it. The user says what comes next.",
+            }
+        ],
+    }
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert said == [{"text": "Cantata stopped this request after 2 steps, the most one request may take. Say what to do next."}]  # fmt: skip
+    assert history == [
+        (
+            "tab through the form",
+            'stopped after 2 tool calls: act {"lines": ["press tab"]}; act {"lines": ["press down"]}',
+        )  # fmt: skip
+    ]
+
+
 # ------------------------------------------------------------------ threads
 def test_requests_share_a_thread_until_its_token_total_passes_the_budget_then_a_new_one_recaps_them():
     codex = FakeCodex(

@@ -64,7 +64,8 @@ class LiveEvent:
           instant command; answered through send_tool_result, never from a model)
 
     model: the backend's served model changed (text). error: name "plan_limit" when the
-    plan's usage limit was reached, with text the user sees.
+    plan's usage limit was reached, with text the user sees; name "notice" when Cantata
+    stopped what the user asked for, with text the user is shown as an answer (say).
     """
 
     kind: str

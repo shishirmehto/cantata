@@ -53,6 +53,12 @@ DEFAULT_MODEL = "gpt-6.1-terra"
 # and the next request about 40k more. A thread so serves about two requests: a follow-up ("then
 # the second one") still sees the request before it, and no call resends older screenshots.
 TOKEN_BUDGET = 40_000
+# The most tool calls one request may make. ProviderTurns stops a request after 8 model steps, each of
+# which may carry several calls; Codex mostly makes one call per model call, so 12 is about the same
+# amount of work. Each call adds a screenshot to the thread and every later call resends it, so a
+# request's tokens grow with the square of its calls: at the estimates above, 12 calls in a new
+# thread total about 110k tokens, most of them cached. Past the cap Cantata stops the request.
+MAX_CALLS = 12
 # An utterance ends after this much quiet. Shorter splits a request at a pause mid-sentence; the
 # first part then reaches the model alone and can act on half a request (held speech only reaches
 # it at the next tool boundary). Longer delays every instant command ("next tab") by the
@@ -70,6 +76,7 @@ SAID_MORE = (
 )
 STOPPED_REPLY = {"success": False, "contentItems": [{"type": "inputText", "text": "Stopped: this turn is no longer running."}]}  # fmt: skip
 WAKE: dict = {}  # put on a thread's queue so its turn sees that the user stopped it
+CAPPED = "Cantata stopped this request after {n} steps, the most one request may take. Say what to do next."
 
 
 @dataclass
@@ -96,6 +103,7 @@ class CodexTurns:
         workdir: str | None = None,
         effort: str = "low",
         budget: int = TOKEN_BUDGET,
+        max_calls: int = MAX_CALLS,
         argv: list[str] | None = None,
         client: CodexClient | None = None,
     ):
@@ -105,6 +113,7 @@ class CodexTurns:
         self.workdir = workdir
         self.effort = effort
         self.budget = budget  # 0: a new thread for every request
+        self.max_calls = max_calls
         self._argv = argv
         self.client = client
         self.served_model = ""
@@ -227,6 +236,12 @@ class CodexTurns:
                     continue
                 if "id" in msg:  # a call of an offered tool: _refuse denied every other request
                     tool = params.get("tool")
+                    if len(steps) >= self.max_calls:  # stop the request: tell the model, then the user
+                        await self.client.reply(msg, capped_reply(self.max_calls))
+                        outcome = f"stopped after {self.max_calls} tool calls"
+                        log(f"request {request}: {outcome}")
+                        yield LiveEvent("error", name="notice", text=CAPPED.format(n=self.max_calls))
+                        return
                     self._calls += 1
                     call_id = f"codex_{self._calls}"
                     self._pending[call_id] = msg
@@ -404,6 +419,11 @@ def failure(what: str, error: Any) -> ProviderError:
     if info == PLAN_LIMIT or (isinstance(info, dict) and PLAN_LIMIT in info):
         return PlanLimit(f"ChatGPT plan limit reached. {message}")
     return ProviderError(f"{what}: {message}")
+
+
+def capped_reply(n: int) -> dict:
+    text = f"Not run: this request reached {n} tool calls, the most Cantata allows in one request, so Cantata stopped it. The user says what comes next."  # fmt: skip
+    return {"success": False, "contentItems": [{"type": "inputText", "text": text}]}
 
 
 def fire(client: CodexClient, method: str, params: dict) -> None:

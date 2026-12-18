@@ -463,6 +463,8 @@ class LiveAgent:
             self.metrics.errors.append(ev.text[:200])
             if ev.name == "plan_limit":  # the text names the plan, e.g. "ChatGPT plan limit reached. ..."
                 await s.emit("error", code="plan_limit", message=ev.text[:300])
+            elif ev.name == "notice":  # Cantata stopped something the user asked for: say why
+                await s.emit("say", text=ev.text[:300])
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
