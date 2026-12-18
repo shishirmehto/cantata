@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.base import PlanLimit, ProviderError
-from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
+from ..providers.chatgpt import ALLOWED_ITEMS, ChatGPTProvider, CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage, log
 from .speech import RATE as WAV_RATE
@@ -336,9 +336,9 @@ class AstraLiveBackend:
             except ProviderError:
                 pass
 
-    async def _interrupt(self) -> None:
+    async def _interrupt(self, why: str = "Live closed") -> None:
         if self.running:
-            log(f"interrupted turn {self._turns} (Live closed)")
+            log(f"interrupted turn {self._turns} ({why})")
         for call_id in list(self.pending):
             await self.q.put(LiveEvent("tool_cancel", args={"ids": [call_id]}))
             req = self.pending.pop(call_id)
@@ -349,6 +349,16 @@ class AstraLiveBackend:
         self.running = False
         await self._stop_turn(turn_id)
 
+    async def _refuse(self, what: str, params: dict) -> None:
+        """Codex stepped outside what Cantata allows (the locked-down chatgpt: planner's allowlist):
+        stop the running turn and the turn that did it, and say so."""
+        other = str(params.get("turnId") or "")
+        if other and other != self.turn_id:
+            await self._stop_turn(other)
+        await self._interrupt("outside the allowlist")
+        self._wake.set()  # speech that waited goes out in a new turn
+        await self.q.put(LiveEvent("error", text=f"{what}, which Cantata does not allow; the turn was stopped"))
+
     async def _read(self, queue: asyncio.Queue) -> None:
         """Codex notifications and requests for this thread, as LiveEvents."""
         while (msg := await queue.get()) is not None:
@@ -356,11 +366,15 @@ class AstraLiveBackend:
             params = msg.get("params") or {}
             if "id" in msg:  # a request from Codex
                 live = bool(self.turn_id) and params.get("turnId") == self.turn_id  # turnId is required
-                if method == "item/tool/call" and not live:
+                tool = params.get("tool")
+                if method != "item/tool/call" or tool not in self.tools or params.get("namespace"):
+                    await ChatGPTProvider._deny(self.client, msg)  # type: ignore[arg-type]
+                    await self._refuse(f"Codex asked for {tool or method or 'a tool'}", params)
+                elif not live:
                     # From a turn Live already stopped: never act on it.
                     await self.client.reply(msg, {"success": False, "contentItems": [  # type: ignore[union-attr]
                         {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
-                elif method == "item/tool/call" and params.get("tool") in self.tools and not params.get("namespace"):
+                else:
                     self._calls += 1
                     self._turn_calls += 1
                     call_id = f"astra_{self._calls}"
@@ -373,8 +387,12 @@ class AstraLiveBackend:
                             args = {}
                     await self.q.put(LiveEvent("tool_call", call_id=call_id, name=params["tool"],
                                                args=args if isinstance(args, dict) else {}))  # fmt: skip
-                else:
-                    await self.client.reply(msg, error={"code": -32601, "message": "not supported by Cantata"})  # type: ignore[union-attr]
+            elif method == "item/started":
+                item = params.get("item") or {}
+                kind = item.get("type")
+                offered = item.get("tool") in self.tools and not item.get("namespace")
+                if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and not offered):
+                    await self._refuse(f"Codex started a {kind} step", params)
             elif method == "item/agentMessage/delta":
                 await self.q.put(LiveEvent("transcript_out", text=str(params.get("delta") or "")))
             elif method == "thread/tokenUsage/updated":

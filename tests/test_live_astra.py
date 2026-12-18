@@ -11,6 +11,7 @@ import struct
 import time
 import wave
 
+import pytest
 from test_live_transcript import mac_session, until
 
 from cantata.live import TOOLS, LiveAgent, make_backend
@@ -738,3 +739,44 @@ def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
     text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
     assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
     assert errors == [text]
+
+
+# ------------------------------------------------------------------ safety
+@pytest.mark.parametrize(
+    "msg, replies, error",
+    [
+        (
+            {"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "i1", "command": "ls"}}},
+            [],
+            "Codex started a commandExecution step, which Cantata does not allow; the turn was stopped",
+        ),
+        (
+            {"id": 9, "method": "item/commandExecution/requestApproval", "params": {"itemId": "i1", "command": "ls"}},
+            [{"decision": "cancel"}],
+            "Codex asked for item/commandExecution/requestApproval, which Cantata does not allow; the turn was stopped",
+        ),
+        (
+            {"id": 9, "method": "item/tool/call", "params": {"tool": "shell", "arguments": {"cmd": "ls"}}},
+            [None],  # an error reply: -32601
+            "Codex asked for shell, which Cantata does not allow; the turn was stopped",
+        ),
+    ],
+    ids=["shell", "approval", "call not offered"],
+)
+def test_astra_stops_the_turn_on_anything_outside_the_allowlist(msg, replies, error):
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await b.send_text("list my files")
+        tid = b.turn_id
+        msg["params"].update(threadId="th_1", turnId=tid)
+        await codex.queue.put(msg)
+        ev = await asyncio.wait_for(next_event(b, "error"), 3)
+        return codex, b, tid, ev
+
+    codex, b, tid, ev = asyncio.run(run())
+    assert ev.text == error
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+    assert [result for _, result in codex.replies] == replies
+    assert not b.running
