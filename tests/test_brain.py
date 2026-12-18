@@ -423,3 +423,17 @@ def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
     assert result.status == "stuck" and result.turns == 3
+
+
+def test_the_run_log_names_the_model_that_served_each_turn():
+    events = []
+
+    class Telemetry:
+        def event(self, type_, **fields):
+            events.append((type_, fields))
+
+    brain, provider, _, _ = make('done "ok"\n')
+    provider.served_model = "claude-haiku-5-5"  # what Claude Code or Auto reports after a turn
+    brain.telemetry = Telemetry()
+    asyncio.run(brain.run("test"))
+    assert [f["served_model"] for t, f in events if t == "turn_done"] == ["claude-haiku-5-5"]
