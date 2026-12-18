@@ -25,8 +25,9 @@ from cantata.types import Frame, Message
 class MacClient:
     """The app's side of the socket: answers each computer.commands, failing the lines in `errors`."""
 
-    def __init__(self, errors: dict[str, str] | None = None):
+    def __init__(self, errors: dict[str, str] | None = None, hold: set[str] | None = None):
         self.errors = errors or {}  # verb -> client error
+        self.hold = hold or set()  # lines that never finish: the action is still running
         self.lines: list[str] = []
         self.session: Session | None = None
         self.responds = False  # each line turns the screen white, as an app would respond
@@ -39,6 +40,8 @@ class MacClient:
             return
         for item in ev["data"]["cmds"]:
             self.lines.append(item["line"])
+            if item["line"] in self.hold:
+                continue
             error = self.errors.get(item["line"].split()[0])
             reply = {"ok": False, "error": error} if error else {"ok": True}
             if self.responds:
@@ -52,9 +55,9 @@ def jpeg(color: str = "black", w: int = 1280, h: int = 800) -> bytes:
     return buf.getvalue()
 
 
-def mac_session(errors: dict[str, str] | None = None) -> tuple[Session, MacClient]:
+def mac_session(errors: dict[str, str] | None = None, hold: set[str] | None = None) -> tuple[Session, MacClient]:
     """A session with a connected app in dry-run mode, a screen frame and a pointer from an earlier push to talk."""
-    client = MacClient(errors)
+    client = MacClient(errors, hold)
     s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"), client)
     client.session = s
     s.displays = {0: {"id": 0, "origin": [0, 0], "width_pt": 1280, "height_pt": 800}}
@@ -162,6 +165,13 @@ async def until(cond, timeout: float = 3.0) -> None:
     while not cond():
         assert time.monotonic() < deadline, "timed out"
         await asyncio.sleep(0.01)
+
+
+async def take_input(s: Session) -> None:
+    """The user grabs the mouse or keyboard while an action runs: the app stops it (user priority)
+    and Live stays on. The app keeps sending frames."""
+    await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "user-input", "cmd_ids": [], "released": []}}))  # fmt: skip
+    s.ring.push(Frame(jpeg("white"), 1280, 800, s.clock.now(), meta={"display": 0}))
 
 
 async def say(agent: LiveAgent) -> None:

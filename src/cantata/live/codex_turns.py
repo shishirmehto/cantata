@@ -39,6 +39,7 @@ from ..providers.chatgpt import (
     shared_client,
 )
 from ..types import Frame, ToolSpec
+from .agent import STOPPED
 from .astra import tool_spec
 from .base import LiveEvent, Usage, log
 from .transcript import TranscriptLiveBackend, recap, remember, transcript_backend
@@ -68,6 +69,7 @@ SAID_MORE = (
     "The user said more while you worked (transcribed on the Mac). It may add to, correct, or cancel the request:"
 )
 STOPPED_REPLY = {"success": False, "contentItems": [{"type": "inputText", "text": "Stopped: this turn is no longer running."}]}  # fmt: skip
+WAKE: dict = {}  # put on a thread's queue so its turn sees that the user stopped it
 
 
 @dataclass
@@ -117,6 +119,7 @@ class CodexTurns:
         self._calls = 0
         self._pending: dict[str, dict] = {}  # call_id -> the item/tool/call request it answers
         self._notes: list[str] = []  # what the user said while the running request ran
+        self._stopped = False  # the user stopped one of the running request's tools
 
     # ------------------------------------------------------------- lifecycle
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -190,6 +193,8 @@ class CodexTurns:
         notes = self._notes = []
         outcome = "not finished"
         turn_id = ""
+        finished = False  # Codex completed the turn: nothing to interrupt
+        self._stopped = False
         self.running = True
         try:
             turn = await self.client.request("turn/start", params)
@@ -211,6 +216,11 @@ class CodexTurns:
                     if (other := turn_of(msg)) not in ("", turn_id):  # the turn doing it stops too
                         fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": other})
                     raise refused
+                if self._stopped:  # the request ends here, as in ProviderTurns: nothing more acts
+                    if method == "item/tool/call":
+                        await self.client.reply(msg, STOPPED_REPLY)
+                    outcome = STOPPED
+                    return
                 if turn_of(msg) not in ("", turn_id):  # from an earlier turn: never acted on
                     if method == "item/tool/call":
                         await self.client.reply(msg, STOPPED_REPLY)
@@ -233,6 +243,7 @@ class CodexTurns:
                 elif method == "error" and not params.get("willRetry"):
                     raise failure("Codex error", params.get("error"))
                 elif method == "turn/completed":
+                    finished = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         raise failure("Codex turn failed", t.get("error"))
@@ -242,7 +253,7 @@ class CodexTurns:
             self.running = False
             for call_id in [c for c, req in self._pending.items() if turn_of(req) == turn_id]:
                 await self.client.reply(self._pending.pop(call_id), STOPPED_REPLY)
-            if outcome == "not finished":
+            if not finished:  # stopped, failed, or Live closed: stop Codex too, and retire the thread
                 thread.clean = False
                 if turn_id:
                     fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
@@ -260,6 +271,11 @@ class CodexTurns:
             items.append({"type": "inputText", "text": f"{SAID_MORE}\n{note}"})
         if frame is not None:
             items.append({"type": "inputImage", "imageUrl": frame.data_url()})
+        if result.get("error") == STOPPED and self._thread is not None:
+            # The user stopped this tool (Stop, or took the mouse): end the request. Flagged before
+            # the reply goes out, so a call Codex makes once it has the reply is never acted on.
+            self._stopped = True
+            self._thread.queue.put_nowait(WAKE)
         await self.client.reply(req, {"success": bool(result.get("ok", True)), "contentItems": items})
 
     async def _restart(self) -> None:

@@ -272,6 +272,20 @@ def test_speech_during_a_turn_reaches_codex_with_the_next_tool_result_and_never_
     assert codex.sent("turn/steer") == [] and codex.sent("turn/interrupt") == []
 
 
+def test_a_tool_result_stopped_by_the_user_ends_the_request():
+    codex = FakeCodex([call("act", {"lines": ["press tab"]}), call("act", {"lines": ["press down"]}), completed()])
+
+    async def run():
+        turns = await opened(codex)
+        stopped = lambda name, args: ({"ok": False, "error": "stopped by the user"}, frame(2), "")  # noqa: E731
+        return turns, await drive(turns, "fill in the form", frame(1), stopped)
+
+    turns, events = asyncio.run(run())
+    assert [e.args for e in events if e.kind == "tool_call"] == [{"lines": ["press tab"]}]
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert turns.history == [("fill in the form", 'stopped by the user: act {"lines": ["press tab"]}')]
+
+
 # ------------------------------------------------------------------ threads
 def test_requests_share_a_thread_until_its_token_total_passes_the_budget_then_a_new_one_recaps_them():
     codex = FakeCodex(
