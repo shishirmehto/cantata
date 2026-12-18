@@ -25,13 +25,16 @@ the last voiced sample was fed):
   first action    the first acknowledged line; one before speech end (the
                   model acted mid-sentence) is negative and the row is
                   marked early_action
-  completion      the first `turn_complete` after the first action (after
-                  speech end when nothing acted), and never before the last
-                  line or say. A backend that reports `running` (Astra,
-                  Terra) and has no model turn running completes at its last
-                  line once --settle s pass with no `turn_complete`
-                  ("last_ack": an instant command). A backend that does not
-                  report it waits for `turn_complete` or the timeout.
+  completion      the first `turn_complete` after the last tool call and its
+                  result (after speech end when no tool ran), with no tool
+                  running, and never before the last line or say. OpenAI
+                  Realtime ends a response at each function call, so only a
+                  turn_complete after the last result ends the run. A backend
+                  that reports `running` (Astra, Terra) and has no model turn
+                  running completes at its last line once --settle s pass
+                  with no `turn_complete` ("last_ack": an instant command).
+                  A backend that does not report it waits for `turn_complete`
+                  or the timeout.
 
 Plan usage, ChatGPT specs only and best effort: `account/rateLimits/read`
 before and after each provider block and `account/usage/read` per Codex
@@ -55,7 +58,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -64,6 +67,7 @@ from .commands import Command, parse_line
 from .config import split_spec
 from .decide.base import Answer
 from .live import Found, LiveAgent, LiveEvent, make_backend
+from .live.agent import REF
 from .live.base import resample_pcm16
 from .redact import redact
 from .server.session import Session
@@ -91,15 +95,28 @@ class Phrase:
     instant: `expect` is the lines instant.plan writes for it on the synthetic
     screen with no pointer (macOS keys). A run matches when its acknowledged
     lines parse to the same commands (a scroll: the same direction).
-    model: `expect` is words. An action phrase matches when a line ran and a
-    line or a target it resolved mentions one of them. An `answer` phrase
-    matches when the reply (words, say or drawing) mentions one."""
+    model: `expect` is rules, `verb:word`; the run matches when one
+    acknowledged line meets one rule (see RULE_VERBS). A phrase whose rules
+    are all `say:` is a question: it matches when the reply (words, say or
+    drawing) has one of the words."""
 
     id: str
     text: str
     category: Literal["instant", "model"]
     expect: tuple[str, ...]
-    answer: bool = False
+
+    @property
+    def answer(self) -> bool:
+        return self.category == "model" and all(r.startswith("say:") for r in self.expect)
+
+
+# Model-phrase rules, `verb:word`, each met by one acknowledged line, parsed:
+#   click:W   a click or double click whose @"target" (or find ref) has the whole word W
+#   type:W    a type line whose text has the whole word W;  open:W  the same for open
+#   press:K   a press of chord K (cmd+[ is command+[)
+#   scroll:D  a scroll with D (down or up) as its vertical direction
+#   say:W     the reply in words, say or a drawing has the whole word W
+RULE_VERBS = ("click", "type", "open", "press", "scroll", "say")
 
 
 PHRASES: tuple[Phrase, ...] = (
@@ -111,20 +128,33 @@ PHRASES: tuple[Phrase, ...] = (
     Phrase("open-safari", "open Safari", "instant", ('open "Safari"',)),
     Phrase("zoom-in", "zoom in", "instant", ("press cmd+=",)),
     Phrase("zoom-out", "zoom out", "instant", ("press cmd+-",)),
-    Phrase("click-search", "click the search box", "model", ("search",)),
-    Phrase("second-tab", "switch to the second tab", "model", ("docs", "second", "+2", "control+tab", "ctrl+tab")),
-    Phrase("docs-tab", "click the Docs tab", "model", ("docs",)),
-    Phrase("news-tab", "open the News tab", "model", ("news",)),
-    Phrase("type-hello", "type hello in the search box", "model", ("hello",)),
-    Phrase("search-weather", "search for weather", "model", ("weather",)),
-    Phrase("address-bar", "click the address bar", "model", ("address", "url", "cmd+l")),
+    Phrase("click-search", "click the search box", "model", ("click:search",)),
     Phrase(
-        "whats-on-screen", "what's on my screen", "model", ("inbox", "docs", "news", "search", "example"), answer=True
+        "second-tab",
+        "switch to the second tab",
+        "model",
+        ("click:docs", "click:second", "press:cmd+2", "press:control+tab"),
     ),
-    Phrase("go-back", "go back", "model", ("back", "cmd+[", "cmd+left")),
-    Phrase("close-window", "close this window", "model", ("cmd+w", "close")),
-    Phrase("scroll-bottom", "scroll down to the bottom of the page", "model", ("scroll", "end", "cmd+down")),
-    Phrase("open-claude", "open Claude desktop", "model", ("claude",)),
+    Phrase("docs-tab", "click the Docs tab", "model", ("click:docs",)),
+    Phrase("news-tab", "open the News tab", "model", ("click:news", "press:cmd+3")),
+    Phrase("type-hello", "type hello in the search box", "model", ("type:hello",)),
+    Phrase("search-weather", "search for weather", "model", ("type:weather",)),
+    Phrase("address-bar", "click the address bar", "model", ("click:address", "click:url", "press:cmd+l")),
+    Phrase(
+        "whats-on-screen",
+        "what's on my screen",
+        "model",
+        ("say:inbox", "say:docs", "say:news", "say:search", "say:example"),
+    ),
+    Phrase("go-back", "go back", "model", ("press:cmd+[", "press:cmd+left", "click:back")),
+    Phrase("close-window", "close this window", "model", ("press:cmd+w", "click:close")),
+    Phrase(
+        "scroll-bottom",
+        "scroll down to the bottom of the page",
+        "model",
+        ("scroll:down", "press:end", "press:cmd+down", "press:fn+right"),
+    ),
+    Phrase("open-claude", "open Claude desktop", "model", ("open:claude", "click:claude")),
 )
 
 
@@ -182,16 +212,13 @@ def screen_jpeg(variant: int) -> bytes:
 
 # ------------------------------------------------------------------ stubs
 class StubResolver:
-    """Every @"target" is at one fixed point; nothing reads a real screen.
-    Keeps what it was asked to find: a click on a find ref matches on that."""
+    """Every @"target" is at one fixed point; nothing reads a real screen."""
 
-    def __init__(self, targets: list[str]):
+    def __init__(self):
         self.stats = {"stub": 0}
-        self.targets = targets
 
     async def find(self, target, wait_s: float = 0.0):
         self.stats["stub"] += 1
-        self.targets.append(str(target)[:80])
         return Found(*STUB_POINT, label=str(target)[:80], via="stub", ms=0.0)
 
 
@@ -200,6 +227,12 @@ class YesDecider:
 
     async def decide(self, questions, **kw):
         return [Answer(q.name, q.kind, probability=1.0) for q in questions]
+
+
+class Ack(NamedTuple):
+    t: float
+    line: str  # as acknowledged: @"target" already a point
+    targets: tuple[str, ...]  # what its @"target" or find ref named
 
 
 # Set while LiveAgent.tool_draw runs: its lines reach live_act like actions.
@@ -213,11 +246,13 @@ class Stage:
     def __init__(self, cfg):
         s = self.s = Session(cfg)
         s.platform = "macos"  # instant zoom lines use cmd, as on the user's Mac
-        self.acks: list[tuple[float, str]] = []  # actions only
+        self.acks: list[Ack] = []  # actions only
         self.drawn: list[tuple[float, str]] = []
         self.said: list[tuple[float, str]] = []
-        self.targets: list[str] = []
         self.events: list[tuple[float, LiveEvent]] = []
+        # tool_call, result and turn_complete in the order they happened: clocks can tie (Windows)
+        self.order: list[tuple[str, float]] = []
+        self._targets: tuple[str, ...] = ()  # of the line live_act runs next
         self.variant = 0
         self.push()
         s.live_act = self.live_act
@@ -232,13 +267,30 @@ class Stage:
         self.variant ^= 1
         self.push()
 
-    def attach(self, agent: LiveAgent) -> None:
-        """Tap the agent's events and mark its drawings."""
-        on_event, draw = agent._on_event, agent.tool_draw
+    def attach(self, agent: LiveAgent, backend) -> None:
+        """Tap the agent's events, its tool results, the targets each line
+        names, and mark its drawings."""
+        on_event, draw, resolve, reply = agent._on_event, agent.tool_draw, agent._resolve_line, backend.send_tool_result
 
         async def tap(ev: LiveEvent) -> None:
-            self.events.append((self.s.clock.now(), ev))
+            now = self.s.clock.now()
+            self.events.append((now, ev))
+            if ev.kind in ("tool_call", "turn_complete"):
+                self.order.append((ev.kind, now))
             await on_event(ev)
+
+        async def send_tool_result(*a, **k):
+            self.order.append(("result", self.s.clock.now()))  # before the call: a reply can end the turn inside it
+            return await reply(*a, **k)
+
+        async def resolve_line(line):
+            resolved, err = await resolve(line)
+            named = []
+            for m in REF.finditer(line):
+                found = agent.refs.get(m.group(3)) if m.group(3) else None
+                named.append(m.group(1) or m.group(2) or (found.label if found else ""))
+            self._targets = tuple(n for n in named if n)
+            return resolved, err
 
         async def tool_draw(*a, **k):
             token = DRAWING.set(True)
@@ -247,14 +299,19 @@ class Stage:
             finally:
                 DRAWING.reset(token)
 
-        agent._on_event, agent.tool_draw = tap, tool_draw
+        agent._on_event, agent.tool_draw, agent._resolve_line = tap, tool_draw, resolve_line
+        backend.send_tool_result = send_tool_result
 
     async def live_act(self, lines):
-        into = self.drawn if DRAWING.get() else self.acks
+        drawing = DRAWING.get()
         out = []
         for line in lines:
-            into.append((self.s.clock.now(), line))
+            if drawing:
+                self.drawn.append((self.s.clock.now(), line))
+            else:
+                self.acks.append(Ack(self.s.clock.now(), line, self._targets))
             out.append(f"{line} (ok)")
+        self._targets = ()
         asyncio.get_running_loop().call_later(ACK_FRAME_S, self._changed)
         return out
 
@@ -335,10 +392,18 @@ def same_line(got: str, want: str) -> bool:
 def oracle(phrase: Phrase) -> list[tuple[str, dict]]:
     """The fake backend's answer: what a perfect model would do (offline runs).
     `act` refuses raw coordinates, so a scroll aims at @"page"."""
-    if phrase.answer:
-        return [("say", {"text": f"I see {phrase.expect[0]}"})]
     if phrase.category == "model":
-        return [("act", {"lines": [f'click @"{phrase.expect[0]}"']})]
+        verb, _, word = phrase.expect[0].partition(":")
+        if verb == "say":
+            return [("say", {"text": f"I see {word}"})]
+        line = {
+            "click": f'click @"{word}"',
+            "type": f'type "{word}"',
+            "open": f'open "{word}"',
+            "press": f"press {word}",
+            "scroll": f'scroll @"page" 0 {5 if word == "down" else -5}',
+        }[verb]
+        return [("act", {"lines": [line]})]
     lines = []
     for line in phrase.expect:
         if (d := _scroll(line)) is not None:
@@ -347,17 +412,36 @@ def oracle(phrase: Phrase) -> list[tuple[str, dict]]:
     return [("act", {"lines": lines})]
 
 
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def meets(rule: str, ack: Ack) -> bool:
+    """Whether one acknowledged line meets one model-phrase rule (RULE_VERBS)."""
+    verb, _, want = rule.partition(":")
+    cmd = _command(ack.line)
+    if cmd is None:
+        return False
+    got, args = cmd
+    if verb == "click":
+        return got in ("click", "double") and any(want in _words(t) for t in ack.targets)
+    if verb in ("type", "open"):
+        return got == verb and want in _words(str(args.get("text", "")))
+    if verb == "press":
+        return cmd == _command(f"press {want}")
+    if verb == "scroll":
+        return got == "scroll" and _sign(args.get("dy", 0)) == (1 if want == "down" else -1)
+    return False
+
+
 def matches(phrase: Phrase, stage: Stage) -> bool:
-    lines = [line for _, line in stage.acks]
     if phrase.category == "instant":
+        lines = [a.line for a in stage.acks]
         return len(lines) == len(phrase.expect) and all(map(same_line, lines, phrase.expect))
     if phrase.answer:
-        text = stage.words()
-    elif not lines:
-        return False  # refused in words, or rejected before any line ran
-    else:
-        text = " ".join(lines + stage.targets)
-    return any(k in text.lower() for k in phrase.expect)
+        said = _words(stage.words())
+        return any(rule.partition(":")[2] in said for rule in phrase.expect)
+    return any(meets(rule, ack) for ack in stage.acks for rule in phrase.expect)
 
 
 def overlap(said: str, heard: str) -> float:
@@ -366,19 +450,23 @@ def overlap(said: str, heard: str) -> float:
     return round(len(want & words(heard)) / len(want), 2) if want else 0.0
 
 
-def completion(acks, responses, turns, speech_end: float, now: float, settle: float, running):
+def completion(order, acks, responses, speech_end: float, now: float, settle: float, running):
     """(time, source) once the run is complete, else None (see the module doc).
+    `order`: tool_call, result and turn_complete as they happened.
     `running`: the backend's own flag, None when it does not report one."""
-    first = acks[0][0] if acks else None
-    after = first if first is not None else speech_end
-    tc = next((t for t in turns if t > after), None)
-    if tc is None and first is not None:
-        # The turn ended before its actions ran (the fake backend ends its turn when it calls its tools).
-        tc = next((t for t in turns if t > speech_end), None)
+    last_tool = max((i for i, (kind, _) in enumerate(order) if kind != "turn_complete"), default=-1)
+    tc = next(
+        (
+            t
+            for i, (kind, t) in enumerate(order[last_tool + 1 :])
+            if kind == "turn_complete" and (last_tool >= 0 or t > speech_end)
+        ),
+        None,
+    )
     if tc is not None:
         return max([tc, *responses]), "turn_complete"
-    if running is False and acks and now - acks[-1][0] >= settle:
-        return acks[-1][0], "last_ack"
+    if running is False and acks and now - acks[-1].t >= settle:
+        return acks[-1].t, "last_ack"
     return None
 
 
@@ -425,8 +513,8 @@ async def run_one(
         row.backend = type(backend).__name__
         if (silence_s := getattr(backend, "silence_s", None)) is not None:
             row.silence_ms = round(silence_s * 1000)
-        agent = LiveAgent(s, backend, StubResolver(stage.targets), YesDecider())
-        stage.attach(agent)
+        agent = LiveAgent(s, backend, StubResolver(), YesDecider())
+        stage.attach(agent, backend)
         await agent.start()
         s.live = agent
         speech_end, done = await feed(stage, agent, backend, pcm, span, timeout=timeout, settle=settle, lead_s=lead_s)
@@ -469,9 +557,8 @@ async def feed(stage: Stage, agent, backend, pcm: bytes, span, *, timeout: float
         if i < n:
             continue
         now = s.clock.now()
-        turns = [t for t, ev in stage.events if ev.kind == "turn_complete"]
-        responses = [t for t, _ in stage.acks + stage.said + stage.drawn]
-        done = completion(stage.acks, responses, turns, speech_end, now, settle, _running(backend))
+        responses = [a.t for a in stage.acks] + [t for t, _ in stage.said + stage.drawn]
+        done = completion(stage.order, stage.acks, responses, speech_end, now, settle, _running(backend))
         if done is not None and not agent.tasks:
             return speech_end, done
         if now - speech_end > timeout:
@@ -482,15 +569,15 @@ def measure(row: Run, stage: Stage, agent, backend, phrase: Phrase, speech_end: 
     def ms(t):
         return None if t is None else round((t - speech_end) * 1000)
 
-    first = stage.acks[0][0] if stage.acks else None
-    responses = [t for t, _ in stage.acks + stage.said + stage.drawn]
+    first = stage.acks[0].t if stage.acks else None
+    responses = [a.t for a in stage.acks] + [t for t, _ in stage.said + stage.drawn]
     row.first_action_ms = ms(first)
     row.first_response_ms = ms(min(responses, default=None))
     row.early_action = first is not None and first < speech_end
     row.timed_out = done is None
     if done is not None:
         row.completion_ms, row.completion_source = ms(done[0]), done[1]
-    row.acks = [{"ms": ms(t), "line": line} for t, line in stage.acks]
+    row.acks = [{"ms": ms(a.t), "line": a.line} for a in stage.acks]
     row.drawn = len(stage.drawn)
     calls = [ev for _, ev in stage.events if ev.kind == "tool_call"]
     row.tool_calls = [c.name for c in calls]
