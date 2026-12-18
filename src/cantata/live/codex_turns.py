@@ -43,7 +43,7 @@ from ..types import Frame, ToolSpec
 from .agent import STOPPED
 from .astra import failure, tool_spec
 from .base import LiveEvent, Usage, log
-from .transcript import TranscriptLiveBackend, recap, remember, transcript_backend
+from .transcript import ANSWER_WAIT_S, TranscriptLiveBackend, recap, remember, transcript_backend
 
 VENDOR = "chatgpt-text-live"
 DEFAULT_MODEL = "gpt-6.1-terra"
@@ -223,7 +223,14 @@ class CodexTurns:
                 raise ProviderError("Codex turn/start returned no turn id")
             thread.requests += 1
             while True:
-                msg = await thread.queue.get()
+                if not self._pending:
+                    msg = await thread.queue.get()
+                else:  # Codex waits for a tool's answer: bounded, as in ProviderTurns
+                    try:
+                        msg = await asyncio.wait_for(thread.queue.get(), ANSWER_WAIT_S)
+                    except TimeoutError:
+                        tool = (next(iter(self._pending.values())).get("params") or {}).get("tool")
+                        raise ProviderError(f"no result for {tool} in {ANSWER_WAIT_S:.0f} s") from None
                 if msg is None:
                     raise ProviderError("the Codex CLI stopped mid-turn")
                 method = msg.get("method")

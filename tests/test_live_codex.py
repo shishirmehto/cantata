@@ -314,6 +314,23 @@ def test_a_tool_result_stopped_by_the_user_ends_the_request():
     assert turns.history == [("fill in the form", 'stopped by the user: act {"lines": ["press tab"]}')]
 
 
+def test_a_tool_call_that_gets_no_answer_ends_the_request_after_the_answer_wait(monkeypatch):
+    monkeypatch.setattr(codex_turns, "ANSWER_WAIT_S", 0.2)
+    codex = FakeCodex([call("act", {"lines": ["press tab"]}), completed()])
+
+    async def run():
+        turns = await opened(codex)
+        with pytest.raises(ProviderError) as err:
+            async with asyncio.timeout(5), aclosing(turns.turn("fill in the form", frame(1))) as stream:
+                async for _ in stream:
+                    pass  # LiveAgent never answers the call
+        return str(err.value)
+
+    assert asyncio.run(run()) == "no result for act in 0 s"
+    assert tool_replies(codex) == [codex_turns.STOPPED_REPLY]
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+
+
 def test_stop_while_codex_starts_the_turn_still_interrupts_it_once_it_is_named():
     codex = FakeCodex([call("act", {"lines": ["press tab"]}), completed()])
     codex.turn_gate = asyncio.Event()
