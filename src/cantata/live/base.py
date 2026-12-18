@@ -55,7 +55,10 @@ class Usage:
 
 
 def log(msg: str) -> None:
-    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
+    try:
+        print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
+    except (OSError, ValueError):
+        pass  # a full disk or a closed log must not stop Live
 
 
 @dataclass
@@ -64,7 +67,8 @@ class LiveEvent:
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
           interrupted | activity | turn_complete | usage | error | closed |
-          stage (a step toward the answer for the timing log: name, and text with numbers only)
+          stage (a step toward the answer for the timing log: name, and text with numbers only;
+          "turn input" says the model now has the speech heard so far)
     """
 
     kind: str

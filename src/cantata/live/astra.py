@@ -294,7 +294,8 @@ class AstraLiveBackend:
         self._quiet_s = 0.0
         await self.q.put(LiveEvent("activity", active=False))
         if self._voiced_s < MIN_VOICED_S:
-            return  # a click or a cough: no request
+            log(f"dropped {self._voiced_s:.2f} s of voice: under {MIN_VOICED_S} s, a click or a cough")
+            return
         pcm16 = resample_pcm16(speech, rate, WAV_RATE)
         seconds = len(pcm16) / 2 / WAV_RATE
         floor = f"noise floor {dbfs(self.floor.level or 0):.0f} dBFS"
@@ -346,18 +347,22 @@ class AstraLiveBackend:
                         "threadId": self.thread_id, "expectedTurnId": turn_id,
                         "input": [audio_item(pcm16), *self._screen(), {"type": "text", "text": MORE_TEXT, "text_elements": []}]})  # fmt: skip
                     log(f"steered turn {self._turns} with {len(batch)} utterances")
-                    await self.q.put(LiveEvent("stage", name="turn input", text=f"steered turn {self._turns}"))
+                    await self.q.put(
+                        LiveEvent("stage", name="turn input", text=f"steered turn {self._turns}")
+                    )  # after: a refused steer waits for the next turn
                     continue
                 except ProviderError as exc:
                     log(f"steer refused ({str(exc)[:80]}), held for the next turn")
                     self._refused = turn_id
             else:
                 log(f"turn {self._turns + 1} carries {len(batch)} utterances, {len(pcm16) / 2 / WAV_RATE:.1f} s")
+                await self.q.put(
+                    LiveEvent("stage", name="turn input", text=f"turn {self._turns + 1}")
+                )  # before: speech heard while it starts is not in it
                 try:
                     await self._begin([audio_item(pcm16)], TURN_TEXT if self._fresh else MORE_TEXT)
                     self._fresh = False
                     failed_starts = 0
-                    await self.q.put(LiveEvent("stage", name="turn input", text=f"turn {self._turns}"))
                     continue
                 except ProviderError as exc:
                     self._fresh = True  # Astra never heard it
@@ -483,8 +488,7 @@ class AstraLiveBackend:
             elif method == "thread/tokenUsage/updated":
                 last = (params.get("tokenUsage") or {}).get("last") or {}
                 usage = Usage(in_text=int(last.get("inputTokens") or 0), out_text=int(last.get("outputTokens") or 0))
-                await self.q.put(LiveEvent("usage", usage=usage))
-                await self.q.put(LiveEvent("stage", name="tokens", text=tokens(last)))
+                await self.q.put(LiveEvent("usage", usage=usage, text=tokens(last)))
             elif method == "turn/completed":
                 t = params.get("turn") or {}
                 if t.get("status") == "failed":

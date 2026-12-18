@@ -4,6 +4,7 @@ import array
 import asyncio
 import json
 import math
+import sys
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
@@ -898,3 +899,74 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def speak_to(s, *chunks):
+    """Send PCM to Live as the client does: 40 ms media frames."""
+    for chunk in chunks:
+        for i in range(0, len(chunk), 1920):
+            s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
+
+
+def test_a_realtime_response_that_calls_a_tool_is_timed_to_its_action(capsys):
+    """Realtime backends end the response that calls a tool before the tool runs: the request's
+    timeline stays open for the action."""
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        speak_to(s, tone(0.6), silence(0.5))
+        deadline = asyncio.get_running_loop().time() + 5
+        while not s.live.backend.results and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
+        await s.live_stop()
+
+    asyncio.run(run())
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("live: ")]
+    assert [line.split(" ms ")[-1] if " ms " in line else line for line in lines][:3] == [
+        "live: speech end",
+        "first tool call: act",
+        "first action posted",
+    ]
+
+
+def test_live_still_acts_when_brain_log_cannot_be_written(monkeypatch):
+    """A full disk fails every write to brain.log; Live acts and answers as before."""
+
+    class FullDisk:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+        def flush(self):
+            pass
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        monkeypatch.setattr(sys, "stderr", FullDisk())
+        speak_to(s, tone(0.6), silence(0.5))
+        deadline = asyncio.get_running_loop().time() + 5
+        while not s.live.backend.results and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
+        results, errors = list(s.live.backend.results), list(s.live.metrics.errors)
+        monkeypatch.undo()
+        await s.live_stop()
+        return results, errors
+
+    results, errors = asyncio.run(run())
+    assert [name for name, _ in results] == ["act"] and errors == []
+
+
+def test_brain_log_never_carries_a_tool_name_the_model_made_up(capsys):
+    """Realtime models may call any name; only declared tool names reach brain.log."""
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        await agent._on_event(LiveEvent("activity", active=False))
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="type my card 4111\nlive: forged"))
+        await asyncio.gather(*agent.tasks)
+
+    asyncio.run(run())
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("live: ")]
+    assert lines[1].endswith("first tool call: (undeclared)") and "4111" not in "".join(lines)

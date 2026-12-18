@@ -104,6 +104,7 @@ TOOLS = [
         },
     ),
 ]
+TOOL_NAMES = {t.name for t in TOOLS}
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -135,32 +136,55 @@ class LiveMetrics:
 
 
 class Stages:
-    """`live:` lines in brain.log that time one spoken request, in ms after the voice detector closed
-    the utterance (the silence wait after the last word comes before it). The backend reports its
-    own steps (turn input, tokens) as `stage` events; tool names and numbers only, never speech."""
+    """`live:` lines in brain.log that time each spoken request, in ms after the voice detector closed it
+    (the silence wait after the last word comes first). A turn is timed from the speech it carries,
+    which the backend reports with a `turn input` stage (Astra). A backend that never does (realtime
+    models answer whatever was said last) starts a new timeline at each end of speech. Declared tool
+    names and numbers only, never speech."""
 
     def __init__(self, clock) -> None:
         self.clock = clock
-        self.t: float | None = None  # when the newest utterance ended; None once its turn ended
+        self.heard: list[float] = []  # ends of speech that no turn has taken yet (newest last)
+        self.t: float | None = None  # the end of the speech the running turn answers
         self.seen: set[str] = set()
+        self.turn_inputs = False  # the backend reports when the model gets speech
 
     def speech_end(self) -> None:
-        self.t, self.seen = self.clock.now(), set()
+        self.heard.append(self.clock.now())
+        if not self.turn_inputs:
+            self.t = None
         log("speech end")
+
+    def turn_input(self, detail: str) -> None:
+        """The backend handed speech to the model: what follows answers the newest of it."""
+        self.turn_inputs = True
+        if self.heard:
+            self.t, self.heard, self.seen = self.heard[-1], [], set()
+        self.mark("turn input", detail)
 
     def mark(self, stage: str, detail: str = "") -> None:
         at = f"+{(self.clock.now() - self.t) * 1000:.0f} ms " if self.t is not None else ""
         log(f"{at}{stage}{': ' + detail if detail else ''}")
 
     def first(self, stage: str, detail: str = "") -> None:
+        self._take()
         if self.t is not None and stage not in self.seen:
             self.seen.add(stage)
             self.mark(stage, detail)
 
     def turn_end(self) -> None:
+        self._take()
         if self.t is not None:
             self.mark("turn end")
             self.t = None
+
+    def _take(self) -> None:
+        if self.t is None and self.heard:  # no turn input stage: the newest speech
+            self.t, self.heard, self.seen = self.heard[-1], [], set()
+
+
+def tokens_of(u: Usage) -> str:
+    return f"{u.in_text + u.in_audio + u.in_image} in ({u.in_audio} audio, {u.in_image} image), {u.out_text + u.out_audio} out"
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -414,7 +438,7 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
-            self.stages.first("first tool call", ev.name)
+            self.stages.first("first tool call", ev.name if ev.name in TOOL_NAMES else "(undeclared)")
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -457,17 +481,23 @@ class LiveAgent:
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
-            self.stages.turn_end()
+            if not any(not t.done() and cid not in self._cancelled_calls for cid, t in self._tool_tasks.items()):
+                self.stages.turn_end()  # a realtime response that called a tool ends before its answer
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+            if ev.usage.total():
+                self.stages.mark("tokens", ev.text or tokens_of(ev.usage))
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
         elif ev.kind == "stage":
-            self.stages.mark(ev.name, ev.text)
+            if ev.name == "turn input":
+                self.stages.turn_input(ev.text)
+            else:
+                self.stages.mark(ev.name, ev.text)
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:

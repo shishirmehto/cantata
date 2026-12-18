@@ -753,3 +753,101 @@ def test_brain_log_times_each_stage_of_a_spoken_request_from_the_end_of_speech(c
     readings = [int(re.match(r"\+(\d+) ms", line)[1]) for line in stages[1:]]
     assert readings == sorted(readings)  # one timeline, from the end of speech
     assert int(re.search(r"result frame: \+(\d+) ms", "".join(err))[1]) >= 100  # the app's response, 150 ms on
+
+
+async def astra_agent(steer_fails=False):
+    """Astra on FakeCodex under a real LiveAgent; the client answers each line and the app responds 50 ms later."""
+    from cantata.config import Config
+    from cantata.live.agent import LiveAgent
+    from cantata.server.session import Session
+
+    s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
+    shot(s, "black")
+    codex = FakeCodex()
+    codex.steer_fails = steer_fails
+    b = AstraLiveBackend(client=codex)
+    agent = LiveAgent(s, b, None, None)
+    await agent.start()
+    effect, tasks = responds_after(0.05), []
+
+    async def client(lines):
+        return [await effect(s, lines[0], tasks)]
+
+    s.live_act = client
+    return codex, b, agent
+
+
+def act_call(turn: str, n: int) -> dict:
+    return {"id": n, "method": "item/tool/call", "params": {
+        "threadId": "th_1", "turnId": turn, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}}  # fmt: skip
+
+
+def timed(lines: list[str], stage: str) -> list[int]:
+    """The ms readings of `stage` lines, in order."""
+    return [int(m[1]) for line in lines if (m := re.match(rf"live: \+(\d+) ms {stage}", line))]
+
+
+def test_a_request_held_behind_a_running_turn_is_timed_from_its_own_speech(capsys):
+    """Request 2 waits for turn 1 to end (Codex refused the steer): turn 1 stays timed from request 1,
+    and turn 2 from request 2."""
+    err: list[str] = []
+
+    async def until(done) -> None:
+        deadline = time.monotonic() + 5
+        while not done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+            err.append(capsys.readouterr().err)
+
+    async def run():
+        codex, b, agent = await astra_agent(steer_fails=True)
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        await until(lambda: b.turn_id)
+        turn1 = b.turn_id
+        await asyncio.sleep(0.3)
+        await feed(b, tone(1.0) + silence(1.0))  # request 2
+        await until(lambda: "held for the next turn" in "".join(err))
+        await codex.queue.put(completed(turn1))
+        await until(lambda: b.turn_id != turn1)
+        await codex.queue.put(act_call(b.turn_id, 9))
+        await until(lambda: codex.replies)
+        await codex.queue.put(completed(b.turn_id))
+        await until(lambda: "".join(err).count("turn end") == 2)
+        await agent.close()
+
+    capsys.readouterr()
+    asyncio.run(run())
+    lines = "".join(err).splitlines()
+    assert [line.rsplit(": ", 1)[1] for line in lines if "turn input" in line] == ["turn 1", "turn 2"]
+    turn1_end, turn2_end = timed(lines, "turn end")
+    assert turn1_end >= 250  # from request 1, which ended 0.3 s before request 2 (fed at once)
+    turn2_input, first_call = timed(lines, "turn input")[1], timed(lines, "first tool call")[0]
+    assert turn2_input <= first_call <= turn2_end and turn2_input < 250  # from request 2
+
+
+def test_a_cough_during_a_turn_does_not_restart_its_timeline(capsys):
+    """Voice under MIN_VOICED_S is no request: the running turn stays timed from the request."""
+    err: list[str] = []
+
+    async def until(done) -> None:
+        deadline = time.monotonic() + 5
+        while not done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+            err.append(capsys.readouterr().err)
+
+    async def run():
+        codex, b, agent = await astra_agent()
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        await until(lambda: b.turn_id)
+        await asyncio.sleep(0.3)
+        await feed(b, tone(0.1) + silence(1.0))  # a cough
+        await codex.queue.put(act_call(b.turn_id, 7))
+        await until(lambda: codex.replies)
+        await codex.queue.put(completed(b.turn_id))
+        await until(lambda: "turn end" in "".join(err))
+        await agent.close()
+
+    capsys.readouterr()
+    asyncio.run(run())
+    lines = "".join(err).splitlines()
+    assert any(line.startswith("live: dropped 0.10 s of voice") for line in lines)
+    assert timed(lines, "first tool call")[0] >= 250  # from the request 0.3 s back, not from the cough
