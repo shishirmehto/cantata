@@ -31,6 +31,7 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "PlanLimit",
 ]
 
 
@@ -43,6 +44,10 @@ class ProviderError(RuntimeError):
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+
+
+class PlanLimit(ProviderError):
+    """The plan's usage limit was reached (ChatGPT or Claude subscription): not a fault, retry after the reset."""
 
 
 @dataclass
