@@ -75,7 +75,9 @@ class TextTurns(Protocol):
         lines), `frame` the newest screen. Yields tool_call, transcript_out, usage and error
         events, and returns when the turn ends. A tool_call's result comes back through
         tool_result. Raises PlanLimit when the plan's usage limit is reached and ProviderError for
-        other failures. Closing the generator stops the model."""
+        other failures. Closing the generator stops the model: the backend closes it (or cancels
+        it mid-await) when the user presses Stop and when Live closes, with no tool_result for a
+        call still out."""
         ...
 
     async def tool_result(self, call_id: str, name: str, result: dict, frame: Frame | None, note: str = "") -> None:
@@ -554,6 +556,9 @@ class ProviderTurns:
                     outcome = "done" if done else "answered"
                     return
             outcome = f"stopped after {step} steps"
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = STOPPED  # the backend ends a turn early only for Stop or close
+            raise
         finally:
             self._remember(text, notes, steps, outcome)
 

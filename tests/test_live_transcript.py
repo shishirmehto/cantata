@@ -824,3 +824,27 @@ def test_the_text_model_learns_which_act_lines_past_the_limit_did_not_run():
         'these 2 did not run: type \\"row 12 of the quarterly report\\"; type \\"row 13 of the quarterly report\\""'
         in step_two
     )
+
+
+def test_a_request_that_stop_ended_is_remembered_as_stopped():
+    class Thinking(ScriptedProvider):
+        async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+            self.calls.append((messages, list(images)))
+            await asyncio.sleep(30)  # still thinking when the user presses Stop
+            yield "act: press tab"
+
+    async def run():
+        s, client = mac_session()
+        provider = Thinking("")
+        turns = ProviderTurns(provider, name="chatgpt-live:gpt-6.1-terra")
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the form")), None, None)
+        s.live = agent
+        await agent.start()
+        await say(agent)
+        await until(lambda: provider.calls)
+        await s.stop()
+        await until(lambda: turns.history)
+        await agent.close()
+        return turns.history, client.lines
+
+    assert asyncio.run(run()) == ([("fill in the form", "stopped by the user")], [])
