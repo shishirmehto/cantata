@@ -984,7 +984,7 @@ class Session:
         self.live = agent
         self.audio.clear()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await agent.emit_state()
         await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):

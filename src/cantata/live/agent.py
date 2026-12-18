@@ -289,6 +289,13 @@ class LiveAgent:
             asyncio.create_task(self._audio()),
         ]
 
+    async def emit_state(self) -> None:
+        """live.state for a running session, with the model that serves it when the backend knows
+        it (a transcript backend; Codex may name a dated model or reroute a turn)."""
+        b = self.backend
+        model = getattr(b, "served_model", "") or None
+        await self.s.emit("live.state", on=True, provider=b.name, fps=b.max_fps, audio_rate=24000, model=model)
+
     async def close(self) -> None:
         self.closed = True
         self.cancel_tools()
@@ -449,6 +456,9 @@ class LiveAgent:
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+        elif ev.kind == "model":  # the backend now runs on another model: the label follows
+            if s.live is self and not self.closed:
+                await self.emit_state()
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
 

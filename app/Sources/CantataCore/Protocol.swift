@@ -154,6 +154,16 @@ public enum LiveProviders {
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
     }
+
+    /// The Live line in the popover: "gpt-6.3-astra · 1 fps", or, once the brain names the model
+    /// that serves it, "chatgpt-live · gpt-6.1-terra · 4 fps".
+    public static func label(_ state: LiveState) -> String? {
+        guard let provider = state.provider else { return nil }
+        let rate = "\(Int((state.fps ?? 1).rounded())) fps"
+        let parts = provider.split(separator: ":", maxSplits: 1).map(String.init)
+        if let model = state.model, !model.isEmpty { return "\(parts.first ?? provider) · \(model) · \(rate)" }
+        return "\(parts.last ?? provider) · \(rate)"
+    }
 }
 
 /// A speech model the brain can run on this Mac (src/cantata/audio/local_speech.py).
@@ -222,6 +232,7 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+    public var model: String?  // the model that serves it, when the provider names it
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {

@@ -9,7 +9,9 @@ from contextlib import aclosing
 
 import pytest
 from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, until
+from test_protocol_spec import errors as schema_errors
 
+import cantata.live
 from cantata.audio import app_names
 from cantata.config import Config
 from cantata.live import TOOLS, LiveAgent, make_backend
@@ -515,3 +517,33 @@ def test_without_a_readable_model_list_no_audio_leaves_the_mac(tmp_path, cache):
     if cache is not None:
         models_cache(tmp_path, cache)
     assert route("chatgpt-live:gpt-6.3-astra") == ("TranscriptLiveBackend", "chatgpt-live:gpt-6.3-astra", 0.7)
+
+
+# ------------------------------------------------------------------ what the app shows
+def test_live_state_names_the_served_model_and_follows_a_change(monkeypatch):
+    codex = FakeCodex(
+        [note("model/rerouted", fromModel="gpt-6.1-terra-2026-12", toModel="gpt-6.2-sol", reason="x"), completed()],
+        model="gpt-6.1-terra-2026-12",
+    )
+    turns = CodexTurns(client=codex, name="chatgpt-live:gpt-6.1-terra")
+    monkeypatch.setattr(cantata.live, "make_backend", lambda spec, cfg, **kw: transcript_backend(turns, cfg, stt=ScriptedSTT()))  # fmt: skip
+
+    async def run():
+        s, client = mac_session()
+        sent = []
+        send = client.send
+        client.send = lambda msg: sent.append(msg) or send(msg)
+        await s.live_start("chatgpt-live:gpt-6.1-terra")
+        await until(lambda: s.live.backend.frame is not None)
+        await s.live.backend.send_text("[Cantata note] Delegated task #1 ended (done): ok")
+        await until(lambda: sum('"live.state"' in m for m in sent if isinstance(m, str)) == 2)
+        await s.live_stop()
+        return [json.loads(m) for m in sent if isinstance(m, str) and '"live.state"' in m]
+
+    states = asyncio.run(run())
+    assert [{k: f["data"].get(k) for k in ("on", "provider", "model", "fps")} for f in states] == [
+        {"on": True, "provider": "chatgpt-live:gpt-6.1-terra", "model": "gpt-6.1-terra-2026-12", "fps": 4.0},
+        {"on": True, "provider": "chatgpt-live:gpt-6.1-terra", "model": "gpt-6.2-sol", "fps": 4.0},
+        {"on": False, "provider": "chatgpt-live:gpt-6.1-terra", "model": None, "fps": None},
+    ]
+    assert [schema_errors(f) for f in states] == [[], [], []]
