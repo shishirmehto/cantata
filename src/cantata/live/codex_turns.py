@@ -1,0 +1,385 @@
+"""Live on a ChatGPT text model, such as GPT-6.1 Terra, through the user's own Codex CLI.
+
+CodexTurns is the TextTurns (transcript.py) for the Codex app-server. The Mac hears and
+transcribes; each request goes to Codex as the newest screen plus text, and the Live tools are
+Codex dynamic tools. Each tool result goes back with the screen after it, and speech held while
+the turn ran rides along as text. Speech never steers or interrupts a turn: the transcript core
+holds it until the next tool boundary.
+
+Bounded context. Requests share one Codex thread until the thread's token total (every call's
+tokens, summed) passes `budget`. The next request then starts a new thread, whose first message
+recaps the earlier requests in text, with no screenshots. warm() starts that thread while the
+user is still speaking.
+
+Codex runs locked down exactly as for the `chatgpt:` planner (providers/chatgpt.py). A thread
+item outside ALLOWED_ITEMS, a tool Cantata did not offer, or any other request from Codex stops
+the turn with an error.
+
+Specs: `chatgpt-text-live:<model>` always takes this path. `chatgpt-live:<model>` takes it for
+every model that Codex's model list does not say can hear audio (astra.create).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, AsyncIterator, Sequence
+
+from ..providers.base import PlanLimit, ProviderError
+from ..providers.chatgpt import (
+    ALLOWED_ITEMS,
+    INSTALL_HINT,
+    SIGN_IN_HINT,
+    ChatGPTProvider,
+    CodexClient,
+    find_codex,
+    launch_argv,
+    shared_client,
+)
+from ..types import Frame, ToolSpec
+from .astra import tool_spec
+from .base import LiveEvent, Usage, log
+from .transcript import TranscriptLiveBackend, recap, remember, transcript_backend
+
+VENDOR = "chatgpt-text-live"
+DEFAULT_MODEL = "gpt-6.1-terra"
+# A thread serves requests until its token total passes this. The total sums every call, and each
+# call resends the whole thread, so it grows faster than the thread. Estimated, not measured yet
+# (the `tokens:` log lines measure it): a 1280x800 frame is about 1.1k tokens and the prompt and
+# tools about 1k, so a request with three tool calls (four calls) totals about 20k in a new thread,
+# and the next request about 40k more. A thread so serves about two requests: a follow-up ("then
+# the second one") still sees the request before it, and no call resends older screenshots.
+TOKEN_BUDGET = 40_000
+# An utterance ends after this much quiet. Shorter splits a request at a pause mid-sentence; the
+# first part then reaches the model alone and can act on half a request (held speech only reaches
+# it at the next tool boundary). Longer delays every instant command ("next tab") by the
+# difference. 700 ms is what Astra waits, so a request ends at the same point on either path.
+SILENCE_MS = 700
+PLAN_LIMIT = "usageLimitExceeded"  # CodexErrorInfo for a reached plan limit; rateLimitExceeded is an ordinary error
+
+PREAMBLE = (
+    "You are running inside Cantata through the Codex CLI, as its Live mode. Use only the tools listed here. "
+    "After each tool call you get its result and a fresh screenshot: look at it before the next call. "
+    "End your turn when the request is done or you need the user.\n\n"
+)
+SAID_MORE = (
+    "The user said more while you worked (transcribed on the Mac). It may add to, correct, or cancel the request:"
+)
+STOPPED_REPLY = {"success": False, "contentItems": [{"type": "inputText", "text": "Stopped: this turn is no longer running."}]}  # fmt: skip
+
+
+@dataclass
+class CodexThread:
+    """One Codex thread Live sends requests to."""
+
+    id: str
+    model: str  # the model Codex says serves it
+    queue: asyncio.Queue  # its notifications and requests (CodexClient.subscribe)
+    tokens: int = 0  # ThreadTokenUsage.total.totalTokens: every call so far, summed
+    requests: int = 0
+    clean: bool = True  # every turn on it completed; a stopped or failed turn retires it
+
+
+class CodexTurns:
+    """TextTurns over the Codex app-server. See the module docstring."""
+
+    def __init__(
+        self,
+        model: str = DEFAULT_MODEL,
+        *,
+        name: str = "",
+        codex_bin: str | None = None,
+        workdir: str | None = None,
+        effort: str = "low",
+        budget: int = TOKEN_BUDGET,
+        argv: list[str] | None = None,
+        client: CodexClient | None = None,
+    ):
+        self.model = model or DEFAULT_MODEL
+        self.name = name or f"{VENDOR}:{self.model}"
+        self.codex_bin = codex_bin
+        self.workdir = workdir
+        self.effort = effort
+        self.budget = budget  # 0: a new thread for every request
+        self._argv = argv
+        self.client = client
+        self.served_model = ""
+        self.running = False  # a model turn runs
+        self.thread_ids: list[str] = []  # every thread used, oldest first
+        self.history: list[tuple[str, str]] = []  # (request, outcome), for the recap in a new thread
+        self._params: dict[str, Any] = {}  # thread/start, the same for every thread
+        self._tools: set[str] = set()
+        self._thread: CodexThread | None = None
+        self._next: asyncio.Task[CodexThread] | None = None  # the next thread, started by warm()
+        self._requests = 0
+        self._calls = 0
+        self._pending: dict[str, dict] = {}  # call_id -> the item/tool/call request it answers
+
+    # ------------------------------------------------------------- lifecycle
+    async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        if self.client is None:
+            if self._argv is None:
+                if not self.codex_bin:
+                    raise ProviderError(INSTALL_HINT)
+                self._argv = await asyncio.to_thread(launch_argv, self.codex_bin)
+            if self.workdir:
+                Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.client = await shared_client(self._argv, self.workdir)
+        if not self.client.account:
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        self._tools = {t.name for t in tools}
+        self._params = {
+            "baseInstructions": PREAMBLE + system,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "ephemeral": True,
+            "dynamicTools": [tool_spec(t) for t in tools],
+            "config": {"web_search": "disabled"},
+            "serviceName": "cantata",
+            "model": self.model,
+        }
+        if self.workdir:
+            self._params["cwd"] = self.workdir
+        self._thread = await self._start_thread()
+        self.served_model = self._thread.model
+
+    async def warm(self) -> None:
+        """Start the next request's thread now when it needs a new one. A thread is all it starts."""
+        if self.client is not None and self._rotates():
+            self._starting()
+
+    async def close(self) -> None:
+        for req in self._pending.values():
+            await self.client.reply(req, STOPPED_REPLY)  # type: ignore[union-attr]
+        self._pending.clear()
+        task, self._next = self._next, None
+        if task is not None:
+            task.cancel()
+            if task.done() and not task.cancelled() and task.exception() is None:
+                self._retire(task.result())
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            self._retire(thread)
+
+    # ----------------------------------------------------------------- turns
+    async def turn(self, text: str, frame: Frame | None) -> AsyncIterator[LiveEvent]:
+        if frame is None:
+            raise ProviderError("no screen frame yet: Live needs Screen Recording to see the screen")
+        if self.client is None:
+            raise ProviderError("Live on ChatGPT is not connected")
+        self._requests += 1
+        request = self._requests
+        thread = await self._take_thread()
+        if thread.model and thread.model != self.served_model:
+            self.served_model = thread.model
+            yield LiveEvent("model", text=thread.model)
+        items = [
+            {"type": "image", "url": frame.data_url()},
+            {"type": "text", "text": self._message(request, text, thread), "text_elements": []},
+        ]
+        params: dict[str, Any] = {"threadId": thread.id, "input": items}
+        if self.effort:
+            params["effort"] = self.effort
+        steps: list[str] = []
+        said: list[str] = []
+        outcome = "not finished"
+        turn_id = ""
+        self.running = True
+        try:
+            turn = await self.client.request("turn/start", params)
+            turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
+            if not turn_id:
+                raise ProviderError("Codex turn/start returned no turn id")
+            thread.requests += 1
+            while True:
+                msg = await thread.queue.get()
+                if msg is None:
+                    raise ProviderError("the Codex CLI stopped mid-turn")
+                method = msg.get("method")
+                params = msg.get("params") or {}
+                if method == "thread/tokenUsage/updated":  # the thread's total, also from a turn that ended
+                    if (usage := self._usage(thread, params)) is not None:
+                        yield usage
+                    continue
+                if turn_of(msg) not in ("", turn_id):  # from an earlier turn
+                    if method == "item/tool/call":
+                        await self.client.reply(msg, STOPPED_REPLY)
+                    elif "id" in msg:
+                        await ChatGPTProvider._deny(self.client, msg)
+                    continue
+                if "id" in msg:  # a request from Codex
+                    tool = params.get("tool")
+                    if method != "item/tool/call" or tool not in self._tools or params.get("namespace"):
+                        await ChatGPTProvider._deny(self.client, msg)
+                        raise ProviderError(f"Codex asked for {tool or method or 'a tool'}, which Cantata does not allow; the turn was stopped")  # fmt: skip
+                    self._calls += 1
+                    call_id = f"codex_{self._calls}"
+                    self._pending[call_id] = msg
+                    args = arguments(params.get("arguments"))
+                    steps.append(f"{tool} {json.dumps(args, ensure_ascii=False)}")
+                    yield LiveEvent("tool_call", call_id=call_id, name=tool, args=args)
+                elif method == "item/started":
+                    item = params.get("item") or {}
+                    kind = item.get("type")
+                    offered = item.get("tool") in self._tools and not item.get("namespace")
+                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and not offered):
+                        raise ProviderError(f"Codex started a {kind} step, which Cantata does not allow; the turn was stopped")  # fmt: skip
+                elif method == "item/agentMessage/delta":
+                    said.append(str(params.get("delta") or ""))
+                    yield LiveEvent("transcript_out", text=said[-1])
+                elif method == "model/rerouted" and (to := str(params.get("toModel") or "")):
+                    log(f"Codex rerouted the turn from {str(params.get('fromModel') or '?')[:60]} to {to[:60]}")
+                    thread.model = self.served_model = to
+                    yield LiveEvent("model", text=to)
+                elif method == "error" and not params.get("willRetry"):
+                    raise failure("Codex error", params.get("error"))
+                elif method == "turn/completed":
+                    t = params.get("turn") or {}
+                    if t.get("status") == "failed":
+                        raise failure("Codex turn failed", t.get("error"))
+                    outcome = str(t.get("status") or "completed")
+                    return
+        finally:
+            self.running = False
+            for call_id in [c for c, req in self._pending.items() if turn_of(req) == turn_id]:
+                await self.client.reply(self._pending.pop(call_id), STOPPED_REPLY)
+            if outcome == "not finished":
+                thread.clean = False
+                if turn_id:
+                    fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
+            if "".join(said).strip():
+                steps.append(f"wrote {json.dumps(''.join(said).strip()[:100], ensure_ascii=False)}")
+            remember(self.history, text, [], steps, outcome)
+
+    async def tool_result(self, call_id: str, name: str, result: dict, frame: Frame | None, note: str = "") -> None:
+        req = self._pending.pop(call_id, None)
+        if req is None or self.client is None:
+            return
+        items = [{"type": "inputText", "text": json.dumps(result, default=str)[:4000]}]
+        if note:
+            items.append({"type": "inputText", "text": f"{SAID_MORE}\n{note}"})
+        if frame is not None:
+            items.append({"type": "inputImage", "imageUrl": frame.data_url()})
+        await self.client.reply(req, {"success": bool(result.get("ok", True)), "contentItems": items})
+
+    # --------------------------------------------------------------- threads
+    def _rotates(self) -> bool:
+        """The next request needs a new thread."""
+        t = self._thread
+        return t is None or not t.clean or (t.requests > 0 and t.tokens >= self.budget)
+
+    async def _start_thread(self) -> CodexThread:
+        started = await self.client.request("thread/start", self._params)  # type: ignore[union-attr]
+        thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
+        if not thread_id:
+            raise ProviderError("Codex thread/start returned no thread id")
+        self.thread_ids.append(thread_id)
+        model = str((started or {}).get("model") or "")
+        return CodexThread(thread_id, model, self.client.subscribe(thread_id))  # type: ignore[union-attr]
+
+    def _starting(self) -> asyncio.Task[CodexThread]:
+        """The start of the next thread: the one under way or done, else a new one. One at a time."""
+        task = self._next
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            task = self._next = asyncio.ensure_future(self._start_thread())
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task
+
+    async def _take_thread(self) -> CodexThread:
+        """The thread for the next request: the current one, or the next (warm() may have started it)."""
+        if not self._rotates():
+            return self._thread  # type: ignore[return-value]
+        old, self._thread = self._thread, None
+        if old is not None:
+            self._retire(old)
+        # Shielded: a turn stopped while the thread starts leaves the start in _next for the next turn.
+        self._thread = await asyncio.shield(self._starting())
+        self._next = None
+        log(f"thread {len(self.thread_ids)} for request {self._requests}" + (f", after {old.tokens} tokens" if old else ""))  # fmt: skip
+        return self._thread
+
+    def _retire(self, thread: CodexThread) -> None:
+        if self.client is not None:
+            self.client.unsubscribe(thread.id)
+            fire(self.client, "thread/unsubscribe", {"threadId": thread.id})  # Codex unloads it
+
+    def _message(self, request: int, text: str, thread: CodexThread) -> str:
+        out = [f"Cantata Live, request {request}."]
+        if thread.requests == 0:  # a new thread: the model has not seen the earlier requests
+            out += recap(self.history)
+        out += ["", "What the user said (transcribed on the Mac):", text, "", "The image is the current screen."]
+        return "\n".join(out)
+
+    def _usage(self, thread: CodexThread, params: dict) -> LiveEvent | None:
+        usage = params.get("tokenUsage") or {}
+        total, last = usage.get("total") or {}, usage.get("last") or {}
+        thread.tokens = max(thread.tokens, number(total.get("totalTokens")))
+        n = {
+            k: number(last.get(k))
+            for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+        }
+        log(
+            f"tokens: {n['inputTokens']} in ({n['cachedInputTokens']} cached), {n['outputTokens']} out "
+            f"({n['reasoningOutputTokens']} reasoning), thread total {thread.tokens}"
+        )
+        if not (n["inputTokens"] or n["outputTokens"]):
+            return None
+        return LiveEvent("usage", usage=Usage(in_text=n["inputTokens"], out_text=n["outputTokens"]))
+
+
+def turn_of(msg: dict) -> str:
+    """The turn a Codex message belongs to; "" when it names none."""
+    params = msg.get("params") or {}
+    if msg.get("method") == "turn/completed":
+        return str((params.get("turn") or {}).get("id") or "")
+    return str(params.get("turnId") or "")
+
+
+def arguments(raw: Any) -> dict:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def number(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def failure(what: str, error: Any) -> ProviderError:
+    """PlanLimit for a reached ChatGPT plan limit, else ProviderError."""
+    error = error if isinstance(error, dict) else {}
+    message = str(error.get("message") or "unknown")[:200]
+    info = error.get("codexErrorInfo")
+    if info == PLAN_LIMIT or (isinstance(info, dict) and PLAN_LIMIT in info):
+        return PlanLimit(f"ChatGPT plan limit reached. {message}")
+    return ProviderError(f"{what}: {message}")
+
+
+def fire(client: CodexClient, method: str, params: dict) -> None:
+    """Send a request without waiting for its answer, so a stop is never held up."""
+    if client.closed:
+        return
+    try:
+        task = asyncio.ensure_future(client.request(method, params, 5))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    except RuntimeError:
+        pass  # the event loop is shutting down
+
+
+def create(model: str, config: Any, silence_ms: int = SILENCE_MS, *, name: str = "") -> TranscriptLiveBackend:
+    """Live on `model` through Codex, heard and transcribed on the Mac. `silence_ms` below SILENCE_MS
+    is raised to it (config.live_silence_ms defaults to 300, tuned for realtime models)."""
+    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".cantata").expanduser()
+    turns = CodexTurns(
+        model or DEFAULT_MODEL,
+        name=name or f"{VENDOR}:{model or DEFAULT_MODEL}",
+        codex_bin=find_codex(config),
+        workdir=str(data_dir / "chatgpt-workdir"),
+        effort=getattr(config, "codex_effort", "low"),
+    )
+    return transcript_backend(turns, config, silence_ms=max(silence_ms, SILENCE_MS))

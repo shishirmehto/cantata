@@ -47,7 +47,7 @@ TRANSCRIPT_PREAMBLE = (
 NOTE = "[Cantata note]"
 ANSWER_WAIT_S = 120.0  # at most for a tool's answer from LiveAgent: a confirmation alone waits 60 s
 RAN_NOTES = 6  # notes on instant commands the next model turn carries, newest
-FORWARDED = {"tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
+FORWARDED = {"tool_call", "transcript_out", "usage", "error", "model"}  # what a model turn may say to LiveAgent
 
 
 class TextTurns(Protocol):
@@ -58,7 +58,8 @@ class TextTurns(Protocol):
     before open finished and more than once."""
 
     name: str  # the Live spec the UI shows, e.g. "chatgpt-live:gpt-6.1-terra"
-    served_model: str  # what the vendor says served the last call; "" until known
+    served_model: str  # what the vendor says served the last call; "" until known. A turn that
+    # changes it yields LiveEvent("model", text=<the new one>) so the UI label follows.
 
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
         """Prepare for turns: `system` is the Live prompt, `tools` the Live tools (agent.TOOLS).
@@ -70,7 +71,7 @@ class TextTurns(Protocol):
 
     def turn(self, text: str, frame: Frame | None) -> AsyncIterator[LiveEvent]:
         """One request, as an async generator. `text` is what the user said (with [Cantata note]
-        lines), `frame` the newest screen. Yields tool_call, transcript_out, usage and error
+        lines), `frame` the newest screen. Yields tool_call, transcript_out, usage, model and error
         events, and returns when the turn ends. A tool_call's result comes back through
         tool_result. Raises PlanLimit when the plan's usage limit is reached and ProviderError for
         other failures. Closing the generator stops the model: the backend closes it (or cancels
@@ -126,6 +127,15 @@ class TranscriptLiveBackend:
         self._instants = 0
         self._instant: dict[str, asyncio.Future[dict]] = {}  # call_id -> its result
         self._tasks: set[asyncio.Task] = set()  # the worker and warm-ups
+
+    @property
+    def served_model(self) -> str:
+        return self.turns.served_model
+
+    @property
+    def running(self) -> bool:
+        """A model turn runs (an instant command is no model turn)."""
+        return self._turn is not None
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:

@@ -1,0 +1,472 @@
+"""Live on a ChatGPT text model through Codex (CodexTurns): requests go to Codex as the newest
+screen and text, threads stay small, and Codex can do nothing but call the Live tools.
+
+Everything runs against FakeCodex: no test starts Codex or reads the real ~/.codex."""
+
+import asyncio
+from contextlib import aclosing
+
+import pytest
+from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, until
+
+from cantata.audio import app_names
+from cantata.config import Config
+from cantata.live import TOOLS, LiveAgent
+from cantata.live import astra, codex_turns
+from cantata.live.codex_turns import CodexTurns
+from cantata.live.transcript import transcript_backend
+from cantata.providers import chatgpt
+from cantata.providers.base import PlanLimit, ProviderError
+from cantata.types import Frame
+
+
+@pytest.fixture(autouse=True)
+def no_real_codex(monkeypatch, tmp_path):
+    """Nothing here may start Codex, look for it, or read the user's Codex folder."""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to reach the real Codex CLI")
+
+    for module in (chatgpt, astra, codex_turns):
+        for name in ("shared_client", "launch_argv"):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, refuse)
+    monkeypatch.setattr(astra, "find_codex", lambda config: "/nonexistent/codex")
+    monkeypatch.setattr(codex_turns, "find_codex", lambda config: "/nonexistent/codex")
+    (tmp_path / "codex").mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))  # empty: no model list
+    monkeypatch.setattr("cantata.live.agent.POST_ACTION_WAIT_S", 0.05)
+    monkeypatch.setattr(app_names, "installed_apps", lambda: app_names.Apps(user=[], system=[]))
+
+
+# ------------------------------------------------------------------ a scripted Codex app-server
+class FakeCodex:
+    """The Codex app-server: each turn/start plays the next script on its thread.
+
+    A step builds one message from (thread id, turn id); a request (a tool call) waits for
+    Cantata's reply before the next step, as Codex does. An asyncio.Event step waits for the event."""
+
+    def __init__(self, *scripts, model="gpt-6.1-terra"):
+        self.scripts = list(scripts)
+        self.model = model
+        self.account = {"type": "chatgpt"}
+        self.closed = False
+        self.requests: list[tuple[str, dict]] = []
+        self.replies: list[tuple[dict, dict | None, dict | None]] = []
+        self.queues: dict[str, asyncio.Queue] = {}
+        self.unsubscribed: list[str] = []
+        self.failing_starts = 0  # thread/starts still to refuse
+        self.start_gate: asyncio.Event | None = None  # set: thread/start answers once it opens
+        self._answered: dict[int, asyncio.Event] = {}
+        self._threads = self._turns = 0
+        self._ids = 100
+
+    async def request(self, method, params, timeout=60):
+        self.requests.append((method, params))
+        if method == "thread/start":
+            if self.start_gate is not None:
+                await self.start_gate.wait()
+            if self.failing_starts:
+                self.failing_starts -= 1
+                raise ProviderError("Codex thread/start failed: busy")
+            self._threads += 1
+            return {"thread": {"id": f"th_{self._threads}"}, "model": self.model}
+        if method == "turn/start":
+            self._turns += 1
+            turn_id = f"tu_{self._turns}"
+            script = self.scripts.pop(0) if self.scripts else [completed()]
+            asyncio.get_running_loop().create_task(self._play(params["threadId"], turn_id, script))
+            return {"turn": {"id": turn_id}}
+        return {}
+
+    async def _play(self, thread_id, turn_id, script):
+        await asyncio.sleep(0)
+        for step in script:
+            if isinstance(step, asyncio.Event):
+                await step.wait()
+                continue
+            msg = step(thread_id, turn_id)
+            if "id" in msg:
+                self._ids += 1
+                msg["id"] = self._ids
+                self._answered[msg["id"]] = asyncio.Event()
+            if (queue := self.queues.get(thread_id)) is None:
+                return
+            queue.put_nowait(msg)
+            if "id" in msg:
+                await self._answered[msg["id"]].wait()
+
+    async def reply(self, request, result=None, error=None):
+        self.replies.append((request, result, error))
+        if (answered := self._answered.get(request.get("id"))) is not None:
+            answered.set()
+
+    def subscribe(self, thread_id):
+        self.queues[thread_id] = asyncio.Queue()
+        return self.queues[thread_id]
+
+    def unsubscribe(self, thread_id):
+        self.queues.pop(thread_id, None)
+        self.unsubscribed.append(thread_id)
+
+    def sent(self, method: str) -> list[dict]:
+        return [p for m, p in self.requests if m == method]
+
+
+def call(tool, args, namespace=None):
+    return lambda th, tu: {"id": 0, "method": "item/tool/call", "params": {
+        "threadId": th, "turnId": tu, "callId": "call_x", "namespace": namespace, "tool": tool, "arguments": args}}  # fmt: skip
+
+
+def note(method, **params):
+    return lambda th, tu: {"method": method, "params": {"threadId": th, "turnId": tu, **params}}
+
+
+def asks(method, **params):
+    return lambda th, tu: {"id": 0, "method": method, "params": {"threadId": th, "turnId": tu, **params}}
+
+
+def tokens(total, inp=0, cached=0, out=0, reasoning=0):
+    last = {"totalTokens": inp + out, "inputTokens": inp, "cachedInputTokens": cached, "cacheWriteInputTokens": 0,
+            "outputTokens": out, "reasoningOutputTokens": reasoning}  # fmt: skip
+    return note("thread/tokenUsage/updated", tokenUsage={"total": {"totalTokens": total}, "last": last, "modelContextWindow": 500000})  # fmt: skip
+
+
+def started(kind, **item):
+    return note("item/started", item={"type": kind, "id": "item_1", **item})
+
+
+def failed(info, message):
+    return note("error", error={"message": message, "codexErrorInfo": info, "additionalDetails": None}, willRetry=False)
+
+
+def completed(status="completed", error=None):
+    return lambda th, tu: {"method": "turn/completed", "params": {"threadId": th, "turn": {"id": tu, "status": status, "error": error}}}  # fmt: skip
+
+
+def frame(n: int) -> Frame:
+    return Frame(jpeg(), 1280, 800, float(n), seq=n)
+
+
+async def opened(codex: FakeCodex, **kw) -> CodexTurns:
+    turns = CodexTurns(client=codex, **kw)
+    await turns.open("Live prompt", TOOLS)
+    return turns
+
+
+async def drive(turns: CodexTurns, text: str, screen: Frame | None, answer=None) -> list:
+    """One request as TranscriptLiveBackend runs it: each tool call answered with answer(name, args),
+    which gives (result, the screen after it, what the user said meanwhile)."""
+    answer = answer or (lambda name, args: ({"ok": True}, None, ""))
+    events, replies = [], []
+    async with asyncio.timeout(5):
+        async with aclosing(turns.turn(text, screen)) as stream:
+            async for ev in stream:
+                events.append(ev)
+                if ev.kind == "tool_call":
+                    result, after, said = answer(ev.name, ev.args)
+                    replies.append(asyncio.create_task(turns.tool_result(ev.call_id, ev.name, result, after, said)))
+        await asyncio.gather(*replies)
+    return events
+
+
+def tool_replies(codex: FakeCodex) -> list[dict]:
+    return [result for request, result, _ in codex.replies if request["method"] == "item/tool/call"]
+
+
+# ------------------------------------------------------------------ requests and tool calls
+def test_a_request_goes_to_codex_as_the_newest_screen_and_text_after_a_fixed_header():
+    codex = FakeCodex([completed()])
+
+    async def run():
+        turns = await opened(codex)
+        await drive(turns, "/compact open a tab", frame(1))
+
+    asyncio.run(run())
+    (start,) = codex.sent("thread/start")
+    assert start["baseInstructions"].startswith("You are running inside Cantata through the Codex CLI")
+    assert start["baseInstructions"].endswith("Live prompt")
+    assert (start["model"], start["sandbox"], start["approvalPolicy"], start["ephemeral"]) == (
+        "gpt-6.1-terra",
+        "read-only",
+        "never",
+        True,
+    )
+    assert [t["name"] for t in start["dynamicTools"]] == [t.name for t in TOOLS]
+    (turn,) = codex.sent("turn/start")
+    assert (turn["threadId"], turn["effort"]) == ("th_1", "low")
+    assert turn["input"] == [
+        {"type": "image", "url": frame(1).data_url()},
+        {
+            "type": "text",
+            "text": "Cantata Live, request 1.\n\nWhat the user said (transcribed on the Mac):\n/compact open a tab\n\n"
+            "The image is the current screen.",
+            "text_elements": [],
+        },
+    ]
+
+
+def test_tool_calls_become_live_tools_and_results_go_back_with_the_screen_after_and_what_the_user_said():
+    codex = FakeCodex([call("act", {"lines": ["press cmd+t"]}), call("say", '{"text": "Done"}'), completed()])
+
+    def answer(name, args):
+        if name == "act":
+            return {"ok": True, "done": ["press cmd+t (ok)"]}, frame(2), "/stop, open Mail instead"
+        return {"ok": False, "error": "busy"}, None, ""
+
+    async def run():
+        turns = await opened(codex)
+        return await drive(turns, "open a tab", frame(1), answer)
+
+    events = asyncio.run(run())
+    assert [(e.name, e.args) for e in events if e.kind == "tool_call"] == [
+        ("act", {"lines": ["press cmd+t"]}),
+        ("say", {"text": "Done"}),
+    ]
+    act, said = tool_replies(codex)
+    assert act == {
+        "success": True,
+        "contentItems": [
+            {"type": "inputText", "text": '{"ok": true, "done": ["press cmd+t (ok)"]}'},
+            {
+                "type": "inputText",
+                "text": "The user said more while you worked (transcribed on the Mac). It may add to, correct, or "
+                "cancel the request:\n/stop, open Mail instead",
+            },
+            {"type": "inputImage", "imageUrl": frame(2).data_url()},
+        ],
+    }
+    assert said == {"success": False, "contentItems": [{"type": "inputText", "text": '{"ok": false, "error": "busy"}'}]}
+    assert codex.sent("turn/steer") == [] and codex.sent("turn/interrupt") == []
+
+
+def test_speech_during_a_turn_reaches_codex_with_the_next_tool_result_and_never_steers_or_stops_it():
+    gate = asyncio.Event()
+    codex = FakeCodex([gate, call("act", {"lines": ["press tab"]}), completed()])
+
+    async def run():
+        s, client = mac_session()
+        turns = CodexTurns(client=codex)
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the form", "next tab")), None, None)  # fmt: skip
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        await say(agent)
+        await until(lambda: codex.sent("turn/start"))
+        await say(agent)  # an instant phrase, said while the turn runs
+        await until(lambda: agent.user_text == "next tab")
+        gate.set()
+        await until(lambda: tool_replies(codex) and not turns.running)
+        await agent.close()
+        return client.lines
+
+    lines = asyncio.run(run())
+    assert lines == ["press tab"]  # what was said meanwhile never ran as an instant command
+    (act,) = tool_replies(codex)
+    assert act["contentItems"][1]["text"].endswith("cancel the request:\nnext tab")
+    assert len(codex.sent("turn/start")) == 1
+    assert codex.sent("turn/steer") == [] and codex.sent("turn/interrupt") == []
+
+
+# ------------------------------------------------------------------ threads
+def test_requests_share_a_thread_until_its_token_total_passes_the_budget_then_a_new_one_recaps_them():
+    codex = FakeCodex(
+        [call("act", {"lines": ["press tab"]}), tokens(600), completed()],
+        [note("item/agentMessage/delta", delta="Printing now"), tokens(1300), completed()],
+        [completed()],
+    )
+
+    async def run():
+        turns = await opened(codex, budget=1000)
+        for n, text in enumerate(("open the report", "print it", "close it"), 1):
+            await drive(turns, text, frame(n))
+        return turns
+
+    turns = asyncio.run(run())
+    starts = codex.sent("turn/start")
+    assert [s["threadId"] for s in starts] == ["th_1", "th_1", "th_2"]
+    assert turns.thread_ids == ["th_1", "th_2"] and codex.unsubscribed == ["th_1"]
+    assert codex.sent("thread/unsubscribe") == [{"threadId": "th_1"}]  # Codex can unload it
+    assert [[item["type"] for item in s["input"]] for s in starts] == [["image", "text"]] * 3
+    assert starts[2]["input"][0]["url"] == frame(3).data_url()  # only the newest screen
+    assert "Earlier requests" not in starts[1]["input"][1]["text"]  # the thread still holds them
+    assert starts[2]["input"][1]["text"] == (
+        "Cantata Live, request 3.\n"
+        "Earlier requests, oldest first:\n"
+        '- "open the report" -> completed: act {"lines": ["press tab"]}\n'
+        '- "print it" -> completed: wrote "Printing now"\n'
+        "\nWhat the user said (transcribed on the Mac):\nclose it\n\nThe image is the current screen."
+    )
+
+
+def test_a_zero_budget_starts_a_fresh_thread_for_every_request():
+    codex = FakeCodex()
+
+    async def run():
+        turns = await opened(codex, budget=0)
+        for n in range(1, 4):
+            await drive(turns, f"request {n}", frame(n))
+        return turns
+
+    turns = asyncio.run(run())
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2", "th_3"]
+    assert turns.thread_ids == ["th_1", "th_2", "th_3"]
+
+
+def test_warm_starts_the_next_thread_once_while_the_user_speaks_and_the_next_request_uses_it():
+    codex = FakeCodex()
+
+    async def run():
+        turns = await opened(codex, budget=0)
+        await turns.warm()  # the thread from open has served nothing yet
+        unused = len(codex.sent("thread/start"))
+        await drive(turns, "first", frame(1))
+        codex.start_gate = asyncio.Event()
+        await asyncio.gather(turns.warm(), turns.warm())  # two utterances begin
+        second = asyncio.create_task(drive(turns, "second", frame(2)))
+        await asyncio.sleep(0.01)
+        await turns.warm()  # speech during the request
+        codex.start_gate.set()
+        await second
+        await turns.warm()
+        await until(lambda: len(codex.sent("thread/start")) == 3)
+        methods = [m for m, _ in codex.requests if m in ("thread/start", "turn/start")]
+        await drive(turns, "third", frame(3))
+        return unused, methods, [m for m, _ in codex.requests if m in ("thread/start", "turn/start")]
+
+    unused, warmed, everything = asyncio.run(run())
+    assert unused == 1
+    assert warmed == ["thread/start", "turn/start", "thread/start", "turn/start", "thread/start"]
+    assert everything == warmed + ["turn/start"]  # the third request paid no thread/start
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2", "th_3"]
+
+
+def test_a_failed_warm_start_does_not_stop_the_next_request():
+    codex = FakeCodex()
+
+    async def run():
+        turns = await opened(codex, budget=0)
+        await drive(turns, "first", frame(1))
+        codex.failing_starts = 1
+        await turns.warm()
+        await until(lambda: len(codex.sent("thread/start")) == 2)
+        await asyncio.sleep(0)
+        await drive(turns, "second", frame(2))
+
+    asyncio.run(run())
+    assert len(codex.sent("thread/start")) == 3
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]
+
+
+# ------------------------------------------------------------------ served model, plan limit, safety
+def test_the_served_model_comes_from_thread_start_and_follows_a_reroute():
+    codex = FakeCodex(
+        [note("model/rerouted", fromModel="gpt-6.1-terra-2026-12", toModel="gpt-6.2-sol", reason="x"), completed()],
+        [completed()],
+        model="gpt-6.1-terra-2026-12",
+    )
+
+    async def run():
+        turns = await opened(codex)
+        at_open = turns.served_model
+        first = await drive(turns, "open a tab", frame(1))
+        second = await drive(turns, "and another", frame(2))
+        return turns, at_open, first, second
+
+    turns, at_open, first, second = asyncio.run(run())
+    assert at_open == "gpt-6.1-terra-2026-12"
+    assert [(e.kind, e.text) for e in first if e.kind == "model"] == [("model", "gpt-6.2-sol")]
+    assert [e for e in second if e.kind == "model"] == []
+    assert turns.served_model == "gpt-6.2-sol"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        [failed("usageLimitExceeded", "You've hit your usage limit. Try again at 5:40 PM."), completed()],
+        [
+            completed(
+                "failed",
+                {
+                    "message": "You've hit your usage limit. Try again at 5:40 PM.",
+                    "codexErrorInfo": "usageLimitExceeded",
+                },
+            )
+        ],  # fmt: skip
+    ],
+    ids=["error notification", "failed turn"],
+)
+def test_a_reached_plan_limit_raises_plan_limit(script):
+    codex = FakeCodex(script)
+
+    async def run():
+        turns = await opened(codex)
+        with pytest.raises(PlanLimit) as err:
+            await drive(turns, "open a tab", frame(1))
+        return str(err.value)
+
+    assert asyncio.run(run()) == "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
+
+
+def test_a_rate_limit_is_an_ordinary_error_and_a_retried_error_is_none():
+    codex = FakeCodex(
+        [failed("rateLimitExceeded", "Rate limit reached"), completed()],
+        [note("error", error={"message": "stream lost", "codexErrorInfo": None}, willRetry=True), completed()],
+    )
+
+    async def run():
+        turns = await opened(codex)
+        with pytest.raises(ProviderError) as err:
+            await drive(turns, "open a tab", frame(1))
+        await drive(turns, "open a tab", frame(2))
+        return err.value
+
+    error = asyncio.run(run())
+    assert type(error) is ProviderError and str(error) == "Codex error: Rate limit reached"
+
+
+@pytest.mark.parametrize(
+    "step, reply",
+    [
+        (started("commandExecution", command="ls"), None),
+        (started("mcpToolCall", server="x", tool="y"), None),
+        (started("dynamicToolCall", tool="shell", arguments={}), None),
+        (call("shell", {"cmd": "ls"}), (None, {"code": -32601, "message": "not supported by Cantata"})),
+        (
+            call("act", {"lines": ["press tab"]}, namespace="other"),
+            (None, {"code": -32601, "message": "not supported by Cantata"}),
+        ),  # fmt: skip
+        (asks("item/commandExecution/requestApproval", itemId="i", command="ls"), ({"decision": "cancel"}, None)),
+    ],
+    ids=["shell", "mcp", "tool not offered", "call not offered", "namespaced call", "approval"],
+)
+def test_anything_but_an_offered_live_tool_stops_the_turn_with_an_error(step, reply):
+    codex = FakeCodex([step, completed()], [completed()])
+
+    async def run():
+        turns = await opened(codex)
+        with pytest.raises(ProviderError, match="which Cantata does not allow; the turn was stopped"):
+            await drive(turns, "list my files", frame(1))
+        await drive(turns, "open a tab", frame(2))
+
+    asyncio.run(run())
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert [(result, error) for _, result, error in codex.replies] == ([reply] if reply else [])
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]  # the stopped thread is retired
+
+
+def test_each_model_call_logs_its_tokens_as_numbers_only(capsys):
+    codex = FakeCodex(
+        [call("act", {"lines": ['type "marmalade"']}), tokens(9000, 6100, 4096, 42, 30), completed()],
+    )
+
+    async def run():
+        turns = await opened(codex)
+        return await drive(turns, 'type "marmalade"', frame(1), lambda n, a: ({"ok": True}, None, "quokka"))
+
+    events = asyncio.run(run())
+    (usage,) = [e.usage for e in events if e.kind == "usage"]
+    assert (usage.in_text, usage.out_text) == (6100, 42)
+    logged = [line for line in capsys.readouterr().err.splitlines() if line.startswith("live: ")]
+    assert "live: tokens: 6100 in (4096 cached), 42 out (30 reasoning), thread total 9000" in logged
+    assert not [line for line in logged if "marmalade" in line or "quokka" in line], logged

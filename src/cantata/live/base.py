@@ -59,9 +59,12 @@ class LiveEvent:
     """One thing that happened in the live session.
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
-          interrupted | activity | turn_complete | usage | error | closed |
+          interrupted | activity | turn_complete | usage | model | error | closed |
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model)
+
+    model: the backend's served model changed (text). error: name "plan_limit" when the
+    plan's usage limit was reached, with text the user sees.
     """
 
     kind: str
