@@ -9,31 +9,40 @@ The rest is stubbed:
            answers `<line> (ok)`. No input is ever posted. 170 ms after each
            acknowledgement a changed frame enters the ring, the way an app
            answers on a real Mac, so post-action waits behave as there.
+           Lines a `draw` call sends are drawings, not actions.
   find     every @"target" resolves to one fixed point
   check    always yes
   task     delegation is refused (it would start the planner on another model)
 
 The only network is the Live provider itself. A WAV per phrase and voice
 (macOS `say`, cached in --out-dir) goes to `LiveAgent.feed_audio` as 24 kHz
-PCM16 in 40 ms chunks at real-time pace, then silence until the run completes
-or --timeout passes.
+PCM16 in 40 ms chunks at real-time pace: 1 s of silence first, so a noise
+floor seeds as on a live mic, then the WAV, then silence until the run
+completes or --timeout passes.
 
 Clocks (session clock, ms from speech end, which is when the chunk holding
-the last voiced 20 ms frame was fed):
-  first action    the first acknowledged line after speech end
+the last voiced sample was fed):
+  first action    the first acknowledged line; one before speech end (the
+                  model acted mid-sentence) is negative and the row is
+                  marked early_action
   completion      the first `turn_complete` after the first action (after
-                  speech end when nothing acted); with no `turn_complete`
-                  within --settle s of the last line and no model turn
-                  running, the last line ("last_ack": an instant command)
+                  speech end when nothing acted), and never before the last
+                  line or say. A backend that reports `running` (Astra,
+                  Terra) and has no model turn running completes at its last
+                  line once --settle s pass with no `turn_complete`
+                  ("last_ack": an instant command). A backend that does not
+                  report it waits for `turn_complete` or the timeout.
 
 Plan usage, ChatGPT specs only and best effort: `account/rateLimits/read`
-before and after each provider block (numbers only) and
-`account/usage/read` per Codex thread a run used.
+before and after each provider block and `account/usage/read` per Codex
+thread a run used. Only numbers under known key names are kept, and an
+error is kept as its class name only.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import io
 import json
@@ -51,6 +60,7 @@ from typing import Any, Callable, Literal
 from PIL import Image, ImageDraw, ImageFont
 
 from .bench_live import make_wav, median, p95, read_wav, voiced_span
+from .commands import Command, parse_line
 from .config import split_spec
 from .decide.base import Answer
 from .live import Found, LiveAgent, LiveEvent, make_backend
@@ -65,8 +75,10 @@ LABEL = (
 )
 RATE = 24_000
 CHUNK_S = 0.04
+LEAD_S = 1.0  # silence before each phrase: a live mic hears the room before the user speaks
 ACK_FRAME_S = 0.17
 STUB_POINT = (640, 322)  # the search box's centre
+SCREEN = (1280, 800)
 CHATGPT_VENDORS = {"chatgpt-live", "astra"}
 DEFAULT_PROVIDERS = "chatgpt-live:gpt-6.3-astra,chatgpt-live:gpt-6.1-terra"
 DEFAULT_VOICES = "Samantha,Rishi,Aman"
@@ -76,16 +88,18 @@ DEFAULT_VOICES = "Samantha,Rishi,Aman"
 class Phrase:
     """One spoken request.
 
-    instant: `expect` is the exact lines instant.plan writes for it on the
-    synthetic screen with no pointer (macOS keys). A run matches when its
-    acknowledged lines equal these (a scroll: the same direction).
-    model: `expect` is words, any one of which the model's first act or say
-    should mention (case-insensitive)."""
+    instant: `expect` is the lines instant.plan writes for it on the synthetic
+    screen with no pointer (macOS keys). A run matches when its acknowledged
+    lines parse to the same commands (a scroll: the same direction).
+    model: `expect` is words. An action phrase matches when a line ran and a
+    line or a target it resolved mentions one of them. An `answer` phrase
+    matches when the reply (words, say or drawing) mentions one."""
 
     id: str
     text: str
     category: Literal["instant", "model"]
     expect: tuple[str, ...]
+    answer: bool = False
 
 
 PHRASES: tuple[Phrase, ...] = (
@@ -104,7 +118,9 @@ PHRASES: tuple[Phrase, ...] = (
     Phrase("type-hello", "type hello in the search box", "model", ("hello",)),
     Phrase("search-weather", "search for weather", "model", ("weather",)),
     Phrase("address-bar", "click the address bar", "model", ("address", "url", "cmd+l")),
-    Phrase("whats-on-screen", "what's on my screen", "model", ("inbox", "docs", "news", "search", "example")),
+    Phrase(
+        "whats-on-screen", "what's on my screen", "model", ("inbox", "docs", "news", "search", "example"), answer=True
+    ),
     Phrase("go-back", "go back", "model", ("back", "cmd+[", "cmd+left")),
     Phrase("close-window", "close this window", "model", ("cmd+w", "close")),
     Phrase("scroll-bottom", "scroll down to the bottom of the page", "model", ("scroll", "end", "cmd+down")),
@@ -127,8 +143,9 @@ def select_phrases(spec: str) -> tuple[Phrase, ...]:
 
 
 def run_order(phrases, voices) -> list[tuple[Phrase, str]]:
-    """Every phrase once per round, the voice rotating with the phrase, so a
-    cost guard that stops early has still heard each phrase and every voice."""
+    """One round per voice. Each round has every phrase once, in list order,
+    so the first round covers every phrase before any repeats; the voice
+    rotates with the phrase, so across rounds each phrase hears every voice."""
     return [(p, voices[(k + r) % len(voices)]) for r in range(len(voices)) for k, p in enumerate(phrases)]
 
 
@@ -139,7 +156,7 @@ TABS = (("Inbox", 80, 280), ("Docs", 290, 490), ("News", 500, 700))
 @lru_cache(maxsize=2)
 def screen_jpeg(variant: int) -> bytes:
     """The synthetic screen; variants differ in one dark block (bottom right)."""
-    im = Image.new("RGB", (1280, 800), (245, 245, 245))
+    im = Image.new("RGB", SCREEN, (245, 245, 245))
     d = ImageDraw.Draw(im)
     try:
         font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 18)
@@ -165,13 +182,16 @@ def screen_jpeg(variant: int) -> bytes:
 
 # ------------------------------------------------------------------ stubs
 class StubResolver:
-    """Every @"target" is at one fixed point; nothing reads a real screen."""
+    """Every @"target" is at one fixed point; nothing reads a real screen.
+    Keeps what it was asked to find: a click on a find ref matches on that."""
 
-    def __init__(self):
+    def __init__(self, targets: list[str]):
         self.stats = {"stub": 0}
+        self.targets = targets
 
     async def find(self, target, wait_s: float = 0.0):
         self.stats["stub"] += 1
+        self.targets.append(str(target)[:80])
         return Found(*STUB_POINT, label=str(target)[:80], via="stub", ms=0.0)
 
 
@@ -182,6 +202,10 @@ class YesDecider:
         return [Answer(q.name, q.kind, probability=1.0) for q in questions]
 
 
+# Set while LiveAgent.tool_draw runs: its lines reach live_act like actions.
+DRAWING: contextvars.ContextVar[bool] = contextvars.ContextVar("bench_speech_drawing", default=False)
+
+
 class Stage:
     """A Session with no client: the synthetic screen in its ring, acts that
     are only recorded, and a tap on everything the agent emits."""
@@ -189,10 +213,11 @@ class Stage:
     def __init__(self, cfg):
         s = self.s = Session(cfg)
         s.platform = "macos"  # instant zoom lines use cmd, as on the user's Mac
-        self.acks: list[tuple[float, str]] = []
+        self.acks: list[tuple[float, str]] = []  # actions only
+        self.drawn: list[tuple[float, str]] = []
+        self.said: list[tuple[float, str]] = []
+        self.targets: list[str] = []
         self.events: list[tuple[float, LiveEvent]] = []
-        self.said: list[float] = []
-        self.refused: list[str] = []
         self.variant = 0
         self.push()
         s.live_act = self.live_act
@@ -201,16 +226,34 @@ class Stage:
         s.stop = self.stop
 
     def push(self) -> None:
-        self.s.ring.push(Frame(screen_jpeg(self.variant), 1280, 800, t=self.s.clock.now()))
+        self.s.ring.push(Frame(screen_jpeg(self.variant), *SCREEN, t=self.s.clock.now()))
 
     def _changed(self) -> None:
         self.variant ^= 1
         self.push()
 
+    def attach(self, agent: LiveAgent) -> None:
+        """Tap the agent's events and mark its drawings."""
+        on_event, draw = agent._on_event, agent.tool_draw
+
+        async def tap(ev: LiveEvent) -> None:
+            self.events.append((self.s.clock.now(), ev))
+            await on_event(ev)
+
+        async def tool_draw(*a, **k):
+            token = DRAWING.set(True)
+            try:
+                return await draw(*a, **k)
+            finally:
+                DRAWING.reset(token)
+
+        agent._on_event, agent.tool_draw = tap, tool_draw
+
     async def live_act(self, lines):
+        into = self.drawn if DRAWING.get() else self.acks
         out = []
         for line in lines:
-            self.acks.append((self.s.clock.now(), line))
+            into.append((self.s.clock.now(), line))
             out.append(f"{line} (ok)")
         asyncio.get_running_loop().call_later(ACK_FRAME_S, self._changed)
         return out
@@ -219,14 +262,18 @@ class Stage:
         if kind.startswith("computer.") and kind != "computer.label.updated":
             raise RuntimeError(f"bench speech never sends {kind}")
         if kind == "say":
-            self.said.append(self.s.clock.now())
+            self.said.append((self.s.clock.now(), str(data.get("text") or "")))
 
     async def start(self, text, user=False, **kw):
-        self.refused.append("delegate")
         raise ValueError("delegation is off in bench speech")
 
     async def stop(self, notify=True):
         return None
+
+    def words(self) -> str:
+        """Everything the model replied with besides actions (memory only)."""
+        out = [ev.text for _, ev in self.events if ev.kind == "transcript_out"]
+        return " ".join(out + [t for _, t in self.said] + [line for _, line in self.drawn])
 
 
 # ------------------------------------------------------------- one run
@@ -239,16 +286,18 @@ class Run:
     backend: str = ""  # the class that ran it: a spec's vendor picks the module, not the model
     silence_ms: int | None = None  # the backend's end-of-speech silence; inside every number
     speech_s: float = 0.0
-    first_action_ms: float | None = None
-    first_response_ms: float | None = None  # first action or say
+    first_action_ms: float | None = None  # negative: acted before speech end
+    first_response_ms: float | None = None  # first action, say or drawing
+    early_action: bool = False
     completion_ms: float | None = None
     completion_source: str = "none"  # turn_complete | last_ack | none
     timed_out: bool = False
     matched: bool = False
     model_turns: int = 0
     tool_calls: list[str] = field(default_factory=list)
-    acks: list[dict] = field(default_factory=list)  # {"ms": from speech end, "line": ...}
-    heard: str = ""
+    acks: list[dict] = field(default_factory=list)  # {"ms": from speech end, "line": ...}, actions only
+    drawn: int = 0  # drawing lines (not actions)
+    heard_overlap: float | None = None  # share of the phrase's words in the final transcript
     tokens_in: int = 0
     tokens_out: int = 0
     credits_micros: int | None = None
@@ -256,9 +305,38 @@ class Run:
     errors: list[str] = field(default_factory=list)
 
 
+def _command(line: str) -> tuple[str, dict] | None:
+    p = parse_line(line, width=SCREEN[0], height=SCREEN[1])
+    return (p.verb, p.args) if isinstance(p, Command) else None
+
+
+def _sign(v) -> int:
+    return (v > 0) - (v < 0)
+
+
+def _scroll(line: str) -> tuple[int, int] | None:
+    """(sign of dx, sign of dy) of a scroll line, else None."""
+    c = _command(line)
+    if c is None or c[0] != "scroll":
+        return None
+    return _sign(c[1].get("dx", 0)), _sign(c[1].get("dy", 0))
+
+
+def same_line(got: str, want: str) -> bool:
+    """The same command once parsed (`ctrl+tab` is `control+tab`, `open Safari`
+    is `open "Safari"`); a scroll in the same direction: a model aims at an
+    element and picks its own amount, the instant grammar uses the centre."""
+    if (want_dir := _scroll(want)) is not None:
+        return _scroll(got) == want_dir
+    g, w = _command(got), _command(want)
+    return got == want if g is None or w is None else g == w
+
+
 def oracle(phrase: Phrase) -> list[tuple[str, dict]]:
     """The fake backend's answer: what a perfect model would do (offline runs).
     `act` refuses raw coordinates, so a scroll aims at @"page"."""
+    if phrase.answer:
+        return [("say", {"text": f"I see {phrase.expect[0]}"})]
     if phrase.category == "model":
         return [("act", {"lines": [f'click @"{phrase.expect[0]}"']})]
     lines = []
@@ -269,45 +347,39 @@ def oracle(phrase: Phrase) -> list[tuple[str, dict]]:
     return [("act", {"lines": lines})]
 
 
-def _sign(v: int) -> int:
-    return (v > 0) - (v < 0)
-
-
-def _scroll(line: str) -> tuple[int, int] | None:
-    """(sign of dx, sign of dy) of a `scroll X Y DX DY` line, else None."""
-    parts = line.split()
-    if len(parts) != 5 or parts[0] != "scroll":
-        return None
-    try:
-        return _sign(int(parts[3])), _sign(int(parts[4]))
-    except ValueError:
-        return None
-
-
-def completion(acks, turns, speech_end: float, now: float, settle: float, busy: bool) -> tuple[float, str] | None:
-    """(time, source) once the run is complete, else None. See the module doc."""
-    first = next((t for t, _ in acks if t >= speech_end), None)
-    after = first if first is not None else speech_end
-    if (tc := next((t for t in turns if t > after), None)) is not None:
-        return tc, "turn_complete"
-    if first is not None and not busy and now - acks[-1][0] >= settle:
-        return acks[-1][0], "last_ack"
-    return None
-
-
-def same_line(got: str, want: str) -> bool:
-    """Equal, or for a scroll the same direction: a model aims at an element
-    and picks its own amount, the instant grammar uses the frame centre."""
-    want_dir = _scroll(want)
-    return got == want or (want_dir is not None and _scroll(got) == want_dir)
-
-
-def matches(phrase: Phrase, lines: list[str], calls: list[LiveEvent]) -> bool:
+def matches(phrase: Phrase, stage: Stage) -> bool:
+    lines = [line for _, line in stage.acks]
     if phrase.category == "instant":
         return len(lines) == len(phrase.expect) and all(map(same_line, lines, phrase.expect))
-    first = next((c.args for c in calls if c.name in ("act", "say")), None)
-    text = json.dumps(first, ensure_ascii=False) if first is not None else (lines[0] if lines else "")
-    return any(k.lower() in text.lower() for k in phrase.expect)
+    if phrase.answer:
+        text = stage.words()
+    elif not lines:
+        return False  # refused in words, or rejected before any line ran
+    else:
+        text = " ".join(lines + stage.targets)
+    return any(k in text.lower() for k in phrase.expect)
+
+
+def overlap(said: str, heard: str) -> float:
+    words = lambda s: set(re.findall(r"[a-z0-9']+", s.lower().replace("’", "'")))  # noqa: E731
+    want = words(said)
+    return round(len(want & words(heard)) / len(want), 2) if want else 0.0
+
+
+def completion(acks, responses, turns, speech_end: float, now: float, settle: float, running):
+    """(time, source) once the run is complete, else None (see the module doc).
+    `running`: the backend's own flag, None when it does not report one."""
+    first = acks[0][0] if acks else None
+    after = first if first is not None else speech_end
+    tc = next((t for t in turns if t > after), None)
+    if tc is None and first is not None:
+        # The turn ended before its actions ran (the fake backend ends its turn when it calls its tools).
+        tc = next((t for t in turns if t > speech_end), None)
+    if tc is not None:
+        return max([tc, *responses]), "turn_complete"
+    if running is False and acks and now - acks[-1][0] >= settle:
+        return acks[-1][0], "last_ack"
+    return None
 
 
 def thread_ids(backend) -> list[str]:
@@ -324,6 +396,11 @@ def thread_ids(backend) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _running(backend) -> bool | None:
+    value = getattr(backend, "running", None)
+    return value if isinstance(value, bool) else None
+
+
 async def run_one(
     cfg,
     spec: str,
@@ -336,6 +413,7 @@ async def run_one(
     settle: float,
     client=None,
     make: Callable[..., Any] = make_backend,
+    lead_s: float = LEAD_S,
 ) -> Run:
     stage = Stage(cfg)
     s = stage.s
@@ -347,17 +425,11 @@ async def run_one(
         row.backend = type(backend).__name__
         if (silence_s := getattr(backend, "silence_s", None)) is not None:
             row.silence_ms = round(silence_s * 1000)
-        agent = LiveAgent(s, backend, StubResolver(), YesDecider())
-        inner = agent._on_event
-
-        async def tap(ev: LiveEvent) -> None:
-            stage.events.append((s.clock.now(), ev))
-            await inner(ev)
-
-        agent._on_event = tap
+        agent = LiveAgent(s, backend, StubResolver(stage.targets), YesDecider())
+        stage.attach(agent)
         await agent.start()
         s.live = agent
-        speech_end, done = await feed(stage, agent, backend, pcm, span, timeout=timeout, settle=settle)
+        speech_end, done = await feed(stage, agent, backend, pcm, span, timeout=timeout, settle=settle, lead_s=lead_s)
         measure(row, stage, agent, backend, phrase, speech_end, done)
         if client is not None:
             row.credits_micros, row.usage_error = await thread_usage(client, backend)
@@ -373,29 +445,33 @@ async def run_one(
     return row
 
 
-async def feed(stage: Stage, agent, backend, pcm: bytes, span, *, timeout: float, settle: float):
-    """Feed the WAV, then silence, at real-time pace (monotonic deadlines,
-    never counts of short sleeps). Returns (speech end, (t, source) or None)."""
+async def feed(stage: Stage, agent, backend, pcm: bytes, span, *, timeout: float, settle: float, lead_s: float):
+    """Feed `lead_s` of silence, the WAV, then silence, at real-time pace
+    (monotonic deadlines, never counts of short sleeps).
+    Returns (speech end, (t, source) or None)."""
     s = stage.s
     chunk = int(RATE * CHUNK_S) * 2
-    n = math.ceil(len(pcm) / chunk)
-    end_i = min(n - 1, max(0, (round(span[1] * RATE) - 1) // (chunk // 2)))  # chunk of the last voiced sample
+    lead = round(lead_s / CHUNK_S)
+    audio = bytes(lead * chunk) + pcm
+    n = math.ceil(len(audio) / chunk)
+    end_i = lead + max(0, (round(span[1] * RATE) - 1) // (chunk // 2))  # chunk of the last voiced sample
+    end_i = min(n - 1, end_i)
     silence = bytes(chunk)
     t0 = time.monotonic()
     speech_end = s.clock.now()
     i = 0
     while True:
         await asyncio.sleep(max(0.0, t0 + i * CHUNK_S - time.monotonic()))
-        agent.feed_audio(pcm[i * chunk : (i + 1) * chunk] if i < n else silence)
+        agent.feed_audio(audio[i * chunk : (i + 1) * chunk] if i < n else silence)
         if i == end_i:
             speech_end = s.clock.now()
         i += 1
         if i < n:
             continue
         now = s.clock.now()
-        busy = bool(agent.tasks) or bool(getattr(backend, "running", False))
         turns = [t for t, ev in stage.events if ev.kind == "turn_complete"]
-        done = completion(stage.acks, turns, speech_end, now, settle, busy)
+        responses = [t for t, _ in stage.acks + stage.said + stage.drawn]
+        done = completion(stage.acks, responses, turns, speech_end, now, settle, _running(backend))
         if done is not None and not agent.tasks:
             return speech_end, done
         if now - speech_end > timeout:
@@ -406,59 +482,90 @@ def measure(row: Run, stage: Stage, agent, backend, phrase: Phrase, speech_end: 
     def ms(t):
         return None if t is None else round((t - speech_end) * 1000)
 
-    first = next((t for t, _ in stage.acks if t >= speech_end), None)
-    said = next((t for t in stage.said if t >= speech_end), None)
+    first = stage.acks[0][0] if stage.acks else None
+    responses = [t for t, _ in stage.acks + stage.said + stage.drawn]
     row.first_action_ms = ms(first)
-    row.first_response_ms = ms(min((t for t in (first, said) if t is not None), default=None))
+    row.first_response_ms = ms(min(responses, default=None))
+    row.early_action = first is not None and first < speech_end
     row.timed_out = done is None
     if done is not None:
         row.completion_ms, row.completion_source = ms(done[0]), done[1]
     row.acks = [{"ms": ms(t), "line": line} for t, line in stage.acks]
+    row.drawn = len(stage.drawn)
     calls = [ev for _, ev in stage.events if ev.kind == "tool_call"]
     row.tool_calls = [c.name for c in calls]
     heard = [ev.text for _, ev in stage.events if ev.kind == "transcript_in" and ev.final]
-    row.heard = heard[-1][:200] if heard else ""
+    row.heard_overlap = overlap(phrase.text, heard[-1]) if heard else None
     for _, ev in stage.events:
         if ev.kind == "usage" and ev.usage:
             u = ev.usage
             row.tokens_in += u.in_text + u.in_audio + u.in_image
             row.tokens_out += u.out_text + u.out_audio
     turns = sum(1 for _, ev in stage.events if ev.kind == "turn_complete")
-    running = bool(getattr(backend, "running", False))
-    row.model_turns = turns or int(bool(row.tokens_in or row.tokens_out or running))
-    row.matched = matches(phrase, [line for _, line in stage.acks], calls)
+    running = _running(backend)
+    # A backend that does not report `running` had a model turn once its model called a tool.
+    called = running is None and any(c.name != "instant" for c in calls)
+    row.model_turns = turns or int(called or bool(row.tokens_in or row.tokens_out) or bool(running))
+    row.matched = matches(phrase, stage)
     row.errors += agent.metrics.errors[-5:]
 
 
 # ------------------------------------------------------------- plan usage
-_PRIVATE_KEY = re.compile(r"id$|email|account|user|token", re.I)
+# The numeric fields read from account/rateLimits/read (Codex app-server, 2026-12): rateLimits.primary and
+# .secondary carry usedPercent, windowDurationMins and resetsAt. Nothing under any other key is kept.
+KNOWN_KEYS = frozenset({"rateLimits", "primary", "secondary", "usedPercent", "windowDurationMins", "resetsAt"})
+ROLLOVER_S = 60  # resetsAt jitters by a second between reads; a new window moves it by its length
 
 
 def numbers(o: Any, path: str = "") -> dict[str, float]:
-    """Numeric leaves of a JSON reply by dotted path. Keys that name ids,
-    emails, accounts, users or tokens are dropped, and so is every string."""
+    """Numeric leaves under known key names, by dotted path. Lists, strings,
+    booleans and every other key are dropped."""
     out: dict[str, float] = {}
     if isinstance(o, dict):
         for k, v in o.items():
-            if not _PRIVATE_KEY.search(str(k)):
-                out.update(numbers(v, f"{path}.{k}" if path else str(k)))
-    elif isinstance(o, list):
-        for i, v in enumerate(o):
-            out.update(numbers(v, f"{path}[{i}]"))
-    elif isinstance(o, (int, float)) and not isinstance(o, bool):
+            if k in KNOWN_KEYS:
+                out.update(numbers(v, f"{path}.{k}" if path else k))
+    elif isinstance(o, (int, float)) and not isinstance(o, bool) and path:
         out[path] = o
     return out
 
 
-def _short(exc: Exception) -> str:
-    return redact(f"{type(exc).__name__}: {exc}")[:200]
+def credits(o: Any) -> int | None:
+    """The first numeric estimatedUsageCreditsMicros anywhere in a reply."""
+    if isinstance(o, dict):
+        v = o.get("estimatedUsageCreditsMicros")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return int(v)
+        o = list(o.values())
+    if isinstance(o, list):
+        for v in o:
+            if (found := credits(v)) is not None:
+                return found
+    return None
 
 
 async def rate_limits(client) -> dict:
     try:
         return {"numbers": numbers(await client.request("account/rateLimits/read", {}, 20))}
     except Exception as exc:
-        return {"error": _short(exc)}
+        return {"error": type(exc).__name__}
+
+
+def window_deltas(before: dict[str, float], after: dict[str, float]) -> dict[str, dict]:
+    """Per rate-limit window: the change in usedPercent, or that the window
+    rolled over between the reads (its resetsAt moved). Timestamps are never
+    diffed."""
+    out: dict[str, dict] = {}
+    for key, used in after.items():
+        if not key.endswith(".usedPercent") or key not in before:
+            continue
+        window = key.removesuffix(".usedPercent")
+        r0, r1 = before.get(window + ".resetsAt"), after.get(window + ".resetsAt")
+        if r0 is not None and r1 is not None and abs(r1 - r0) > ROLLOVER_S:
+            out[window] = {"rolled_over": True}
+        else:
+            out[window] = {"used_percent": round(used - before[key], 4)}
+    return out
 
 
 async def thread_usage(client, backend) -> tuple[int | None, str]:
@@ -470,14 +577,12 @@ async def thread_usage(client, backend) -> tuple[int | None, str]:
         try:
             reply = await client.request("account/usage/read", {"threadId": tid}, 20)
         except Exception as exc:
-            errors.append(_short(exc))
+            errors.append(type(exc).__name__)
             continue
-        value = numbers(reply)
-        hits = [v for k, v in value.items() if k.split(".")[-1] == "estimatedUsageCreditsMicros"]
-        if hits:
-            total = (total or 0) + int(hits[0])
+        if (value := credits(reply)) is not None:
+            total = (total or 0) + value
         else:
-            errors.append("no estimatedUsageCreditsMicros in the reply")
+            errors.append("no estimatedUsageCreditsMicros")
     return total, "; ".join(errors)
 
 
@@ -509,42 +614,45 @@ async def bench_provider(
     max_model_turns: int,
     make: Callable[..., Any] = make_backend,
     log: Callable[[str], None] = print,
+    lead_s: float = LEAD_S,
 ) -> tuple[list[Run], dict]:
-    """All runs of one provider. Once it used `max_model_turns` model turns,
-    no phrase that would call its model runs: every model phrase, and instant
-    phrases too once one of them called the model (on Astra all do)."""
+    """All runs of one provider. Before each run: once the provider used
+    `max_model_turns` model turns, no phrase that might call its model is
+    sent. That is every model phrase, and every instant phrase unless an
+    earlier instant phrase ran with no model turn (Terra; on Astra each is one)."""
     info: dict[str, Any] = {"provider": spec, "skipped": 0, "max_model_turns": max_model_turns}
     client = None
     if make is make_backend:
         try:
             client = await plan_client(cfg, spec)
         except Exception as exc:
-            info["plan_error"] = _short(exc)
+            info["plan_error"] = type(exc).__name__
     if client is not None:
         info["rate_limits_before"] = await rate_limits(client)
     rows: list[Run] = []
-    turns, instant_calls_model = 0, False
+    turns = 0
+    instant_local: bool | None = None  # unknown until an instant phrase ran
     for phrase, voice in order:
-        if turns >= max_model_turns and (phrase.category == "model" or instant_calls_model):
+        may_call_model = phrase.category == "model" or instant_local is not True
+        if may_call_model and turns >= max_model_turns:
             info["skipped"] += 1
             continue
         pcm, span = wavs[(phrase.id, voice)]
         row = await run_one(
-            cfg, spec, phrase, voice, pcm, span, timeout=timeout, settle=settle, client=client, make=make
+            cfg, spec, phrase, voice, pcm, span, timeout=timeout, settle=settle, client=client, make=make, lead_s=lead_s
         )
         turns += row.model_turns
-        instant_calls_model |= phrase.category == "instant" and row.model_turns > 0
+        if phrase.category == "instant" and instant_local is not False:
+            instant_local = row.model_turns == 0
         rows.append(row)
         log(run_line(row))
     info["model_turns"] = turns
+    ran = {r.phrase for r in rows}
+    info["never_ran"] = list(dict.fromkeys(p.id for p, _ in order if p.id not in ran))
     if client is not None:
         after = info["rate_limits_after"] = await rate_limits(client)
         before = info["rate_limits_before"].get("numbers") or {}
-        info["rate_limit_deltas"] = {
-            k: round(v - before[k], 4)
-            for k, v in (after.get("numbers") or {}).items()
-            if k in before and v != before[k]
-        }
+        info["rate_limit_windows"] = window_deltas(before, after.get("numbers") or {})
     return rows, info
 
 
@@ -556,9 +664,10 @@ def _ms(v) -> str:
 def run_line(r: Run) -> str:
     verdict = "match" if r.matched else "MISS "
     done = f"{_ms(r.completion_ms)} ms ({r.completion_source})" if not r.timed_out else "TIMEOUT"
+    early = " EARLY" if r.early_action else ""
     err = f" | {r.errors[0][:100]}" if r.errors else ""
     return (
-        f"{r.provider:<30} {r.phrase:<16} {r.voice:<10} {verdict} act {_ms(r.first_action_ms):>5} ms  "
+        f"{r.provider:<30} {r.phrase:<16} {r.voice:<10} {verdict} act {_ms(r.first_action_ms):>5} ms{early}  "
         f"done {done}  turns {r.model_turns}  tok {r.tokens_in}/{r.tokens_out}{err}"
     )
 
@@ -571,7 +680,7 @@ def summary(rows: list[Run]) -> list[dict]:
     for (provider, category), rs in groups.items():
         act = [r.first_action_ms for r in rs]
         done = [r.completion_ms for r in rs]
-        credits = [r.credits_micros for r in rs if r.credits_micros is not None]
+        spent = [r.credits_micros for r in rs if r.credits_micros is not None]
         out.append(
             {
                 "provider": provider,
@@ -583,28 +692,40 @@ def summary(rows: list[Run]) -> list[dict]:
                 "done_p50_ms": median(done),
                 "done_p95_ms": p95(done),
                 "no_action": sum(r.first_action_ms is None for r in rs),
+                "early": sum(r.early_action for r in rs),
                 "timeouts": sum(r.timed_out for r in rs),
                 "model_turns": sum(r.model_turns for r in rs),
                 "tokens_in": sum(r.tokens_in for r in rs),
                 "tokens_out": sum(r.tokens_out for r in rs),
-                "credits_micros": sum(credits) if credits else None,
+                "credits_micros": sum(spent) if spent else None,
             }
         )
     return out
 
 
+def _windows(b: dict) -> str:
+    err = b["rate_limits_after"].get("error") or b["rate_limits_before"].get("error")
+    if err:
+        return f"unavailable ({err})"
+    parts = []
+    for window, d in (b.get("rate_limit_windows") or {}).items():
+        name = window.removeprefix("rateLimits.")
+        parts.append(f"{name} rolled over" if d.get("rolled_over") else f"{name} {d['used_percent']:+g}% used")
+    return ", ".join(parts) or "no window reported"
+
+
 def table(rows: list[Run], blocks: list[dict]) -> str:
     head = (
         f"{'provider':<30} {'category':<8} {'n':>3} {'match':>5} {'act p50/p95 ms':>15} {'done p50/p95 ms':>16} "
-        f"{'no act':>6} {'t/o':>3} {'turns':>5} {'tokens in/out':>14} {'credits µ':>9}"
+        f"{'no act':>6} {'early':>5} {'t/o':>3} {'turns':>5} {'tokens in/out':>14} {'credits µ':>9}"
     )
     lines = [LABEL, "", head, "-" * len(head)]
     for g in summary(rows):
         lines.append(
             f"{g['provider']:<30} {g['category']:<8} {g['n']:>3} {g['matched']:>5} "
             f"{_ms(g['act_p50_ms']) + ' / ' + _ms(g['act_p95_ms']):>15} "
-            f"{_ms(g['done_p50_ms']) + ' / ' + _ms(g['done_p95_ms']):>16} {g['no_action']:>6} {g['timeouts']:>3} "
-            f"{g['model_turns']:>5} {str(g['tokens_in']) + '/' + str(g['tokens_out']):>14} "
+            f"{_ms(g['done_p50_ms']) + ' / ' + _ms(g['done_p95_ms']):>16} {g['no_action']:>6} {g['early']:>5} "
+            f"{g['timeouts']:>3} {g['model_turns']:>5} {str(g['tokens_in']) + '/' + str(g['tokens_out']):>14} "
             f"{'-' if g['credits_micros'] is None else g['credits_micros']:>9}"
         )
     for b in blocks:
@@ -614,26 +735,48 @@ def table(rows: list[Run], blocks: list[dict]) -> str:
         lines += [
             "",
             f"{b['provider']}: ran on {', '.join(kinds) or '-'}, end-of-speech silence "
-            f"{'/'.join(map(str, silence)) or '-'} ms",
+            f"{'/'.join(map(str, silence)) or '-'} ms, {b['model_turns']} model turns",
         ]
         if b["skipped"]:
             lines.append(
                 f"  cost guard: {b['skipped']} runs not sent after {b['model_turns']} model turns "
                 f"(--max-model-turns {b['max_model_turns']})"
             )
+        if b.get("never_ran"):
+            lines.append(f"  never ran: {', '.join(b['never_ran'])}")
         if "plan_error" in b:
-            lines.append(f"  plan usage unavailable: {b['plan_error']}")
+            lines.append(f"  plan usage unavailable ({b['plan_error']})")
         if "rate_limits_after" in b:
-            deltas = b.get("rate_limit_deltas") or {}
-            err = b["rate_limits_after"].get("error") or b["rate_limits_before"].get("error")
-            text = err or ", ".join(f"{k} {v:+g}" for k, v in deltas.items()) or "no change"
-            lines.append(f"  rate limits over the block: {text}")
+            lines.append(f"  rate limits over the block: {_windows(b)}")
         if errs := sorted({r.usage_error for r in rs if r.usage_error}):
             lines.append(f"  account/usage/read: {errs[0]}" + (f" (+{len(errs) - 1} more)" if len(errs) > 1 else ""))
     return "\n".join(lines)
 
 
 # -------------------------------------------------------------------- CLI
+_VOICE_LINE = re.compile(r"^(.*?)\s+[a-z]{2,3}_[A-Za-z0-9]+\s+#")
+
+
+def parse_voices(listing: str) -> set[str]:
+    """Voice names in `say -v '?'` output, full ("Rishi (English (India))")
+    and short ("Rishi"): `say -v` takes either."""
+    names: set[str] = set()
+    for line in listing.splitlines():
+        if m := _VOICE_LINE.match(line):
+            name = m.group(1).strip()
+            names |= {name, name.split(" (")[0]}
+    return names
+
+
+def installed_voices() -> set[str] | None:
+    """The voices `say` has, or None without `say`. An unknown `say -v` name
+    still exits 0 and speaks in the default voice, so names are checked first."""
+    if shutil.which("say") is None:
+        return None
+    out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, check=True).stdout
+    return parse_voices(out)
+
+
 def prepare_wavs(phrases, voices, wav_dir: Path) -> dict:
     """(phrase id, voice) -> (24 kHz PCM16, voiced span); WAVs cached by name."""
     wav_dir.mkdir(parents=True, exist_ok=True)
@@ -663,14 +806,18 @@ async def bench_speech(args, cfg, make: Callable[..., Any] = make_backend) -> in
         return 2
     out_dir = Path(args.out_dir or tempfile.mkdtemp(prefix="cantata-bench-speech-"))
     wav_dir = out_dir / "wav"
+    known = installed_voices()
+    if known is not None and (unknown := [v for v in voices if v not in known]):
+        print(f"voice {unknown[0]!r} is not installed (`say -v '?'` lists the installed voices)")
+        return 2
     missing = [(p, v) for p in phrases for v in voices if not (wav_dir / f"{p.id}_{v}.wav").exists()]
-    if missing and shutil.which("say") is None:
+    if missing and known is None:
         print(f"no WAV for {missing[0][0].id} ({missing[0][1]}) in {wav_dir}, and macOS `say` is not here")
         return 2
     try:
         wavs = prepare_wavs(phrases, voices, wav_dir)
     except subprocess.CalledProcessError as exc:
-        print(f"`say` failed (is every voice in --voices installed?): {exc}")
+        print(f"`say` failed: {exc}")
         return 2
     cfg = copy.copy(cfg)
     cfg.log_sessions = False
