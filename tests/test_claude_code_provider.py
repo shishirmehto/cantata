@@ -2,17 +2,18 @@ import asyncio
 import json
 import os
 import sys
+import time
 
 import pytest
 
 from cantata.config import Config
-from cantata.providers import get_provider
+from cantata.providers import claude_code, get_provider
 from cantata.providers.auto import AutoProvider, connected
-from cantata.providers.base import Message, ProviderError
+from cantata.providers.base import Message, PlanLimit, ProviderError
 from cantata.providers.claude_code import ClaudeCodeProvider, argv, find_claude
 from cantata.types import Frame
 
-# The stub CLI is a script with a shebang, and no CLI is trusted on Windows yet (chatgpt.ownership_issue).
+# The fake CLI is a script with a shebang, and no CLI is trusted on Windows yet (chatgpt.ownership_issue).
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Claude Code CLI is trusted on Windows yet")
 
 MSGS = [Message("system", "You write Cantata command lines."), Message("user", "Task: open Safari")]
@@ -35,84 +36,193 @@ OK = [
     {"type": "result", "subtype": "success", "is_error": False, "result": "click 1 2\n"},
 ]
 
+# The fake `claude`. It records its start and every stdin message to a JSONL file, answers "/clear" the way
+# Claude Code 2.1 does, and answers each other user message with the next scripted turn. Turns are numbered
+# across every process the test starts, by counting the user messages already recorded. A turn is
+# {"events": [...]} (default: one reply whose input_tokens is the number of user messages in this
+# conversation), "sleep" (seconds before answering) and "exit" (seconds after answering, then it exits).
+FAKE = r"""
+import json, os, sys, time
 
-def stub(tmp_path, lines, name="claude"):
-    """A fake `claude`: records its argv, stdin and environment, then prints `lines`."""
-    record = tmp_path / "record.json"
-    script = tmp_path / "bin" / name
-    script.parent.mkdir(exist_ok=True)
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, os, sys\n"
-        f"json.dump({{'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'env': dict(os.environ), "
-        f"'cwd': os.getcwd()}}, open({str(record)!r}, 'w'))\n"
-        f"for l in {json.dumps([json.dumps(x) for x in lines])}: print(l, flush=True)\n"
-    )
-    script.chmod(0o755)
-    return str(script), record
+CFG = json.loads(CONFIG)
 
 
-def collect(p, images=(FRAME,)):
-    async def go():
-        return "".join([d async for d in p.stream(MSGS, images=images)])
+def record(**kw):
+    with open(CFG["record"], "a") as f:
+        f.write(json.dumps(kw) + "\n")
 
-    return asyncio.run(go())
+
+def out(ev):
+    print(json.dumps(ev), flush=True)
+
+
+def init():
+    return {"type": "system", "subtype": "init", "tools": CFG["tools"], "mcp_servers": []}
+
+
+def reply(conversation):
+    start = {"model": "claude-fake-1", "usage": {"input_tokens": conversation}}
+    text = "click 1 2\n"
+    return [
+        init(),
+        {"type": "stream_event", "event": {"type": "message_start", "message": start}},
+        {"type": "stream_event", "event": {"type": "content_block_delta",
+                                           "delta": {"type": "text_delta", "text": "click 1 "}}},
+        {"type": "stream_event", "event": {"type": "content_block_delta",
+                                           "delta": {"type": "text_delta", "text": "2\n"}}},
+        {"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 4}}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": text, "num_turns": 1,
+         "duration_api_ms": 420},
+    ]
+
+
+record(kind="start", pid=os.getpid(), argv=sys.argv[1:], env=dict(os.environ), cwd=os.getcwd())
+conversation = 0
+while line := sys.stdin.readline():
+    msg = json.loads(line)
+    content = msg["message"]["content"]
+    text = content if isinstance(content, str) else content[-1]["text"]
+    if text == "/clear":
+        record(kind="clear", pid=os.getpid())
+        conversation = 0
+        if CFG["reset"]:
+            out({"type": "conversation_reset", "new_conversation_id": "c", "trigger": "clear"})
+        out(init())
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0})
+        continue
+    with open(CFG["record"]) as f:
+        n = sum(1 for r in f if json.loads(r)["kind"] == "user")
+    record(kind="user", pid=os.getpid(), message=msg)
+    conversation += 1
+    turn = CFG["turns"][n] if n < len(CFG["turns"]) else {}
+    time.sleep(turn.get("sleep", 0))
+    for ev in turn.get("events") or reply(conversation):
+        out(ev)
+    if "exit" in turn:
+        time.sleep(turn["exit"])
+        sys.exit(0)
+"""
+
+
+class Fake:
+    """A fake `claude` on disk and what it recorded."""
+
+    def __init__(self, tmp_path, turns=(), reset=True, tools=()):
+        self.record = tmp_path / "record.jsonl"
+        self.path = tmp_path / "bin" / "claude"
+        self.path.parent.mkdir(exist_ok=True)
+        config = {"record": str(self.record), "turns": list(turns), "reset": reset, "tools": list(tools)}
+        self.path.write_text(f"#!{sys.executable}\nCONFIG = {json.dumps(json.dumps(config))}\n{FAKE}")
+        self.path.chmod(0o755)
+        self.bin = str(self.path)
+
+    def records(self, kind=None):
+        if not self.record.exists():
+            return []
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        return [r for r in rows if kind is None or r["kind"] == kind]
+
+    def pids(self):
+        return [r["pid"] for r in self.records("start")]
+
+
+@pytest.fixture(autouse=True)
+def no_child_outlives_a_test():
+    yield
+    claude_code.kill_all()
+
+
+async def text(p, msgs=MSGS, images=(FRAME,)):
+    return "".join([d async for d in p.stream(msgs, images=images)])
+
+
+def collect(p, images=(FRAME,), msgs=MSGS):
+    return asyncio.run(text(p, msgs, images))
+
+
+def gone(pid, wait=3.0):
+    """True once no process has this pid: it was stopped and reaped."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def utc(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 @posix_only
 def test_streams_text_and_runs_locked_down(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-pass")
-    claude, record = stub(tmp_path, OK)
-    p = ClaudeCodeProvider("haiku", claude_bin=claude)
+    fake = Fake(tmp_path, turns=[{"events": OK}])
+    p = ClaudeCodeProvider("haiku", claude_bin=fake.bin)
     assert collect(p) == "click 1 2\n"
-    seen = json.loads(record.read_text())
-    a = seen["argv"]
+    [start] = fake.records("start")
+    a = start["argv"]
     assert a[a.index("--tools") + 1] == "" and a[a.index("--setting-sources") + 1] == ""
     assert {"-p", "--strict-mcp-config", "--no-session-persistence", "--include-partial-messages"} <= set(a)
     assert a[a.index("--system-prompt") + 1] == "You write Cantata command lines."
     assert a[a.index("--model") + 1] == "haiku"
-    msg = json.loads(seen["stdin"])
-    content = msg["message"]["content"]
+    [sent] = fake.records("user")
+    content = sent["message"]["message"]["content"]
     assert content[0]["type"] == "image" and content[0]["source"]["data"] == FRAME.b64()
     assert content[-1] == {"type": "text", "text": "Task: open Safari"}
-    assert "ANTHROPIC_API_KEY" not in seen["env"]  # the CLI uses the user's own sign-in
-    assert os.path.basename(seen["cwd"]).startswith("cantata-claude-")
+    assert "ANTHROPIC_API_KEY" not in start["env"]  # the CLI uses the user's own sign-in
+    assert os.path.basename(start["cwd"]).startswith("cantata-claude-")
     assert p.timing.first_token_at is not None and p.timing.input_tokens == 9
 
 
 @posix_only
 def test_signed_out_says_how_to_sign_in(tmp_path):
-    claude, _ = stub(
+    fake = Fake(
         tmp_path,
-        [{"type": "result", "subtype": "success", "is_error": True, "result": "Failed to authenticate: OAuth expired"}],
+        turns=[
+            {
+                "events": [
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": True,
+                        "result": "Failed to authenticate: OAuth expired",
+                    }
+                ]
+            }
+        ],
     )
     with pytest.raises(ProviderError, match="not signed in.*/login"):
-        collect(ClaudeCodeProvider(claude_bin=claude))
+        collect(ClaudeCodeProvider(claude_bin=fake.bin))
 
 
 @posix_only
 def test_other_failures_are_short_and_redacted(tmp_path):
-    claude, _ = stub(
-        tmp_path,
-        [
-            {
-                "type": "result",
-                "subtype": "error_during_execution",
-                "is_error": True,
-                "result": "boom sk-ant-api03-" + "x" * 40,
-            }
-        ],
-    )
+    failed = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "result": "boom sk-ant-api03-" + "x" * 40,
+    }
+    fake = Fake(tmp_path, turns=[{"events": [failed]}])
     with pytest.raises(ProviderError) as e:
-        collect(ClaudeCodeProvider(claude_bin=claude))
+        collect(ClaudeCodeProvider(claude_bin=fake.bin))
     assert "boom" in str(e.value) and "xxxxxxxxxx" not in str(e.value)
 
 
 @posix_only
 def test_a_cli_that_stops_early_fails_the_turn(tmp_path):
-    claude, _ = stub(tmp_path, OK[:3])
+    fake = Fake(tmp_path, turns=[{"events": OK[:3], "exit": 0}])
     with pytest.raises(ProviderError, match="stopped before"):
-        collect(ClaudeCodeProvider(claude_bin=claude))
+        collect(ClaudeCodeProvider(claude_bin=fake.bin))
 
 
 def test_no_cli_found_is_a_clear_error():
@@ -122,8 +232,8 @@ def test_no_cli_found_is_a_clear_error():
 
 @posix_only
 def test_find_claude_takes_only_a_trusted_absolute_path(tmp_path, monkeypatch):
-    claude, _ = stub(tmp_path, OK)
-    assert find_claude(env={"CANTATA_CLAUDE_BIN": claude}, home=tmp_path) == claude
+    fake = Fake(tmp_path)
+    assert find_claude(env={"CANTATA_CLAUDE_BIN": fake.bin}, home=tmp_path) == fake.bin
     assert find_claude(env={"CANTATA_CLAUDE_BIN": "bin/claude"}, home=tmp_path) is None
 
 
@@ -154,3 +264,204 @@ def test_auto_counts_claude_code_connected_only_with_a_cli(monkeypatch):
     assert not connected("claude-code:", Config())
     monkeypatch.setattr("cantata.providers.claude_code.find_claude", lambda config=None: "/x/claude")
     assert connected("claude-code:", Config())
+
+
+@posix_only
+def test_calls_share_one_process_and_each_starts_an_empty_conversation(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        return [(await text(p), p.timing.input_tokens) for _ in range(2)]
+
+    assert asyncio.run(go()) == [("click 1 2\n", 1), ("click 1 2\n", 1)]  # 1: only this call's message
+    assert len(fake.pids()) == 1
+    assert [r["kind"] for r in fake.records()] == ["start", "clear", "user", "clear", "user"]
+
+
+@posix_only
+def test_a_different_system_prompt_gets_its_own_process(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+    other = [Message("system", "You answer questions."), MSGS[1]]
+
+    async def go():
+        for msgs in (MSGS, other, MSGS):
+            await text(p, msgs)
+
+    asyncio.run(go())
+    starts = fake.records("start")
+    assert [s["argv"][s["argv"].index("--system-prompt") + 1] for s in starts] == [
+        "You write Cantata command lines.",
+        "You answer questions.",
+    ]
+    assert [u["pid"] for u in fake.records("user")] == [starts[0]["pid"], starts[1]["pid"], starts[0]["pid"]]
+
+
+@posix_only
+def test_overlapping_calls_get_their_own_processes(tmp_path):
+    fake = Fake(tmp_path, turns=[{"sleep": 0.3}, {"sleep": 0.3}])
+    planner, decider = ClaudeCodeProvider(claude_bin=fake.bin), ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        return await asyncio.gather(text(planner), text(decider))
+
+    assert asyncio.run(go()) == ["click 1 2\n", "click 1 2\n"]
+    assert sorted(u["pid"] for u in fake.records("user")) == sorted(fake.pids()) and len(fake.pids()) == 2
+
+
+@posix_only
+def test_a_stream_closed_mid_turn_kills_its_process(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        s = p.stream(MSGS, images=(FRAME,))
+        first = await s.__anext__()
+        await s.aclose()
+        killed = await asyncio.to_thread(gone, fake.pids()[0])
+        return first, killed, await text(p)
+
+    assert asyncio.run(go()) == ("click 1 ", True, "click 1 2\n")
+    assert len(fake.pids()) == 2
+
+
+@posix_only
+@pytest.mark.parametrize("pause", [0.0, 0.8], ids=["dies-during-reset", "already-exited"])
+def test_a_child_that_exited_while_idle_is_replaced(tmp_path, pause):
+    fake = Fake(tmp_path, turns=[{"exit": 0.3}])  # answers, then exits 0.3 s later while idle
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        first = await text(p)
+        await asyncio.sleep(pause)
+        return [first, await text(p)]
+
+    assert asyncio.run(go()) == ["click 1 2\n", "click 1 2\n"]
+    assert [u["pid"] for u in fake.records("user")] == fake.pids()  # the second call ran on a new process
+
+
+@posix_only
+def test_a_cli_that_does_not_report_the_reset_is_never_used(tmp_path):
+    fake = Fake(tmp_path, reset=False)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        for _ in range(2):
+            with pytest.raises(ProviderError):
+                await text(p)
+
+    asyncio.run(go())
+    assert len(fake.pids()) == 2 and all(gone(pid) for pid in fake.pids())
+    assert fake.records("user") == []  # the task never reached a CLI that kept its conversation
+
+
+@posix_only
+def test_a_cli_that_starts_with_tools_is_refused(tmp_path):
+    fake = Fake(tmp_path, tools=["Bash"])
+    with pytest.raises(ProviderError, match="tools"):
+        collect(ClaudeCodeProvider(claude_bin=fake.bin))
+    assert gone(fake.pids()[0]) and fake.records("user") == []
+
+
+@posix_only
+def test_a_plan_at_its_limit_raises_plan_limit_with_the_reset_time(tmp_path, utc):
+    info = {"status": "rejected", "resetsAt": 1_800_000_000, "rateLimitType": "five_hour"}  # 08:00 UTC
+    refused = [
+        OK[0],
+        {"type": "rate_limit_event", "rate_limit_info": info},
+        {"type": "result", "subtype": "success", "is_error": True, "result": "usage limit"},
+    ]
+    fake = Fake(tmp_path, turns=[{"events": refused}])
+    with pytest.raises(PlanLimit, match="08:00"):
+        collect(ClaudeCodeProvider(claude_bin=fake.bin))
+
+
+@posix_only
+def test_reports_the_served_model_and_the_api_time(tmp_path):
+    no_model = {"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {"input_tokens": 3}}}}
+    done = {"type": "result", "subtype": "success", "is_error": False, "result": "done\n", "duration_api_ms": 250}
+    done["modelUsage"] = {"claude-fake-2": {"inputTokens": 3}}
+    fake = Fake(tmp_path, turns=[{}, {"events": [OK[0], no_model, event("done\n"), done]}])
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        return [(await text(p), p.served_model, p.timing.api_ms) for _ in range(2)]
+
+    assert asyncio.run(go()) == [("click 1 2\n", "claude-fake-1", 420.0), ("done\n", "claude-fake-2", 250.0)]
+
+
+@posix_only
+def test_planner_text_never_runs_a_slash_command(tmp_path):
+    fake = Fake(tmp_path)
+    msgs = [MSGS[0], Message("user", "/clear")]
+    assert collect(ClaudeCodeProvider(claude_bin=fake.bin), msgs=msgs) == "click 1 2\n"
+    [sent] = fake.records("user")
+    assert sent["message"]["message"]["content"][-1]["text"] == "Request:\n/clear"
+
+
+@posix_only
+def test_each_event_loop_gets_a_working_child(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+    assert [collect(p), collect(p)] == ["click 1 2\n", "click 1 2\n"]
+    assert len(fake.pids()) == 2
+
+
+@posix_only
+def test_an_idle_child_exits_after_the_idle_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code, "IDLE_S", 0.2)
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        await text(p)
+        return await asyncio.to_thread(gone, fake.pids()[0])
+
+    assert asyncio.run(go())
+
+
+@posix_only
+def test_at_most_two_children_wait_idle(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        for n in range(3):
+            await text(p, [Message("system", f"prompt {n}"), MSGS[1]])
+        return [await asyncio.to_thread(gone, pid, 0.3) for pid in fake.pids()]
+
+    assert asyncio.run(go()) == [True, False, False]  # the least recently used one was stopped
+
+
+@posix_only
+def test_a_turn_past_its_deadline_fails_and_the_next_call_works(tmp_path):
+    fake = Fake(tmp_path, turns=[{"sleep": 1.0}])
+    p = ClaudeCodeProvider(claude_bin=fake.bin, turn_timeout_s=0.4)
+
+    async def go():
+        with pytest.raises(ProviderError, match="did not finish within"):
+            await text(p)
+        return await text(p)
+
+    assert asyncio.run(go()) == "click 1 2\n"
+    assert gone(fake.pids()[0]) and len(fake.pids()) == 2  # the late child was killed, not reused
+
+
+@posix_only
+def test_a_slow_consumer_gets_a_provider_error_never_a_cancellation(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin, turn_timeout_s=0.5)
+
+    async def go():
+        got = []
+        try:
+            async for delta in p.stream(MSGS, images=(FRAME,)):
+                got.append(delta)
+                await asyncio.sleep(0.4)  # handling each line; together longer than the deadline
+        except ProviderError as exc:
+            got.append(str(exc))
+        return got, asyncio.current_task().cancelling()
+
+    got, cancelling = asyncio.run(go())
+    assert got[0] == "click 1 " and "did not finish within" in got[-1] and cancelling == 0
