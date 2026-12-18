@@ -457,6 +457,10 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        acked = self.last_act_t
+        if ev.name == "act" and self.backend.result_frames and acked is not None and acked >= t0:
+            if any(not act_failed(status) for status in result.get("done") or ()):
+                await self._await_effect(ev, acked)
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -464,6 +468,20 @@ class LiveAgent:
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
         await self._reply(ev, result)
+
+    async def _await_effect(self, ev: LiveEvent, acked: float) -> None:
+        """Hold an act result until a frame changed after the last line's acknowledgement, at most
+        POST_ACTION_WAIT_S: the result goes back with the screen, and a screen from before the
+        action's effect reads as a miss. Frames that changed before the acknowledgement (the cursor
+        during a confirmation, an earlier line's effect) do not count."""
+        try:
+            await self.s.ring.wait_change_after(acked, POST_ACTION_WAIT_S)
+        except asyncio.CancelledError:
+            if ev.call_id in self._cancelled_calls:
+                raise  # the model's turn is gone: nothing to answer
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()  # stopped after the lines ran: the result still says what ran
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         try:
@@ -544,26 +562,18 @@ class LiveAgent:
         if not lines:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
-        error = ""
-        acted_t: float | None = None  # when the last line that ran was sent
         async with self.act_lock:
             for line in lines[:12]:
-                resolved, error = await self._resolve_line(line.strip())
-                if error:
-                    break
-                sent_t = self.s.clock.now()
+                resolved, err = await self._resolve_line(line.strip())
+                if err:
+                    return {"ok": False, "done": done, "error": err}
                 out = await self.s.live_act([resolved])
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
                 if act_failed(status):
-                    error = status
-                    break
-                acted_t = sent_t
-        if acted_t is not None and self.backend.result_frames:
-            # The result goes back with the screen: show the action's effect, not the frame before it.
-            await self.s.ring.wait_change_after(acted_t, POST_ACTION_WAIT_S)
-        return {"ok": False, "done": done, "error": error} if error else {"ok": True, "done": done}
+                    return {"ok": False, "done": done, "error": status}
+        return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

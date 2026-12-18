@@ -4,9 +4,11 @@ tool calls come out as Live tool calls, and each result carries a fresh frame.""
 import asyncio
 import base64
 import io
+import json
 import math
 import random
 import struct
+import time
 import wave
 
 from cantata.live import TOOLS, make_backend
@@ -565,9 +567,9 @@ def screen(color: str) -> bytes:
     return buf.getvalue()
 
 
-def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
-    """The screen changes about 170 ms after a click. A result sent with the frame from before the click
-    makes Astra think the click missed, so it clicks again."""
+def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
+    """One Astra `act` through the real LiveAgent. `live_act(s, line)` stands in for the client:
+    it returns the line's status and may push frames. Returns (reply, clock at each ack, frame times)."""
     from cantata.config import Config
     from cantata.live.agent import LiveAgent
     from cantata.server.session import Session
@@ -579,32 +581,88 @@ def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
         b = AstraLiveBackend(client=codex)
         agent = LiveAgent(s, b, None, None)
         await agent.start()
-        await b.send_frame(before)  # what Astra holds while the click runs
-        clicks: list[float] = []
-        changes: list[asyncio.Task] = []
+        s.live = agent  # Stop reaches Live's tools, as after live.start
+        await b.send_frame(before)  # what Astra holds while the action runs
+        acks: list[float] = []
+        tasks: list[asyncio.Task] = []
 
-        async def the_page_responds():
-            await asyncio.sleep(0.15)
-            s.ring.push(Frame(screen("white"), 320, 200, s.clock.now()))
+        async def client(lines):
+            status = await live_act(s, lines[0], tasks)
+            acks.append(s.clock.now())
+            if stop_after_s is not None:
+                tasks.append(asyncio.create_task(stop_later(s, stop_after_s)))
+            return [status]
 
-        async def live_act(lines):
-            clicks.append(s.clock.now())
-            changes.append(asyncio.create_task(the_page_responds()))
-            return [f"{lines[0]} (ok)"]
-
-        s.live_act = live_act
+        s.live_act = client
         await b.send_text("open a new tab")
         await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
-            "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}})  # fmt: skip
-        for _ in range(200):
+            "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": list(lines)}}})  # fmt: skip
+        for _ in range(300):
             if codex.replies:
                 break
             await asyncio.sleep(0.01)
+        s.live = None
         await agent.close()
-        return codex.replies, clicks, {f.data_url(): f.t for f in s.ring.latest(8)}
+        [(request, result)] = codex.replies
+        times = {f.data_url(): f.t for f in s.ring.latest(8)}
+        return request, result, acks, times
 
-    replies, clicks, frames = asyncio.run(run())
-    [(request, result)] = replies
+    return asyncio.run(run())
+
+
+async def stop_later(s, seconds):
+    await asyncio.sleep(seconds)
+    await s.stop()
+
+
+def responds_after(seconds, color="white"):
+    """The page shows the action's effect this long after the client acknowledges it."""
+
+    async def respond(s):
+        await asyncio.sleep(seconds)
+        s.ring.push(Frame(screen(color), 320, 200, s.clock.now()))
+
+    async def live_act(s, line, tasks):
+        tasks.append(asyncio.create_task(respond(s)))
+        return f"{line} (ok)"
+
+    return live_act
+
+
+def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
+    """The screen changes about 170 ms after a click. A result sent with the frame from before the click
+    makes Astra think the click missed, so it clicks again."""
+    request, result, acks, times = act_on_astra(responds_after(0.15))
     assert request["id"] == 7 and result["success"] is True
-    image = result["contentItems"][1]["imageUrl"]
-    assert frames[image] > clicks[0]  # the attached frame postdates the action
+    assert times[result["contentItems"][1]["imageUrl"]] > acks[0]  # the attached frame postdates the action
+
+
+def test_a_screen_change_before_the_acknowledgement_is_not_the_actions_effect():
+    """The cursor moves while the user confirms, or an earlier line's effect lands while the gate waits:
+    that frame predates the action and must not stand in for its effect."""
+    effect = responds_after(0.15)
+
+    async def live_act(s, line, tasks):
+        s.ring.push(Frame(screen("gray"), 320, 200, s.clock.now()))  # changed before the action ran
+        await asyncio.sleep(0.05)
+        return await effect(s, line, tasks)
+
+    request, result, acks, times = act_on_astra(live_act, lines=('type "jev"', "press return"))
+    attached = times[result["contentItems"][1]["imageUrl"]]
+    assert attached > acks[-1]  # taken after the last line ran, not the gray frame from before it
+
+
+def test_a_stop_while_the_result_waits_still_reports_what_ran():
+    request, result, acks, times = act_on_astra(responds_after(1.0), stop_after_s=0.1)
+    assert result["success"] is True
+    assert json.loads(result["contentItems"][0]["text"]) == {"ok": True, "done": ["press cmd+t (ok)"]}
+
+
+def test_an_act_with_no_visible_effect_answers_within_the_bound():
+    async def live_act(s, line, tasks):
+        return f"{line} (ok)"
+
+    started = time.monotonic()
+    request, result, acks, times = act_on_astra(live_act, lines=("press cmd+c",))
+    assert result["success"] is True
+    assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang
