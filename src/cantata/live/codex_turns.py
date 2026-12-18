@@ -169,6 +169,8 @@ class CodexTurns:
             raise ProviderError("no screen frame yet: Live needs Screen Recording to see the screen")
         if self.client is None:
             raise ProviderError("Live on ChatGPT is not connected")
+        if self.client.closed and self._argv is not None:
+            await self._restart()
         self._requests += 1
         request = self._requests
         thread = await self._take_thread()
@@ -263,6 +265,17 @@ class CodexTurns:
         if frame is not None:
             items.append({"type": "inputImage", "imageUrl": frame.data_url()})
         await self.client.reply(req, {"success": bool(result.get("ok", True)), "contentItems": items})
+
+    async def _restart(self) -> None:
+        """Codex stopped (it crashed, or was updated): start it again, as the chatgpt: planner does on
+        its next step. Its threads went with it, so the next request starts a new one."""
+        log("the Codex CLI stopped: starting it again")
+        if self._next is not None:
+            self._next.cancel()
+        self._thread = self._next = None
+        self.client = await shared_client(self._argv, self.workdir)  # type: ignore[arg-type]
+        if not self.client.account:
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
 
     # --------------------------------------------------------------- threads
     def _rotates(self) -> bool:

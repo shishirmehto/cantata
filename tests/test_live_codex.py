@@ -362,6 +362,33 @@ def test_a_failed_warm_start_does_not_stop_the_next_request():
     assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]
 
 
+def test_a_request_after_codex_stopped_starts_it_again_on_a_new_thread(monkeypatch):
+    first, second = FakeCodex([completed()]), FakeCodex([completed()], model="gpt-6.1-terra-2026-12")
+    started = []
+
+    async def shared_client(argv, cwd):
+        started.append(argv)
+        return second
+
+    monkeypatch.setattr(codex_turns, "shared_client", shared_client)
+
+    async def run():
+        turns = CodexTurns(client=first, argv=["/nonexistent/codex", "app-server"])
+        await turns.open("Live prompt", TOOLS)
+        await drive(turns, "open a tab", frame(1))
+        first.closed = True  # the Codex child exited
+        return await drive(turns, "and another", frame(2))
+
+    events = asyncio.run(run())
+    assert started == [["/nonexistent/codex", "app-server"]]
+    assert (len(first.sent("turn/start")), len(second.sent("thread/start")), len(second.sent("turn/start"))) == (
+        1,
+        1,
+        1,
+    )
+    assert [(e.kind, e.text) for e in events if e.kind == "model"] == [("model", "gpt-6.1-terra-2026-12")]
+
+
 # ------------------------------------------------------------------ served model, plan limit, safety
 def test_the_served_model_comes_from_thread_start_and_follows_a_reroute():
     codex = FakeCodex(
