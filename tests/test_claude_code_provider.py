@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -543,7 +544,7 @@ def test_folders_of_a_killed_brain_are_removed_once(tmp_path, monkeypatch):
     alive = tmp_path / f"cantata-claude-{os.getppid()}-c"
     for d in (stale, kept, alive):
         d.mkdir()
-        claude_code._cli_project_dir(str(d)).mkdir(parents=True)  # what Claude Code kept for that child
+        claude_code._cli_project_dir(os.path.realpath(d)).mkdir(parents=True)  # what Claude Code kept for it
     (kept / "note").write_text("not ours to delete")
     fake = Fake(tmp_path)
     assert collect(ClaudeCodeProvider(claude_bin=fake.bin)) == "click 1 2\n"
@@ -613,9 +614,58 @@ def test_a_cancel_that_lands_as_the_reset_finishes_stops_the_child(tmp_path):
     assert asyncio.run(go()) == ("CancelledError", True, [])
 
 
-def test_only_cantata_s_own_folders_are_removed_from_claude_code_s_projects(tmp_path):
-    for name in ("cantata-claude-1-ab", "my-project"):
-        claude_code._cli_project_dir(str(tmp_path / name)).mkdir(parents=True)
-        claude_code._remove_cli_project_dir(str(tmp_path / name))
-    projects = tmp_path / "claude-home" / "projects"
-    assert [d.name.endswith("-my-project") for d in projects.iterdir()] == [True]
+@posix_only
+def test_the_sweep_never_follows_a_link_or_touches_another_user_s_folder(tmp_path, monkeypatch):
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    monkeypatch.setattr(claude_code.tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(claude_code, "_swept", False)
+    dead = 99_999_999  # no such pid
+    victim = tmp_path / "work" / "my-project"  # a real project with Claude Code history
+    victim.mkdir(parents=True)
+    history = claude_code._cli_project_dir(os.path.realpath(victim))
+    history.mkdir(parents=True)
+    link = temp / f"cantata-claude-{dead}-link"
+    link.symlink_to(victim)
+    other_user = temp / f"cantata-claude-{dead}-other"
+    stale = temp / f"cantata-claude-{dead}-stale"
+    not_a_pid = temp / "cantata-claude-x-123"
+    for d in (other_user, stale, not_a_pid):
+        d.mkdir()
+        claude_code._cli_project_dir(os.path.realpath(d)).mkdir(parents=True)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):  # other_user's folder belongs to someone else
+        st = real_lstat(path, *args, **kwargs)
+        if os.path.basename(path) == other_user.name:
+            times = (int(st.st_atime), int(st.st_mtime), int(st.st_ctime))
+            return os.stat_result(
+                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1, st.st_gid, st.st_size, *times)
+            )
+        return st
+
+    monkeypatch.setattr(claude_code.os, "lstat", lstat)
+    claude_code._sweep_stale_folders()
+    monkeypatch.setattr(claude_code.os, "lstat", real_lstat)
+    assert link.is_symlink() and victim.is_dir() and history.is_dir()
+    assert other_user.is_dir() and claude_code._cli_project_dir(os.path.realpath(other_user)).is_dir()
+    assert not_a_pid.is_dir() and claude_code._cli_project_dir(os.path.realpath(not_a_pid)).is_dir()
+    assert not stale.exists() and not claude_code._cli_project_dir(os.path.realpath(stale)).exists()
+
+
+@posix_only
+def test_a_linked_or_outside_project_folder_is_never_removed(tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("history")
+    projects = Path(claude_code._projects_root())
+    projects.mkdir(parents=True)
+    linked = projects / "-tmp-cantata-claude-1-ab"
+    linked.symlink_to(victim)
+    outside = tmp_path / "-tmp-cantata-claude-2-cd"
+    outside.mkdir()
+    users_own = projects / "-Users-me-my-project"
+    users_own.mkdir()
+    for project in (linked, outside, users_own):
+        claude_code._remove_cli_project_dir(project)
+    assert (victim / "keep").exists() and linked.is_symlink() and outside.is_dir() and users_own.is_dir()

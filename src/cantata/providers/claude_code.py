@@ -50,7 +50,9 @@ import asyncio
 import atexit
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -174,6 +176,8 @@ class _Child:
 
     def __init__(self, key: Key, proc: asyncio.subprocess.Process, workdir: str):
         self.key, self.proc, self.workdir = key, proc, workdir
+        own = _own_child_folder(workdir)
+        self.cli_project = _cli_project_dir(own) if own else None  # where Claude Code keeps its screenshots
         self.loop = asyncio.get_running_loop()
         self.dead = False
         self.idle_timer: asyncio.TimerHandle | None = None
@@ -251,7 +255,7 @@ class _Child:
                 reset = reset or ev.get("type") == "conversation_reset"
             if not reset or ev.get("is_error"):
                 raise ProviderError("Claude Code did not start a new conversation, so Cantata stopped it")
-            _remove_cli_project_dir(self.workdir)  # the last call's screenshots
+            _remove_cli_project_dir(self.cli_project)  # the last call's screenshots
         except BaseException as exc:
             self.kill(f"its reset failed ({type(exc).__name__})")
             raise
@@ -280,33 +284,46 @@ class _Child:
         except (ProcessLookupError, RuntimeError):
             pass
         shutil.rmtree(self.workdir, ignore_errors=True)
-        _remove_cli_project_dir(self.workdir)
+        _remove_cli_project_dir(self.cli_project)
         log(f"stopped a child: {reason} ({len(_IDLE)} idle)")
 
 
 def _sweep_stale_folders() -> None:
-    """Remove the empty folders of children whose brain was killed (SIGTERM skips atexit). Once per brain."""
+    """Remove the empty folders of children whose brain was killed (SIGTERM skips atexit), and what Claude
+    Code kept for them. Once per brain. Only folders `_own_child_folder` accepts: never a link."""
     global _swept
     if _swept:
         return
     _swept = True
-    root = Path(tempfile.gettempdir())
-    gone = {pid for pid in {f.name.split("-")[2] for f in root.glob("cantata-claude-*-*")} if _brain_gone(pid)}
-    for folder in root.glob("cantata-claude-*-*"):
-        if folder.name.split("-")[2] in gone:
-            _remove_cli_project_dir(str(folder))
-            try:
-                folder.rmdir()  # only an empty folder: never anything a child left in it
-            except OSError:
-                pass
+    root = tempfile.gettempdir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        match = _CHILD_FOLDER.fullmatch(name)
+        if match is None or not _brain_gone(int(match.group(1))):
+            continue
+        folder = _own_child_folder(os.path.join(root, name))
+        if folder is None:
+            continue
+        _remove_cli_project_dir(_cli_project_dir(folder))
+        try:
+            os.rmdir(folder)  # only an empty folder: never anything a child left in it
+        except OSError:
+            pass
 
 
-def _brain_gone(pid: str) -> bool:
+# A child folder's name: tempfile.mkdtemp(prefix=f"cantata-claude-{pid}-").
+_CHILD_FOLDER = re.compile(r"cantata-claude-([0-9]+)-[a-z0-9_]+")
+
+
+def _brain_gone(pid: int) -> bool:
     """Whether the brain with this pid (from a folder name) has exited. Never this brain."""
-    if not pid.isdigit() or int(pid) == os.getpid():
+    if pid <= 1 or pid == os.getpid():
         return False
     try:
-        os.kill(int(pid), 0)
+        os.kill(pid, 0)
     except ProcessLookupError:
         return True
     except OSError:
@@ -314,17 +331,47 @@ def _brain_gone(pid: str) -> bool:
     return False
 
 
-def _cli_project_dir(workdir: str) -> Path:
-    """Where Claude Code keeps data for a session started in `workdir` (it saves received images there)."""
+def _own_child_folder(path: str) -> str | None:
+    """`path` resolved, if it is a child folder of Cantata's: a real directory (not a link) of this user,
+    directly in the temp folder, named like one. None for anything else."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        return None
+    real = os.path.realpath(path)
+    if os.path.dirname(real) != os.path.realpath(tempfile.gettempdir()):
+        return None
+    return real if _CHILD_FOLDER.fullmatch(os.path.basename(real)) else None
+
+
+def _projects_root() -> str:
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(workdir))
-    return Path(home, "projects", slug)
+    return os.path.realpath(os.path.join(home, "projects"))
 
 
-def _remove_cli_project_dir(workdir: str) -> None:
-    """Remove what Claude Code kept for one of Cantata's own child folders, and never any other project."""
-    if Path(workdir).name.startswith("cantata-claude-"):
-        shutil.rmtree(_cli_project_dir(workdir), ignore_errors=True)
+def _cli_project_dir(child_folder: str) -> Path:
+    """Where Claude Code keeps data, such as the images it received, for a session started in
+    `child_folder` (a path `_own_child_folder` returned): its path with every other character as "-"."""
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in child_folder)
+    return Path(_projects_root(), slug)
+
+
+def _remove_cli_project_dir(project: Path | None) -> None:
+    """Remove `project` only if it is a real directory (not a link) of this user directly in Claude Code's
+    projects folder, named for one of Cantata's child folders."""
+    if project is None or "-cantata-claude-" not in project.name:
+        return
+    try:
+        st = os.lstat(project)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        return
+    if os.path.realpath(project) != os.path.join(_projects_root(), project.name):
+        return
+    shutil.rmtree(project, ignore_errors=True)
 
 
 def _current_task() -> asyncio.Task | None:
