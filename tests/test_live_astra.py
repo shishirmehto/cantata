@@ -12,7 +12,7 @@ import time
 import wave
 
 import pytest
-from test_live_transcript import mac_session, until
+from test_live_transcript import mac_session, take_input, until
 
 from cantata.live import TOOLS, LiveAgent, make_backend
 from cantata.live.astra import AstraLiveBackend
@@ -739,6 +739,38 @@ def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
     text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
     assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
     assert errors == [text]
+
+
+def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more_acts():
+    def act(n, tid, line):
+        return {"id": n, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "act", "arguments": {"lines": [line]}}}  # fmt: skip
+
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await codex.queue.put(act(7, tid, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await take_input(s)
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(act(8, tid, "press down"))  # Codex's next call, sent before the interrupt lands
+        await until(lambda: len(codex.replies) == 2)
+        live = s.live is agent
+        await agent.close()
+        return live, client.lines, codex, tid
+
+    live, lines, codex, tid = asyncio.run(run())
+    assert live and lines == ["press tab"]
+    assert [result["contentItems"][0]["text"] for _, result in codex.replies] == [
+        '{"ok": false, "error": "stopped by the user"}',
+        "Stopped: this turn is no longer running.",
+    ]
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
 
 
 # ------------------------------------------------------------------ safety

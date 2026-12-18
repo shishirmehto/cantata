@@ -35,6 +35,7 @@ from typing import Any, AsyncIterator, Sequence
 from ..providers.base import PlanLimit, ProviderError
 from ..providers.chatgpt import ALLOWED_ITEMS, ChatGPTProvider, CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
+from .agent import STOPPED
 from .base import LiveEvent, Usage, log
 from .speech import RATE as WAV_RATE
 from .speech import Dropped, Segmenter, Started, Utterance
@@ -290,6 +291,11 @@ class AstraLiveBackend:
         req = self.pending.pop(call_id, None)
         if req is None or self.client is None:
             return
+        if result.get("error") == STOPPED and self.running:
+            # The user stopped it (Stop, or took the mouse): the turn ends here, as on the transcript
+            # path. Interrupted first, so a call Codex makes once it has the answer is never acted on.
+            await self._interrupt("stopped by the user")
+            self._wake.set()  # speech that waited goes out in a new turn
         items: list[dict] = [{"type": "inputText", "text": json.dumps(result, default=str)[:4000]}]
         if self.frame is not None:
             items.append({"type": "inputImage", "imageUrl": self.frame.data_url()})
@@ -337,6 +343,7 @@ class AstraLiveBackend:
                 pass
 
     async def _interrupt(self, why: str = "Live closed") -> None:
+        turn_id, self.turn_id = self.turn_id, ""  # from here on a call of this turn is answered as stopped
         if self.running:
             log(f"interrupted turn {self._turns} ({why})")
         for call_id in list(self.pending):
@@ -345,7 +352,6 @@ class AstraLiveBackend:
             if self.client:
                 await self.client.reply(req, {"success": False, "contentItems": [
                     {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
-        turn_id, self.turn_id = self.turn_id, ""
         self.running = False
         await self._stop_turn(turn_id)
 
