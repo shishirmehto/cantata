@@ -568,7 +568,7 @@ def test_a_tool_call_stopped_before_or_while_it_runs_gets_exactly_one_answer():
         await agent._on_event(LiveEvent("tool_call", call_id="c1", name="find", args={"target": "Save"}))
         await until(running.is_set)
         await agent._on_event(LiveEvent("tool_call", call_id="c2", name="act", args={"lines": ["press tab"]}))
-        agent.cancel_tools()  # Stop: c1 runs, c2 has not taken its first step
+        agent.stop()  # c1 runs, c2 has not taken its first step
         await until(lambda: len(backend.results) == 2)
         await asyncio.sleep(0.05)
         return backend.results, client.lines
@@ -640,8 +640,10 @@ class HeldSTT(ScriptedSTT):
         super().__init__(*texts)
         self.ready = asyncio.Event()
         self.ready.set()
+        self.started = 0
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
+        self.started += 1
         await self.ready.wait()
         return await super().transcribe(pcm, rate)
 
@@ -709,3 +711,74 @@ def test_speech_during_which_a_turn_started_and_ended_goes_to_the_model():
         return turns.texts, client.lines
 
     assert asyncio.run(run()) == (["[Cantata note] the delegated task finished", "press enter"], [])
+
+
+# ------------------------------------------------------------------ Stop
+def after_stop(s: Session) -> None:
+    s.ring.push(Frame(jpeg("gray"), 1280, 800, s.clock.now(), meta={"display": 0}))  # the app keeps sending frames
+
+
+def test_stop_drops_held_speech_and_ends_the_running_turn():
+    async def run():
+        turns = FakeTurns(["wait", ("act", {"lines": ["press tab"]})], [])
+        stt = ScriptedSTT("fill in the form", "press enter", "scroll down")
+        s, client, agent = await working(turns, stt)
+        await speak(agent.backend, CHUNKS)  # held for the running turn
+        await until(lambda: stt.calls == 2)
+        await s.stop()
+        turns.gate.set()  # the model would go on to press tab
+        after_stop(s)
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: client.lines)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == (["fill in the form"], ["scroll 640 400 0 360"])
+
+
+def test_stop_drops_speech_waiting_for_or_in_transcription_and_speech_it_cut_off():
+    async def run():
+        s, client = mac_session()
+        turns, stt = FakeTurns([]), HeldSTT("next tab", "scroll down")
+        agent = await live(s, turns, stt)
+        stt.ready.clear()
+        await speak(agent.backend, CHUNKS)  # being transcribed at Stop
+        await speak(agent.backend, CHUNKS)  # waiting for transcription at Stop
+        await speak(agent.backend, CHUNKS[:5])  # being said at Stop
+        await until(lambda: stt.started == 1)
+        await s.stop()
+        stt.ready.set()
+        after_stop(s)
+        await speak(agent.backend, CHUNKS[5:])
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: client.lines)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == ([], ["scroll 640 400 0 360"])
+
+
+def test_an_instant_command_still_on_its_way_to_live_at_stop_never_runs():
+    async def run():
+        s, client = mac_session()
+        turns, stt = FakeTurns([]), ScriptedSTT("next tab", "scroll down")
+        agent = await live(s, turns, stt)
+        handle, shown = agent._on_event, asyncio.Event()
+
+        async def on_event(ev):
+            if ev.kind == "transcript_in":
+                await shown.wait()  # Live is still showing what the user said
+            await handle(ev)
+
+        agent._on_event = on_event
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: stt.calls == 1)  # its instant command is queued behind the transcript
+        await s.stop()
+        shown.set()
+        after_stop(s)
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: client.lines)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == ([], ["scroll 640 400 0 360"])

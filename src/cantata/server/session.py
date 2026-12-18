@@ -1116,7 +1116,7 @@ class Session:
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:
-            self.live.cancel_tools()
+            self.live.stop()
         self.fresh_after = self.clock.now()
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():

@@ -91,6 +91,9 @@ class LiveBackend(Protocol):
     def events(self) -> AsyncIterator[LiveEvent]: ...
     async def close(self) -> None: ...
 
+    # Optional: drop_speech() -> None. The user pressed Stop: drop what was heard before it and
+    # not yet acted on (transcript.py). LiveAgent.stop calls it when a backend has it.
+
 
 def log(msg: str) -> None:
     print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content

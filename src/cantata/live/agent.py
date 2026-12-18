@@ -293,6 +293,13 @@ class LiveAgent:
         await asyncio.gather(*others, return_exceptions=True)
         await self.backend.close()
 
+    def stop(self) -> None:
+        """The user's Stop: cancel the running tool calls (each still gets its STOPPED answer),
+        then let a backend that holds speech drop what was said before it (drop_speech)."""
+        self.cancel_tools()
+        if (drop_speech := getattr(self.backend, "drop_speech", None)) is not None:
+            drop_speech()
+
     def cancel_tools(self) -> None:
         for t in list(self.tasks):
             t.cancel()

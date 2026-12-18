@@ -13,6 +13,8 @@ Speech never interrupts running work. Speech said while a model turn runs (a
 turn ran at any point from its start to its end) always goes to the model, never
 to an instant command: with the next tool result, or, when the turn ended first,
 as a new turn; what is held when a turn ends goes as one turn, in the order said.
+Stop (drop_speech) drops everything said before it, held, queued or being
+transcribed, and ends the running turn: nothing said before Stop acts after it.
 Log lines (`live: ` on stderr, brain.log) carry counts, kinds and times only,
 never what the user said.
 """
@@ -94,6 +96,7 @@ class Heard:
     n: int  # its number, for the log
     utterance: Utterance
     in_turn: bool  # a model turn ran at some point while it was said: it goes to the model
+    stops: int  # Stops before it began: a later Stop drops it
 
 
 class TranscriptLiveBackend:
@@ -116,6 +119,8 @@ class TranscriptLiveBackend:
         self._utterances: asyncio.Queue[Heard] = asyncio.Queue()
         self._heard = 0  # utterances so far, for the log
         self._speech_in_turn = False  # a model turn ran at some point during the speech so far
+        self._stops = 0  # the user's Stops so far
+        self._speech_stops = 0  # Stops before the speech so far began
         self._held: list[str] = []  # said or noted while a model turn ran, oldest first
         self._ran: list[str] = []  # notes on instant commands since the model's last turn
         self._turn: asyncio.Task | None = None  # the running model turn
@@ -169,6 +174,7 @@ class TranscriptLiveBackend:
         for ev in self.segmenter.feed(pcm, rate):
             if isinstance(ev, Started):
                 self._speech_in_turn = self._turn is not None
+                self._speech_stops = self._stops
                 self.q.put_nowait(LiveEvent("activity", active=True))
                 self._spawn(self.turns.warm())
                 continue
@@ -179,7 +185,7 @@ class TranscriptLiveBackend:
                 continue
             self._heard += 1
             log(f"utterance {self._heard}: speech end, {ev.seconds:.1f} s, voiced {ev.voiced_s:.1f} s")
-            self._utterances.put_nowait(Heard(self._heard, ev, self._speech_in_turn))
+            self._utterances.put_nowait(Heard(self._heard, ev, self._speech_in_turn, self._speech_stops))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frame = frame
@@ -206,6 +212,33 @@ class TranscriptLiveBackend:
         self._held = []
         await self.turns.tool_result(call_id, name, result, self.frame, note)
 
+    def drop_speech(self) -> None:
+        """The user's Stop (LiveAgent.stop): nothing said before it may act after it. Drops held
+        speech and utterances waiting for transcription (one being transcribed or still being said
+        is dropped when it comes up), ends the running turn, and takes back the tool calls and
+        instant commands LiveAgent has not picked up yet. LiveAgent answers the ones it has."""
+        if self.closed:
+            return
+        self._stops += 1
+        dropped = len(self._held)
+        self._held = []
+        while not self._utterances.empty():
+            self._utterances.get_nowait()
+            dropped += 1
+        pending = [self.q.get_nowait() for _ in range(self.q.qsize())]
+        for ev in pending:
+            if ev.kind not in ("tool_call", "instant"):
+                self.q.put_nowait(ev)
+            elif (future := self._instant.get(ev.call_id)) is not None and not future.done():
+                future.set_result({"ok": False, "error": STOPPED})
+        if (turn := self._turn) is not None:
+            self._turn = None
+            self._turn_calls.clear()
+            turn.cancel()
+            self._tasks.add(turn)  # close() still waits for it to wind down
+            turn.add_done_callback(self._background_done)
+        log(f"stop: dropped {dropped} held or queued utterances" + (", ended the turn" if turn else ""))
+
     # ---------------------------------------------------------------- output
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -227,7 +260,11 @@ class TranscriptLiveBackend:
 
     async def _hear(self, heard: Heard) -> None:
         n, u = heard.n, heard.utterance
+        if self._stale(heard):
+            return
         text = clean_transcript(await self.stt.transcribe(u.pcm16, RATE))
+        if self._stale(heard):
+            return
         words = len(text.split())
         log(f"utterance {n}: transcript ready +{ms_since(u.speech_end_t)} ms after speech end, {words} words")
         if not text:
@@ -252,9 +289,18 @@ class TranscriptLiveBackend:
         if error == STOPPED:
             log(f"utterance {n}: stopped by the user")
             return
+        if self._stale(heard):
+            return
         log(f"utterance {n}: instant miss" + (f" ({kind} failed)" if result.get("matched") else ""))
         said = text + (f"\n{NOTE} Cantata tried it directly: {error}" if error else "")
         self._to_model(n, said, u.speech_end_t)  # a note may have started a turn meanwhile
+
+    def _stale(self, heard: Heard) -> bool:
+        """Said before a later Stop: it may not act."""
+        if heard.stops == self._stops:
+            return False
+        log(f"utterance {heard.n}: dropped, said before Stop")
+        return True
 
     def _to_model(self, n: int, said: str, speech_end_t: float) -> None:
         """Hold what utterance n said for the running turn's next tool result, or start a turn with it."""
@@ -309,10 +355,12 @@ class TranscriptLiveBackend:
         except Exception as exc:
             log(f"turn {n}: failed, {type(exc).__name__}")
             self.q.put_nowait(LiveEvent("error", text=str(exc)[:300]))
-        log(f"turn {n}: end, {calls} tool calls, {time.monotonic() - t0:.1f} s")
-        self._turn = None
-        self._turn_calls.clear()
-        self.q.put_nowait(LiveEvent("turn_complete"))
+        finally:
+            log(f"turn {n}: end, {calls} tool calls, {time.monotonic() - t0:.1f} s")
+            if self._turn is asyncio.current_task():  # else Stop already let it go
+                self._turn = None
+                self._turn_calls.clear()
+            self.q.put_nowait(LiveEvent("turn_complete"))
         if self._held and not self.closed:  # one turn carries everything said meanwhile
             held, self._held = self._held, []
             self._start_turn("\n".join(held), None)
