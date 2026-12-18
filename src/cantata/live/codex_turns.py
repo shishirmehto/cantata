@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
@@ -89,6 +89,7 @@ class CodexThread:
     tokens: int = 0  # ThreadTokenUsage.total.totalTokens: every call so far, summed
     requests: int = 0
     clean: bool = True  # every turn on it completed; a stopped or failed turn retires it
+    backlog: list = field(default_factory=list)  # what it sent between turns, oldest first (_settle)
 
 
 class CodexTurns:
@@ -160,7 +161,11 @@ class CodexTurns:
 
     async def warm(self) -> None:
         """Start the next request's thread now when it needs a new one. A thread is all it starts."""
-        if self.client is not None and self._rotates():
+        if self.client is None:
+            return
+        if self._thread is not None and not self.running:  # a running turn reads the queue itself
+            self._settle(self._thread)
+        if self._rotates():
             self._starting()
 
     async def close(self) -> None:
@@ -186,26 +191,30 @@ class CodexTurns:
             await self._restart()
         self._requests += 1
         request = self._requests
-        thread = await self._take_thread()
-        if thread.model and thread.model != self.served_model:
-            self.served_model = thread.model
-            yield LiveEvent("model", text=thread.model)
-        items = [
-            {"type": "image", "url": frame.data_url()},
-            {"type": "text", "text": self._message(request, text, thread), "text_elements": []},
-        ]
-        params: dict[str, Any] = {"threadId": thread.id, "input": items}
-        if self.effort:
-            params["effort"] = self.effort
         steps: list[str] = []
         said: list[str] = []
         notes = self._notes = []
         outcome = "not finished"
+        thread: CodexThread | None = None
         turn_id = ""
         finished = False  # Codex completed the turn: nothing to interrupt
         self._stopped = False
         self.running = True
         try:
+            if self._thread is not None:  # first what it sent after its last turn: the newest token total
+                for ev in await self._catch_up(self._thread):
+                    yield ev
+            thread = await self._take_thread()
+            if thread.model and thread.model != self.served_model:
+                self.served_model = thread.model
+                yield LiveEvent("model", text=thread.model)
+            items = [
+                {"type": "image", "url": frame.data_url()},
+                {"type": "text", "text": self._message(request, text, thread), "text_elements": []},
+            ]
+            params: dict[str, Any] = {"threadId": thread.id, "input": items}
+            if self.effort:
+                params["effort"] = self.effort
             turn = await self.client.request("turn/start", params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             if not turn_id:
@@ -268,7 +277,7 @@ class CodexTurns:
             self.running = False
             for call_id in [c for c, req in self._pending.items() if turn_of(req) == turn_id]:
                 await self.client.reply(self._pending.pop(call_id), STOPPED_REPLY)
-            if not finished:  # stopped, failed, or Live closed: stop Codex too, and retire the thread
+            if thread is not None and not finished:  # stopped, failed, Live closed: stop Codex, retire the thread
                 thread.clean = False
                 if turn_id:
                     fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
@@ -324,6 +333,40 @@ class CodexTurns:
             if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and not offered):
                 return ProviderError(f"Codex started a {kind} step, which Cantata does not allow; the turn was stopped")  # fmt: skip
         return None
+
+    def _settle(self, thread: CodexThread) -> None:
+        """Move what `thread` sent since its last turn into its backlog, taking in each token total
+        on the way: Codex may send a turn's total after turn/completed, and whether the next request
+        needs a new thread depends on it. Never awaits, so warm() can call it."""
+        while not thread.queue.empty():
+            msg = thread.queue.get_nowait()
+            thread.backlog.append(msg)
+            if msg is None:  # Codex stopped
+                thread.clean = False
+            elif msg.get("method") == "thread/tokenUsage/updated":
+                total = ((msg.get("params") or {}).get("tokenUsage") or {}).get("total") or {}
+                thread.tokens = max(thread.tokens, number(total.get("totalTokens")))
+
+    async def _catch_up(self, thread: CodexThread) -> list[LiveEvent]:
+        """Handle what `thread` sent between turns, before the next request picks its thread: the
+        usage to report, a late tool call to answer as stopped, anything outside the allowlist."""
+        self._settle(thread)
+        late, thread.backlog = thread.backlog, []
+        events = []
+        for msg in late:
+            if not msg:  # Codex stopped, or WAKE
+                continue
+            if msg.get("method") == "thread/tokenUsage/updated":
+                if (usage := self._usage(thread, msg.get("params") or {})) is not None:
+                    events.append(usage)
+            elif (refused := await self._refuse(msg)) is not None:
+                thread.clean = False
+                if other := turn_of(msg):
+                    fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": other})  # type: ignore[arg-type]
+                raise refused
+            elif msg.get("method") == "item/tool/call":
+                await self.client.reply(msg, STOPPED_REPLY)  # type: ignore[union-attr]
+        return events
 
     # --------------------------------------------------------------- threads
     def _rotates(self) -> bool:

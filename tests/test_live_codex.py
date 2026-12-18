@@ -376,6 +376,23 @@ def test_a_new_thread_recaps_what_the_user_said_while_an_earlier_request_ran():
     )
 
 
+def test_a_token_total_that_arrives_after_the_turn_ended_still_retires_the_thread():
+    codex = FakeCodex([completed(), tokens(5000, inp=4900, out=100)], [completed()])
+
+    async def run():
+        turns = await opened(codex, budget=1000)
+        await drive(turns, "first", frame(1))
+        await until(lambda: not codex.queues["th_1"].empty())  # Codex sent the total after turn/completed
+        await turns.warm()  # the user starts to speak
+        await until(lambda: len(codex.sent("thread/start")) == 2)
+        return await drive(turns, "second", frame(2))
+
+    events = asyncio.run(run())
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]
+    assert len(codex.sent("thread/start")) == 2  # the one warm() started
+    assert [(e.usage.in_text, e.usage.out_text) for e in events if e.kind == "usage"] == [(4900, 100)]
+
+
 def test_a_zero_budget_starts_a_fresh_thread_for_every_request():
     codex = FakeCodex()
 
@@ -619,6 +636,22 @@ def test_anything_outside_the_allowlist_stops_the_turn_whatever_turn_it_names(st
     asyncio.run(run())
     assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_0"}, {"threadId": "th_1", "turnId": "tu_1"}]  # fmt: skip
     assert [(result, error) for _, result, error in codex.replies] == ([reply] if reply else [])
+
+
+def test_a_step_outside_the_allowlist_that_comes_after_its_turn_ended_stops_the_next_request():
+    codex = FakeCodex([completed(), started("commandExecution", command="ls")], [completed()])
+
+    async def run():
+        turns = await opened(codex)
+        await drive(turns, "first", frame(1))
+        await until(lambda: not codex.queues["th_1"].empty())
+        with pytest.raises(ProviderError, match="Codex started a commandExecution step"):
+            await drive(turns, "second", frame(2))
+        await drive(turns, "third", frame(3))
+
+    asyncio.run(run())
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2"]  # the second never reached Codex
 
 
 def test_each_model_call_logs_its_tokens_as_numbers_only(capsys):
