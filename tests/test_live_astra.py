@@ -598,10 +598,9 @@ def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
         await b.send_text("open a new tab")
         await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
             "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": list(lines)}}})  # fmt: skip
-        for _ in range(300):
-            if codex.replies:
-                break
-            await asyncio.sleep(0.01)
+        deadline = time.monotonic() + 5  # a deadline, not a count of sleeps: Windows runs sub-tick timers at once
+        while not codex.replies and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
         s.live = None
         await agent.close()
         [(request, result)] = codex.replies
