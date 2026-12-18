@@ -77,10 +77,18 @@ def dbfs(level: float) -> float:
     return 20 * math.log10(max(level, FLOOR_MIN))
 
 
+def count(value: Any) -> int:
+    """A token count from Codex; anything else counts as 0 rather than stopping the reader."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def tokens(last: dict) -> str:
     """One model call's tokens, from Codex's thread/tokenUsage `last` breakdown."""
     i, c, o, r = (
-        int(last.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+        count(last.get(k)) for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
     )
     return f"{i} in ({c} cached), {o} out ({r} reasoning)"
 
@@ -487,7 +495,7 @@ class AstraLiveBackend:
                 await self.q.put(LiveEvent("transcript_out", text=str(params.get("delta") or "")))
             elif method == "thread/tokenUsage/updated":
                 last = (params.get("tokenUsage") or {}).get("last") or {}
-                usage = Usage(in_text=int(last.get("inputTokens") or 0), out_text=int(last.get("outputTokens") or 0))
+                usage = Usage(in_text=count(last.get("inputTokens")), out_text=count(last.get("outputTokens")))
                 await self.q.put(LiveEvent("usage", usage=usage, text=tokens(last)))
             elif method == "turn/completed":
                 t = params.get("turn") or {}

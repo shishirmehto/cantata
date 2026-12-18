@@ -851,3 +851,39 @@ def test_a_cough_during_a_turn_does_not_restart_its_timeline(capsys):
     lines = "".join(err).splitlines()
     assert any(line.startswith("live: dropped 0.10 s of voice") for line in lines)
     assert timed(lines, "first tool call")[0] >= 250  # from the request 0.3 s back, not from the cough
+
+
+def test_a_refused_line_is_not_logged_as_an_action_and_odd_token_counts_do_not_stop_astra(capsys):
+    """The client refused the act (nothing was posted), and Codex reported a token count that is no
+    number: brain.log says no action was posted, and the turn still ends."""
+    err: list[str] = []
+
+    async def run():
+        codex, b, agent = await astra_agent()
+
+        async def refuse(lines):
+            return [f"{lines[0]} (denied: risk 1.00 (not confirmed))"]
+
+        agent.s.live_act = refuse
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        deadline = time.monotonic() + 5
+        while not b.turn_id and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await codex.queue.put(act_call(b.turn_id, 7))
+        while not codex.replies and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        last = {"inputTokens": 6100, "cachedInputTokens": "n/a", "outputTokens": 42}
+        await codex.queue.put({"method": "thread/tokenUsage/updated", "params": {"threadId": "th_1", "tokenUsage": {"last": last}}})  # fmt: skip
+        await codex.queue.put(completed(b.turn_id))
+        while b.running and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        err.append(capsys.readouterr().err)
+        running = b.running
+        await agent.close()
+        return running
+
+    capsys.readouterr()
+    assert asyncio.run(run()) is False  # the turn ended
+    log = "".join(err)
+    assert "first tool call: act" in log and "first action posted" not in log
+    assert "tokens: 6100 in (0 cached), 42 out (0 reasoning)" in log and "turn end" in log

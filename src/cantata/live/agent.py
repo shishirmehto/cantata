@@ -646,9 +646,9 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                self.stages.first("first action posted")
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
+                self.stages.first("first action posted")
         return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
