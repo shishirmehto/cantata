@@ -9,9 +9,10 @@ model. TextTurns is the seam for that model. ProviderTurns runs any planner
 Provider (stateless per step, tools written as text lines); other clients,
 such as a Claude Code session, implement TextTurns themselves.
 
-Speech never interrupts running work. Speech that ends while a model turn
-runs is held and goes to the model with the next tool result, or, when the
-turn ends first, as one new turn with everything held, in the order said.
+Speech never interrupts running work. Speech said while a model turn runs (a
+turn ran at any point from its start to its end) always goes to the model, never
+to an instant command: with the next tool result, or, when the turn ended first,
+as a new turn; what is held when a turn ends goes as one turn, in the order said.
 Log lines (`live: ` on stderr, brain.log) carry counts, kinds and times only,
 never what the user said.
 """
@@ -23,6 +24,7 @@ import json
 import re
 import time
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any, AsyncIterator, Protocol, Sequence
 
 from ..audio import app_names, local_speech
@@ -85,6 +87,15 @@ class TextTurns(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Heard:
+    """An utterance waiting for transcription."""
+
+    n: int  # its number, for the log
+    utterance: Utterance
+    in_turn: bool  # a model turn ran at some point while it was said: it goes to the model
+
+
 class TranscriptLiveBackend:
     """A LiveBackend that listens on the Mac and sends text and the screen to a TextTurns."""
 
@@ -102,8 +113,9 @@ class TranscriptLiveBackend:
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self.frame: Frame | None = None
         self.closed = False
-        self._utterances: asyncio.Queue[tuple[int, Utterance]] = asyncio.Queue()
+        self._utterances: asyncio.Queue[Heard] = asyncio.Queue()
         self._heard = 0  # utterances so far, for the log
+        self._speech_in_turn = False  # a model turn ran at some point during the speech so far
         self._held: list[str] = []  # said or noted while a model turn ran, oldest first
         self._ran: list[str] = []  # notes on instant commands since the model's last turn
         self._turn: asyncio.Task | None = None  # the running model turn
@@ -156,6 +168,7 @@ class TranscriptLiveBackend:
             return
         for ev in self.segmenter.feed(pcm, rate):
             if isinstance(ev, Started):
+                self._speech_in_turn = self._turn is not None
                 self.q.put_nowait(LiveEvent("activity", active=True))
                 self._spawn(self.turns.warm())
                 continue
@@ -166,7 +179,7 @@ class TranscriptLiveBackend:
                 continue
             self._heard += 1
             log(f"utterance {self._heard}: speech end, {ev.seconds:.1f} s, voiced {ev.voiced_s:.1f} s")
-            self._utterances.put_nowait((self._heard, ev))
+            self._utterances.put_nowait(Heard(self._heard, ev, self._speech_in_turn))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frame = frame
@@ -205,14 +218,15 @@ class TranscriptLiveBackend:
     async def _work(self) -> None:
         """The one consumer of utterances, so they are handled in the order they were said."""
         while True:
-            n, utterance = await self._utterances.get()
+            heard = await self._utterances.get()
             try:
-                await self._hear(n, utterance)
+                await self._hear(heard)
             except Exception as exc:
-                log(f"utterance {n}: failed, {type(exc).__name__}")
+                log(f"utterance {heard.n}: failed, {type(exc).__name__}")
                 self.q.put_nowait(LiveEvent("error", text=f"Cantata could not take that in: {type(exc).__name__}"))
 
-    async def _hear(self, n: int, u: Utterance) -> None:
+    async def _hear(self, heard: Heard) -> None:
+        n, u = heard.n, heard.utterance
         text = clean_transcript(await self.stt.transcribe(u.pcm16, RATE))
         words = len(text.split())
         log(f"utterance {n}: transcript ready +{ms_since(u.speech_end_t)} ms after speech end, {words} words")
@@ -220,9 +234,8 @@ class TranscriptLiveBackend:
             return
         text, _ = app_names.fix(text)
         self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))
-        if self._turn is not None:
-            self._held.append(text)
-            log(f"utterance {n}: held for turn {self._turns}")
+        if heard.in_turn or self._turn is not None:
+            self._to_model(n, text, u.speech_end_t)
             return
         result = await self._run_instant(text)
         if result is None:
@@ -241,10 +254,15 @@ class TranscriptLiveBackend:
             return
         log(f"utterance {n}: instant miss" + (f" ({kind} failed)" if result.get("matched") else ""))
         said = text + (f"\n{NOTE} Cantata tried it directly: {error}" if error else "")
-        if self._turn is not None:  # a note started a turn while the instant command ran
+        self._to_model(n, said, u.speech_end_t)  # a note may have started a turn meanwhile
+
+    def _to_model(self, n: int, said: str, speech_end_t: float) -> None:
+        """Hold what utterance n said for the running turn's next tool result, or start a turn with it."""
+        if self._turn is not None:
             self._held.append(said)
+            log(f"utterance {n}: held for turn {self._turns}")
         else:
-            self._start_turn(said, u.speech_end_t)
+            self._start_turn(said, speech_end_t)
 
     async def _run_instant(self, text: str) -> dict | None:
         """Ask LiveAgent to run `text` as an instant command; its result comes back through
@@ -266,6 +284,8 @@ class TranscriptLiveBackend:
         text = "\n".join([*self._ran, said])
         self._ran = []
         self._turns += 1
+        if self.segmenter.speaking:
+            self._speech_in_turn = True  # what the user is saying now goes to the model too
         self._turn = asyncio.get_running_loop().create_task(self._run_turn(self._turns, text, speech_end_t))
 
     async def _run_turn(self, n: int, text: str, speech_end_t: float | None) -> None:

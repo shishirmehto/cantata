@@ -630,3 +630,82 @@ def test_provider_turns_end_with_an_error_when_a_result_never_comes(monkeypatch)
 
     with pytest.raises(ProviderError, match="no result for act"):
         asyncio.run(run())
+
+
+# ------------------------------------------------------------------ when speech goes to the model
+class HeldSTT(ScriptedSTT):
+    """A speech model whose transcripts wait while `ready` is closed."""
+
+    def __init__(self, *texts: str):
+        super().__init__(*texts)
+        self.ready = asyncio.Event()
+        self.ready.set()
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        await self.ready.wait()
+        return await super().transcribe(pcm, rate)
+
+
+CHUNKS = [SAID[i : i + 4800] for i in range(0, len(SAID), 4800)]  # 100 ms each: 3 quiet, 6 voiced, 9 quiet
+
+
+async def speak(backend, chunks) -> None:
+    for c in chunks:
+        await backend.send_audio(c, 24000)
+
+
+async def working(turns: FakeTurns, stt: ScriptedSTT):
+    """Live whose model works on the first thing said, until turns.gate opens."""
+    s, client = mac_session()
+    agent = await live(s, turns, stt)
+    await speak(agent.backend, CHUNKS)
+    await until(lambda: turns.texts)
+    return s, client, agent
+
+
+def test_speech_said_during_a_turn_that_ends_while_it_is_transcribed_goes_to_the_model():
+    async def run():
+        turns, stt = FakeTurns(["wait"], []), HeldSTT("fill in the form", "press enter")
+        _, client, agent = await working(turns, stt)
+        stt.ready.clear()
+        await speak(agent.backend, CHUNKS)  # said, and ended, while the model works
+        turns.gate.set()  # the turn ends before the transcript is ready
+        await until(lambda: agent.backend._turn is None)
+        stt.ready.set()
+        await until(lambda: len(turns.texts) == 2)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == (["fill in the form", "press enter"], [])
+
+
+def test_speech_said_during_a_turn_that_ends_in_its_closing_quiet_goes_to_the_model():
+    async def run():
+        turns, stt = FakeTurns(["wait"], []), ScriptedSTT("fill in the form", "press enter")
+        _, client, agent = await working(turns, stt)
+        await speak(agent.backend, CHUNKS[:11])  # said, then 0.2 s of the 0.7 s that end it
+        turns.gate.set()
+        await until(lambda: agent.backend._turn is None)
+        await speak(agent.backend, CHUNKS[11:])
+        await until(lambda: len(turns.texts) == 2)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == (["fill in the form", "press enter"], [])
+
+
+def test_speech_during_which_a_turn_started_and_ended_goes_to_the_model():
+    async def run():
+        s, client = mac_session()
+        turns, stt = FakeTurns(["wait"], []), ScriptedSTT("press enter")
+        agent = await live(s, turns, stt)
+        await speak(agent.backend, CHUNKS[:5])  # the user starts to speak
+        await agent.backend.send_text("[Cantata note] the delegated task finished")  # a turn starts meanwhile
+        turns.gate.set()
+        await until(lambda: agent.backend._turn is None)
+        await speak(agent.backend, CHUNKS[5:])
+        await until(lambda: len(turns.texts) == 2)
+        await agent.close()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == (["[Cantata note] the delegated task finished", "press enter"], [])
