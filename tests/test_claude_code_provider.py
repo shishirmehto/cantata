@@ -90,6 +90,8 @@ while line := sys.stdin.readline():
             out({"type": "conversation_reset", "new_conversation_id": "c", "trigger": "clear"})
         out(init())
         out({"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0})
+        if CFG["stall"]:
+            time.sleep(60)  # reported the reset, then stops reading stdin
         continue
     with open(CFG["record"]) as f:
         n = sum(1 for r in f if json.loads(r)["kind"] == "user")
@@ -108,11 +110,17 @@ while line := sys.stdin.readline():
 class Fake:
     """A fake `claude` on disk and what it recorded."""
 
-    def __init__(self, tmp_path, turns=(), reset=True, tools=()):
+    def __init__(self, tmp_path, turns=(), reset=True, tools=(), stall=False):
         self.record = tmp_path / "record.jsonl"
         self.path = tmp_path / "bin" / "claude"
         self.path.parent.mkdir(exist_ok=True)
-        config = {"record": str(self.record), "turns": list(turns), "reset": reset, "tools": list(tools)}
+        config = {
+            "record": str(self.record),
+            "turns": list(turns),
+            "reset": reset,
+            "tools": list(tools),
+            "stall": stall,
+        }
         self.path.write_text(f"#!{sys.executable}\nCONFIG = {json.dumps(json.dumps(config))}\n{FAKE}")
         self.path.chmod(0o755)
         self.bin = str(self.path)
@@ -436,12 +444,15 @@ def test_at_most_two_children_wait_idle(tmp_path):
 
 @posix_only
 def test_a_turn_past_its_deadline_fails_and_the_next_call_works(tmp_path):
-    fake = Fake(tmp_path, turns=[{"sleep": 1.0}])
-    p = ClaudeCodeProvider(claude_bin=fake.bin, turn_timeout_s=0.4)
+    fake = Fake(tmp_path, turns=[{}, {"sleep": 3.0}])
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
 
     async def go():
+        await text(p)  # warm: the deadline below never has to cover a process start on a busy machine
+        p.turn_timeout_s = 1.0
         with pytest.raises(ProviderError, match="did not finish within"):
             await text(p)
+        p.turn_timeout_s = 30.0
         return await text(p)
 
     assert asyncio.run(go()) == "click 1 2\n"
@@ -451,17 +462,67 @@ def test_a_turn_past_its_deadline_fails_and_the_next_call_works(tmp_path):
 @posix_only
 def test_a_slow_consumer_gets_a_provider_error_never_a_cancellation(tmp_path):
     fake = Fake(tmp_path)
-    p = ClaudeCodeProvider(claude_bin=fake.bin, turn_timeout_s=0.5)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
 
     async def go():
+        await text(p)  # warm, so the deadline below covers only the turn
+        p.turn_timeout_s = 1.0
         got = []
         try:
             async for delta in p.stream(MSGS, images=(FRAME,)):
                 got.append(delta)
-                await asyncio.sleep(0.4)  # handling each line; together longer than the deadline
+                await asyncio.sleep(0.8)  # handling each line; together longer than the deadline
         except ProviderError as exc:
             got.append(str(exc))
         return got, asyncio.current_task().cancelling()
 
     got, cancelling = asyncio.run(go())
     assert got[0] == "click 1 " and "did not finish within" in got[-1] and cancelling == 0
+
+
+@posix_only
+def test_a_child_that_exits_after_its_result_is_never_pooled(tmp_path):
+    fake = Fake(tmp_path, turns=[{"exit": 0}])  # answers the first task, then exits at once
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def slow(n):
+        got = []
+        async for delta in p.stream([Message("system", f"prompt {n}"), MSGS[1]], images=(FRAME,)):
+            got.append(delta)
+            await asyncio.sleep(0.3)  # the exit lands while the caller still reads
+        return "".join(got)
+
+    async def go():
+        replies = [await asyncio.wait_for(slow(n), 10) for n in range(3)]
+        return replies, [c.dead for c in claude_code._IDLE]
+
+    assert asyncio.run(go()) == (["click 1 2\n"] * 3, [False, False])
+
+
+@posix_only
+def test_a_cli_that_stops_reading_fails_the_call_on_time(tmp_path):
+    fake = Fake(tmp_path, stall=True)
+    p = ClaudeCodeProvider(claude_bin=fake.bin, turn_timeout_s=2.0)
+    big = Frame(b"x" * 2_000_000, 4, 2, 0.0)  # more than a pipe buffer holds
+    t0 = time.monotonic()
+    with pytest.raises(ProviderError, match="did not finish within"):
+        collect(p, images=(big,))
+    assert time.monotonic() - t0 < 8  # the fake sleeps 60 s: only the deadline ends the call
+    assert fake.pids() and gone(fake.pids()[0])
+
+
+@posix_only
+def test_folders_of_a_killed_brain_are_removed_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(claude_code, "_swept", False)
+    dead = 99_999_999  # no such pid
+    stale, kept = tmp_path / f"cantata-claude-{dead}-a", tmp_path / f"cantata-claude-{dead}-b"
+    alive = tmp_path / f"cantata-claude-{os.getppid()}-c"
+    for d in (stale, kept, alive):
+        d.mkdir()
+    (kept / "note").write_text("not ours to delete")
+    fake = Fake(tmp_path)
+    assert collect(ClaudeCodeProvider(claude_bin=fake.bin)) == "click 1 2\n"
+    assert not stale.exists() and kept.exists() and alive.exists()
+    [start] = fake.records("start")
+    assert os.path.basename(start["cwd"]).startswith(f"cantata-claude-{os.getpid()}-")

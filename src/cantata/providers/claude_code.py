@@ -177,7 +177,8 @@ class _Child:
     @classmethod
     async def spawn(cls, key: Key) -> _Child:
         claude, model, system = key
-        workdir = tempfile.mkdtemp(prefix="cantata-claude-")
+        _sweep_stale_folders()
+        workdir = tempfile.mkdtemp(prefix=f"cantata-claude-{os.getpid()}-")
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv(claude, system, model),
@@ -250,11 +251,11 @@ class _Child:
 
     def kill(self, reason: str) -> None:
         """Stop the process and remove its folder. Safe from any state and any loop, any number of times."""
+        if self in _IDLE:
+            _IDLE.remove(self)
         if self.dead:
             return
         self.dead = True
-        if self in _IDLE:
-            _IDLE.remove(self)
         if self.idle_timer is not None:
             self.idle_timer.cancel()
         try:
@@ -264,6 +265,32 @@ class _Child:
         shutil.rmtree(self.workdir, ignore_errors=True)
         log(f"stopped a child: {reason} ({len(_IDLE)} idle)")
 
+
+def _sweep_stale_folders() -> None:
+    """Remove the empty folders of children whose brain was killed (SIGTERM skips atexit). Once per brain."""
+    global _swept
+    if _swept:
+        return
+    _swept = True
+    root = Path(tempfile.gettempdir())
+    for folder in root.glob("cantata-claude-*-*"):
+        pid = folder.name.split("-")[2]
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            os.kill(int(pid), 0)
+            continue  # that brain still runs
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue  # alive, owned by someone else
+        try:
+            folder.rmdir()  # only an empty folder: never anything a child left in it
+        except OSError:
+            pass
+
+
+_swept = False
 
 # Idle children, least recently used first. A busy child is never here, so overlapping calls never share one.
 _IDLE: list[_Child] = []
@@ -283,6 +310,8 @@ def _take(key: Key) -> _Child | None:
 
 
 def _release(child: _Child) -> None:
+    if child.dead:  # it exited on its own after its result, while the caller read the last lines
+        return
     child.idle_timer = child.loop.call_later(IDLE_S, child.kill, f"idle for {IDLE_S:.0f} s")
     _IDLE.append(child)
     while len(_IDLE) > MAX_IDLE:
@@ -319,6 +348,14 @@ async def close_all() -> None:
     await asyncio.gather(*(c.proc.wait() for c in mine))
 
 
+def _left(deadline: float) -> float:
+    """Seconds until `deadline` on the running loop's clock; TimeoutError once it passed."""
+    left = deadline - asyncio.get_running_loop().time()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
 class ClaudeCodeProvider:
     """Plans with the user's own Claude Code sign-in."""
 
@@ -353,7 +390,8 @@ class ClaudeCodeProvider:
         child: _Child | None = None
         try:
             child = await asyncio.wait_for(_ready((self.claude_bin, self.model, system)), self.turn_timeout_s)
-            await child.send(user_message(messages, images))
+            left = _left(deadline)
+            await asyncio.wait_for(child.send(user_message(messages, images)), left)
             async for delta in self._read(child, deadline):
                 yield delta
         except BaseException as exc:
@@ -367,9 +405,7 @@ class ClaudeCodeProvider:
     async def _read(self, child: _Child, deadline: float) -> AsyncIterator[str]:
         rejected: dict | None = None  # this turn's rate-limit report, when the plan refused it
         while True:
-            left = deadline - asyncio.get_running_loop().time()
-            if left <= 0:
-                raise TimeoutError
+            left = _left(deadline)
             ev = await asyncio.wait_for(child.event(), left)
             kind = ev.get("type")
             if kind == "system" and ev.get("subtype") == "init":
