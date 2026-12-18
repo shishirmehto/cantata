@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import math
 import random
 import struct
@@ -694,3 +695,61 @@ def test_an_act_with_no_visible_effect_answers_within_the_bound():
     request, result, acks, shown = act_on_astra(live_act, lines=("press cmd+c",))
     assert result["success"] is True
     assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang
+
+
+def test_brain_log_times_each_stage_of_a_spoken_request_from_the_end_of_speech(capsys):
+    """One spoken request leaves `live:` lines that say where its time went, in ms after the
+    utterance ended, and never what was said."""
+    from cantata.config import Config
+    from cantata.live.agent import LiveAgent
+    from cantata.server.session import Session
+
+    err: list[str] = []
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
+        shot(s, "black")
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        await agent.start()
+        effect = responds_after(0.15)
+        tasks: list[asyncio.Task] = []
+
+        async def client(lines):
+            return [await effect(s, lines[0], tasks)]
+
+        async def until(done) -> None:
+            deadline = time.monotonic() + 5
+            while not done() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+                err.append(capsys.readouterr().err)
+
+        s.live_act = client
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        await until(lambda: b.turn_id)
+        await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
+            "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": ["press cmd+t"]}}})  # fmt: skip
+        await until(lambda: codex.replies)
+        last = {"inputTokens": 6100, "cachedInputTokens": 4096, "outputTokens": 42, "reasoningOutputTokens": 30}
+        await codex.queue.put({"method": "thread/tokenUsage/updated", "params": {"threadId": "th_1", "tokenUsage": {"last": last}}})  # fmt: skip
+        await codex.queue.put(completed(b.turn_id))
+        await until(lambda: "turn end" in "".join(err))
+        await agent.close()
+
+    capsys.readouterr()
+    asyncio.run(run())
+    lines = [line.removeprefix("live: ") for line in "".join(err).splitlines() if line.startswith("live: ")]
+    stages = [line for line in lines if line == "speech end" or re.match(r"\+\d+ ms ", line)]
+    assert [re.sub(r"[+-]\d+ ms", "+T", line) for line in stages] == [
+        "speech end",
+        "+T turn input: turn 1",
+        "+T first tool call: act",
+        "+T first action posted",
+        "+T result frame: +T from the action",
+        "+T tokens: 6100 in (4096 cached), 42 out (30 reasoning)",
+        "+T turn end",
+    ]
+    readings = [int(re.match(r"\+(\d+) ms", line)[1]) for line in stages[1:]]
+    assert readings == sorted(readings)  # one timeline, from the end of speech
+    assert int(re.search(r"result frame: \+(\d+) ms", "".join(err))[1]) >= 100  # the app's response, 150 ms on

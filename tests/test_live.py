@@ -13,7 +13,7 @@ from PIL import Image
 from cantata.config import Config
 from cantata.elements import ElementStore
 from cantata.live import Resolver, make_backend, match_ax
-from cantata.live.agent import LiveAgent, act_failed, voiced
+from cantata.live.agent import LiveAgent, Stages, act_failed, voiced
 from cantata.live.base import LiveEvent, Usage, resample_pcm16
 from cantata.live.fake import FakeLiveBackend
 from cantata.live.gemini import GeminiLiveBackend, usage_from
@@ -650,6 +650,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
         agent.refs = {}
         agent.act_lock = asyncio.Lock()
         agent.last_act_t = None
+        agent.stages = Stages(s.clock)
         seen = []
 
         async def live_act(lines):
@@ -676,6 +677,7 @@ def test_tool_act_does_not_stop_after_typing_those_words():
         agent.refs = {}
         agent.act_lock = asyncio.Lock()
         agent.last_act_t = None
+        agent.stages = Stages(s.clock)
         seen = []
 
         async def live_act(lines):

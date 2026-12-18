@@ -8,6 +8,7 @@ agent transcripts, agent audio, function calls, barge-in, usage). The
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
 
@@ -53,12 +54,17 @@ class Usage:
         return sum(getattr(self, k) for k in self.__dataclass_fields__)
 
 
+def log(msg: str) -> None:
+    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
+
+
 @dataclass
 class LiveEvent:
     """One thing that happened in the live session.
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
-          interrupted | activity | turn_complete | usage | error | closed
+          interrupted | activity | turn_complete | usage | error | closed |
+          stage (a step toward the answer for the timing log: name, and text with numbers only)
     """
 
     kind: str

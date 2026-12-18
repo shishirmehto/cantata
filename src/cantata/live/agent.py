@@ -29,7 +29,7 @@ from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
-from .base import LiveBackend, LiveEvent, Usage
+from .base import LiveBackend, LiveEvent, Usage, log
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Cantata, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -132,6 +132,35 @@ class LiveMetrics:
     interrupts: int = 0
     errors: list[str] = field(default_factory=list)
     speech_events: list[tuple[float, bool]] = field(default_factory=list)
+
+
+class Stages:
+    """`live:` lines in brain.log that time one spoken request, in ms after the voice detector closed
+    the utterance (the silence wait after the last word comes before it). The backend reports its
+    own steps (turn input, tokens) as `stage` events; tool names and numbers only, never speech."""
+
+    def __init__(self, clock) -> None:
+        self.clock = clock
+        self.t: float | None = None  # when the newest utterance ended; None once its turn ended
+        self.seen: set[str] = set()
+
+    def speech_end(self) -> None:
+        self.t, self.seen = self.clock.now(), set()
+        log("speech end")
+
+    def mark(self, stage: str, detail: str = "") -> None:
+        at = f"+{(self.clock.now() - self.t) * 1000:.0f} ms " if self.t is not None else ""
+        log(f"{at}{stage}{': ' + detail if detail else ''}")
+
+    def first(self, stage: str, detail: str = "") -> None:
+        if self.t is not None and stage not in self.seen:
+            self.seen.add(stage)
+            self.mark(stage, detail)
+
+    def turn_end(self) -> None:
+        if self.t is not None:
+            self.mark("turn end")
+            self.t = None
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -259,6 +288,7 @@ class LiveAgent:
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
+        self.stages = Stages(self.s.clock)
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
@@ -384,6 +414,7 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            self.stages.first("first tool call", ev.name)
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -419,11 +450,14 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+            else:
+                self.stages.speech_end()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self.stages.turn_end()
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -432,6 +466,8 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+        elif ev.kind == "stage":
+            self.stages.mark(ev.name, ev.text)
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -464,6 +500,8 @@ class LiveAgent:
         if ev.name == "act" and self.backend.result_frames and acked is not None and acked >= t0:
             if any(not act_failed(status) for status in result.get("done") or ()):
                 await self._await_effect(ev, acked)
+            if (frame := self.s.ring.newest()) is not None:
+                self.stages.mark("result frame", f"{(frame.t - acked) * 1000:+.0f} ms from the action")
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -578,6 +616,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
+                self.stages.first("first action posted")
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}

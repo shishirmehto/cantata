@@ -26,7 +26,6 @@ import base64
 import io
 import json
 import math
-import sys
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +34,7 @@ from typing import Any, AsyncIterator, Sequence
 from ..providers.base import ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage, resample_pcm16
+from .base import LiveEvent, Usage, log, resample_pcm16
 
 DEFAULT_MODEL = "gpt-6.3-astra"
 WAV_RATE = 16_000  # speech needs no more; fewer audio bytes per turn
@@ -65,10 +64,6 @@ MORE_TEXT = (
 )
 
 
-def log(msg: str) -> None:
-    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
-
-
 def rms(pcm: bytes) -> float:
     """RMS of PCM16LE over the whole chunk, as a fraction of full scale."""
     import array
@@ -80,6 +75,14 @@ def rms(pcm: bytes) -> float:
 
 def dbfs(level: float) -> float:
     return 20 * math.log10(max(level, FLOOR_MIN))
+
+
+def tokens(last: dict) -> str:
+    """One model call's tokens, from Codex's thread/tokenUsage `last` breakdown."""
+    i, c, o, r = (
+        int(last.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+    )
+    return f"{i} in ({c} cached), {o} out ({r} reasoning)"
 
 
 def spread_db(levels: list[float]) -> float:
@@ -343,6 +346,7 @@ class AstraLiveBackend:
                         "threadId": self.thread_id, "expectedTurnId": turn_id,
                         "input": [audio_item(pcm16), *self._screen(), {"type": "text", "text": MORE_TEXT, "text_elements": []}]})  # fmt: skip
                     log(f"steered turn {self._turns} with {len(batch)} utterances")
+                    await self.q.put(LiveEvent("stage", name="turn input", text=f"steered turn {self._turns}"))
                     continue
                 except ProviderError as exc:
                     log(f"steer refused ({str(exc)[:80]}), held for the next turn")
@@ -353,6 +357,7 @@ class AstraLiveBackend:
                     await self._begin([audio_item(pcm16)], TURN_TEXT if self._fresh else MORE_TEXT)
                     self._fresh = False
                     failed_starts = 0
+                    await self.q.put(LiveEvent("stage", name="turn input", text=f"turn {self._turns}"))
                     continue
                 except ProviderError as exc:
                     self._fresh = True  # Astra never heard it
@@ -479,6 +484,7 @@ class AstraLiveBackend:
                 last = (params.get("tokenUsage") or {}).get("last") or {}
                 usage = Usage(in_text=int(last.get("inputTokens") or 0), out_text=int(last.get("outputTokens") or 0))
                 await self.q.put(LiveEvent("usage", usage=usage))
+                await self.q.put(LiveEvent("stage", name="tokens", text=tokens(last)))
             elif method == "turn/completed":
                 t = params.get("turn") or {}
                 if t.get("status") == "failed":
