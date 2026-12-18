@@ -112,6 +112,10 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
+# Once the screen changed, the result still waits until this long after the action: the first change is often
+# only the pointer, and an app answers in ~0.17 s (median) plus up to one 0.25 s capture interval (4 fps).
+EFFECT_SETTLE_S = 0.45
 
 
 @dataclass
@@ -456,6 +460,10 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        acked = self.last_act_t
+        if ev.name == "act" and self.backend.result_frames and acked is not None and acked >= t0:
+            if any(not act_failed(status) for status in result.get("done") or ()):
+                await self._await_effect(ev, acked)
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -464,8 +472,28 @@ class LiveAgent:
         )
         await self._reply(ev, result)
 
+    async def _await_effect(self, ev: LiveEvent, acked: float) -> None:
+        """Hold an act result until the screen changed after the last line's acknowledgement and
+        EFFECT_SETTLE_S passed, at most POST_ACTION_WAIT_S: the result goes back with the newest
+        frame, and a screen from before the action's effect reads as a miss. Frames that changed
+        before the acknowledgement (the cursor during a confirmation, an earlier line's effect) do
+        not count. The first change after it is often only the pointer landing on the target (Drive
+        moves the real pointer, and frames show it), so the reply waits for the app to respond."""
+        try:
+            if await self.s.ring.wait_change_after(acked, POST_ACTION_WAIT_S) is not None:
+                if (settle := acked + EFFECT_SETTLE_S - self.s.clock.now()) > 0:
+                    await asyncio.sleep(settle)
+        except asyncio.CancelledError:
+            if ev.call_id in self._cancelled_calls:
+                raise  # the model's turn is gone: nothing to answer
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()  # stopped after the lines ran: the result still says what ran
+
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         try:
+            if self.backend.result_frames and (frame := self.s.ring.newest()) is not None:
+                await self.backend.send_frame(frame)  # the one the result carries: the screen as it is now
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])

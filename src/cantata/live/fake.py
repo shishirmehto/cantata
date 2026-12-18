@@ -30,6 +30,7 @@ class FakeLiveBackend:
     max_fps = 1.0
     audio_rate = 24_000
     prefers_crops = False
+    result_frames = False
 
     def __init__(self, model: str = "fixture", *, script=None, silence_ms: int = 300, think_s: float = 0.0):
         self.model = model or "fixture"

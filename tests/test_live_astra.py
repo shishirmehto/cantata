@@ -4,9 +4,11 @@ tool calls come out as Live tool calls, and each result carries a fresh frame.""
 import asyncio
 import base64
 import io
+import json
 import math
 import random
 import struct
+import time
 import wave
 
 from cantata.live import TOOLS, make_backend
@@ -555,3 +557,140 @@ def test_a_turn_that_completes_before_its_id_arrives_does_not_hold_speech_foreve
         return speech_sent(codex)
 
     assert [m for m, _ in asyncio.run(run())] == ["turn/start", "turn/start"]
+
+
+def screen(color: str) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 200), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
+    """One Astra `act` through the real LiveAgent. `live_act(s, line)` stands in for the client:
+    it returns the line's status and may push frames (`shot(s, color)`). Returns the reply, the status of
+    each line the client ran, and the colour of the screen the result carries."""
+    from cantata.config import Config
+    from cantata.live.agent import LiveAgent
+    from cantata.server.session import Session
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"))
+        before = shot(s, "black")
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        await agent.start()
+        s.live = agent  # Stop reaches Live's tools, as after live.start
+        await b.send_frame(before)  # what Astra holds while the action runs
+        acks: list[str] = []
+        tasks: list[asyncio.Task] = []
+
+        async def client(lines):
+            status = await live_act(s, lines[0], tasks)
+            acks.append(status)
+            if stop_after_s is not None:
+                tasks.append(asyncio.create_task(stop_later(s, stop_after_s)))
+            return [status]
+
+        s.live_act = client
+        await b.send_text("open a new tab")
+        await codex.queue.put({"id": 7, "method": "item/tool/call", "params": {
+            "threadId": "th_1", "turnId": b.turn_id, "tool": "act", "arguments": {"lines": list(lines)}}})  # fmt: skip
+        deadline = time.monotonic() + 5  # a deadline, not a count of sleeps: Windows runs sub-tick timers at once
+        while not codex.replies and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        s.live = None
+        await agent.close()
+        [(request, result)] = codex.replies
+        items = result["contentItems"]
+        shown = colors.get(items[1]["imageUrl"]) if len(items) > 1 else None
+        return request, result, acks, shown
+
+    return asyncio.run(run())
+
+
+colors: dict[str, str] = {}
+
+
+def shot(s, color: str) -> Frame:
+    """Push a frame of one colour, as the client sends a changed screen."""
+    frame = Frame(screen(color), 320, 200, s.clock.now())
+    colors[frame.data_url()] = color
+    return s.ring.push(frame)
+
+
+async def stop_later(s, seconds):
+    await asyncio.sleep(seconds)
+    await s.stop()
+
+
+def responds_after(seconds, color="white"):
+    """The page shows the action's effect this long after the client acknowledges it."""
+
+    async def respond(s):
+        await asyncio.sleep(seconds)
+        shot(s, color)
+
+    async def live_act(s, line, tasks):
+        tasks.append(asyncio.create_task(respond(s)))
+        return f"{line} (ok)"
+
+    return live_act
+
+
+def test_an_act_result_carries_the_screen_after_the_click_not_before_it():
+    """The screen changes about 170 ms after a click. A result sent with the frame from before the click
+    makes Astra think the click missed, so it clicks again."""
+    request, result, acks, shown = act_on_astra(responds_after(0.15))
+    assert request["id"] == 7 and result["success"] is True
+    assert shown == "white"  # the app's response, not the black screen from before the click
+
+
+def test_a_screen_change_before_the_acknowledgement_is_not_the_actions_effect():
+    """The cursor moves while the user confirms, or an earlier line's effect lands while the gate waits:
+    that frame predates the action and must not stand in for its effect."""
+    effect = responds_after(0.15)
+
+    async def live_act(s, line, tasks):
+        shot(s, "gray")  # changed before the action ran
+        await asyncio.sleep(0.05)
+        return await effect(s, line, tasks)
+
+    request, result, acks, shown = act_on_astra(live_act, lines=('type "jev"', "press return"))
+    assert acks == ['type "jev" (ok)', "press return (ok)"]
+    assert shown == "white"  # taken after the last line ran, not the gray frame from before it
+
+
+def test_the_pointer_landing_on_the_target_is_not_the_clicks_effect():
+    """Drive moves the real pointer and frames show it: that frame arrives right after the
+    acknowledgement, before the app responds to the click."""
+    effect = responds_after(0.15)
+
+    async def live_act(s, line, tasks):
+        async def pointer_moves():
+            await asyncio.sleep(0.01)
+            shot(s, "gray")
+
+        tasks.append(asyncio.create_task(pointer_moves()))
+        return await effect(s, line, tasks)
+
+    request, result, acks, shown = act_on_astra(live_act, lines=("press return",))  # a click needs the resolver
+    assert shown == "white"  # the app's response, not the gray pointer frame at +10 ms
+
+
+def test_a_stop_while_the_result_waits_still_reports_what_ran():
+    request, result, acks, shown = act_on_astra(responds_after(1.0), stop_after_s=0.1)
+    assert result["success"] is True
+    assert json.loads(result["contentItems"][0]["text"]) == {"ok": True, "done": ["press cmd+t (ok)"]}
+
+
+def test_an_act_with_no_visible_effect_answers_within_the_bound():
+    async def live_act(s, line, tasks):
+        return f"{line} (ok)"
+
+    started = time.monotonic()
+    request, result, acks, shown = act_on_astra(live_act, lines=("press cmd+c",))
+    assert result["success"] is True
+    assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang

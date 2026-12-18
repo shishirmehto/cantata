@@ -47,6 +47,7 @@ class OpenAIRealtimeBackend:
     max_fps = 0.5  # every image is a separate item billed on each reply
     audio_rate = 24_000
     prefers_crops = True
+    result_frames = False
     keep_images = 2
     vendor = "openai"
 
