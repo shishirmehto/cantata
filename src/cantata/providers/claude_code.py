@@ -334,6 +334,8 @@ def _brain_gone(pid: int) -> bool:
 def _own_child_folder(path: str) -> str | None:
     """`path` resolved, if it is a child folder of Cantata's: a real directory (not a link) of this user,
     directly in the temp folder, named like one. None for anything else."""
+    if not hasattr(os, "getuid"):  # no ownership check on this platform: never remove anything
+        return None
     try:
         st = os.lstat(path)
     except OSError:
@@ -361,7 +363,7 @@ def _cli_project_dir(child_folder: str) -> Path:
 def _remove_cli_project_dir(project: Path | None) -> None:
     """Remove `project` only if it is a real directory (not a link) of this user directly in Claude Code's
     projects folder, named for one of Cantata's child folders."""
-    if project is None or "-cantata-claude-" not in project.name:
+    if project is None or "-cantata-claude-" not in project.name or not hasattr(os, "getuid"):
         return
     try:
         st = os.lstat(project)
