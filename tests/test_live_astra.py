@@ -754,6 +754,7 @@ def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
     errors, frames = asyncio.run(run())
     text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
     assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
+    assert [f["data"] for f in frames if f["type"] == "say"] == [{"text": text}]
     assert errors == [text]
 
 

@@ -821,11 +821,13 @@ def test_a_plan_limit_reaches_the_user_as_a_plan_limit_error():
         await agent.start()
         await until(lambda: agent.backend.frame is not None)
         await agent.backend.send_text("[Cantata note] Delegated task #1 ended (done): ok")
-        await until(lambda: any('"error"' in m for m in sent if isinstance(m, str)))
+        await until(lambda: any('"say"' in m for m in sent if isinstance(m, str)))
         await agent.close()
         return [json.loads(m) for m in sent if isinstance(m, str)]
 
     frames = asyncio.run(run())
+    text = "ChatGPT plan limit reached. Try again at 5:40 PM."
     (error,) = [f for f in frames if f["type"] == "error"]
-    assert error["data"] == {"code": "plan_limit", "message": "ChatGPT plan limit reached. Try again at 5:40 PM."}
+    assert error["data"] == {"code": "plan_limit", "message": text}
+    assert [f["data"] for f in frames if f["type"] == "say"] == [{"text": text}]  # what the app shows today
     assert schema_errors(error) == []
