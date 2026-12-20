@@ -176,6 +176,13 @@ async def live(s: Session, turns: FakeTurns, stt: ScriptedSTT) -> LiveAgent:
     return agent
 
 
+async def after_stop(s: Session) -> None:
+    """The app's next frame, taken after Stop: acting after Stop waits for one (Session.fresh). On a
+    coarse clock (Windows ticks every 15.6 ms) a frame pushed right away has Stop's own time."""
+    await until(lambda: s.clock.now() > s.fresh_after)
+    s.ring.push(Frame(jpeg("gray"), 1280, 800, s.clock.now(), meta={"display": 0}))
+
+
 @pytest.fixture(autouse=True)
 def quick_results(monkeypatch):
     """An act result waits for the screen to change; these tests never wait out POST_ACTION_WAIT_S."""
@@ -593,7 +600,7 @@ def test_live_keeps_listening_after_a_stop_that_lands_before_the_instant_command
         agent._on_event = on_event
         await say(agent)
         await until(lambda: stopping and stopping[0].done())
-        s.ring.push(Frame(jpeg("gray"), 1280, 800, s.clock.now(), meta={"display": 0}))  # a frame after Stop
+        await after_stop(s)
         await say(agent)
         await until(lambda: client.lines)
         await agent.close()
@@ -714,8 +721,6 @@ def test_speech_during_which_a_turn_started_and_ended_goes_to_the_model():
 
 
 # ------------------------------------------------------------------ Stop
-def after_stop(s: Session) -> None:
-    s.ring.push(Frame(jpeg("gray"), 1280, 800, s.clock.now(), meta={"display": 0}))  # the app keeps sending frames
 
 
 def test_stop_drops_held_speech_and_ends_the_running_turn():
@@ -727,7 +732,7 @@ def test_stop_drops_held_speech_and_ends_the_running_turn():
         await until(lambda: stt.calls == 2)
         await s.stop()
         turns.gate.set()  # the model would go on to press tab
-        after_stop(s)
+        await after_stop(s)
         await speak(agent.backend, CHUNKS)
         await until(lambda: client.lines)
         await agent.close()
@@ -748,7 +753,7 @@ def test_stop_drops_speech_waiting_for_or_in_transcription_and_speech_it_cut_off
         await until(lambda: stt.started == 1)
         await s.stop()
         stt.ready.set()
-        after_stop(s)
+        await after_stop(s)
         await speak(agent.backend, CHUNKS[5:])
         await speak(agent.backend, CHUNKS)
         await until(lambda: client.lines)
@@ -775,7 +780,7 @@ def test_an_instant_command_still_on_its_way_to_live_at_stop_never_runs():
         await until(lambda: stt.calls == 1)  # its instant command is queued behind the transcript
         await s.stop()
         shown.set()
-        after_stop(s)
+        await after_stop(s)
         await speak(agent.backend, CHUNKS)
         await until(lambda: client.lines)
         await agent.close()
