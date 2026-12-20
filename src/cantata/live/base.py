@@ -8,6 +8,7 @@ agent transcripts, agent audio, function calls, barge-in, usage). The
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
 
@@ -58,7 +59,9 @@ class LiveEvent:
     """One thing that happened in the live session.
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
-          interrupted | activity | turn_complete | usage | error | closed
+          interrupted | activity | turn_complete | usage | error | closed |
+          instant (a transcript backend asks LiveAgent to run args["text"] as an
+          instant command; answered through send_tool_result, never from a model)
     """
 
     kind: str
@@ -87,6 +90,13 @@ class LiveBackend(Protocol):
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None: ...
     def events(self) -> AsyncIterator[LiveEvent]: ...
     async def close(self) -> None: ...
+
+    # Optional: drop_speech() -> None. The user pressed Stop: drop what was heard before it and
+    # not yet acted on (transcript.py). LiveAgent.stop calls it when a backend has it.
+
+
+def log(msg: str) -> None:
+    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
 
 
 def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:
