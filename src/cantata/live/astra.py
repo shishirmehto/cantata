@@ -309,10 +309,11 @@ class AstraLiveBackend:
         if req is None or self.client is None:
             return
         if result.get("error") == STOPPED and self.running:
-            # The user stopped it (Stop, or took the mouse): the turn ends here, as on the transcript
-            # path. Interrupted first, so a call Codex makes once it has the answer is never acted on.
+            # The user stopped it (Stop, or took the mouse): the turn ends here, and speech said before
+            # the stop is dropped, as on the transcript path. Interrupted first, so a call Codex makes
+            # once it has the answer is never acted on.
+            self.waiting = []
             await self._interrupt("stopped by the user")
-            self._wake.set()  # speech that waited goes out in a new turn
         items: list[dict] = [{"type": "inputText", "text": json.dumps(result, default=str)[:4000]}]
         if self.frame is not None:
             items.append({"type": "inputImage", "imageUrl": self.frame.data_url()})

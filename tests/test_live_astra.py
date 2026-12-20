@@ -758,10 +758,11 @@ def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
     assert errors == [text]
 
 
-def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more_acts():
-    def act(n, tid, line):
-        return {"id": n, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "act", "arguments": {"lines": [line]}}}  # fmt: skip
+def act(n, tid, line):
+    return {"id": n, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "act", "arguments": {"lines": [line]}}}  # fmt: skip
 
+
+def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more_acts():
     async def run():
         s, client = mac_session(hold={"press tab"})
         codex = FakeCodex()
@@ -788,6 +789,34 @@ def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more
         "Stopped: this turn is no longer running.",
     ]
     assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+
+
+def test_speech_that_waited_behind_a_refused_steer_is_dropped_when_the_user_stops_the_turn():
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        codex.steer_fails = True
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await codex.queue.put(act(7, tid, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))  # said while Astra works; Codex refuses the steer
+        await until(lambda: b._refused == tid)
+        await take_input(s)
+        await until(lambda: calls(codex, "turn/interrupt"))
+        deadline = time.monotonic() + 0.3  # time for a new turn to start, if one would
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        starts = len(calls(codex, "turn/start"))
+        await agent.close()
+        return starts, client.lines
+
+    starts, lines = asyncio.run(run())
+    assert (starts, lines) == (1, ["press tab"])  # said before the stop: it never reaches Astra
 
 
 ASTRA_HEARS = {"gpt-6.3-astra": ["text", "image", "audio"], "gpt-6.1-terra": ["text", "image"]}
