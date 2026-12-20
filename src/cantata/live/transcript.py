@@ -63,12 +63,10 @@ class TextTurns(Protocol):
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
         """Prepare for turns: `system` is the Live prompt, `tools` the Live tools (agent.TOOLS).
         Raises ProviderError when this model cannot run Live (no images, not signed in)."""
-        ...
 
     async def warm(self) -> None:
         """The user started to speak: a turn may follow in a second or two. May pre-start a session
         or a process. Idempotent: called on every utterance."""
-        ...
 
     def turn(self, text: str, frame: Frame | None) -> AsyncIterator[LiveEvent]:
         """One request, as an async generator. `text` is what the user said (with [Cantata note]
@@ -78,17 +76,14 @@ class TextTurns(Protocol):
         other failures. Closing the generator stops the model: the backend closes it (or cancels
         it mid-await) when the user presses Stop and when Live closes, with no tool_result for a
         call still out."""
-        ...
 
     async def tool_result(self, call_id: str, name: str, result: dict, frame: Frame | None, note: str = "") -> None:
         """The result of a tool call the running turn yielded, with the screen after it. `note` is
         what the user said since the last boundary: the model must see it before the turn ends.
         A call_id the running turn did not yield is ignored."""
-        ...
 
     async def close(self) -> None:
         """Stop the model and free what it holds."""
-        ...
 
 
 @dataclass(frozen=True)

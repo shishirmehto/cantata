@@ -305,10 +305,13 @@ def test_an_instant_command_that_cannot_run_goes_to_the_model_and_never_clicks_t
 
     texts, lines = asyncio.run(run())
     assert lines == ['open "Claude desktop"']  # the misheard name was fixed; no click went out
+    click = (
+        "click\n[Cantata note] Cantata tried it directly: Point at what to click, then hold the talk keys and say "
+        "“click”: the pointer is not over the screen Cantata sees."
+    )
     assert texts == [
         'open Claude desktop\n[Cantata note] Cantata tried it directly: open "Claude desktop" (error: open_not_found)',
-        "click\n[Cantata note] Cantata tried it directly: Point at what to click, then hold the talk keys and say "
-        "“click”: the pointer is not over the screen Cantata sees.",
+        click,
     ]
 
 
@@ -486,7 +489,8 @@ def test_provider_turns_step_on_results_with_one_image_and_a_fixed_system_text()
     users = [messages[1].content for messages, _ in provider.calls]
     assert [[f.seq for f in images] for _, images in provider.calls] == [[1], [2], [3], [4]]
     assert [[m.role for m in messages] for messages, _ in provider.calls] == [["system", "user"]] * 4
-    assert len(systems) == 1 and "check: <yes/no question>" in systems.pop()
+    (system,) = systems  # one fixed system text for every step
+    assert "check: <yes/no question>" in system
     assert [u.splitlines()[0] for u in users] == [
         "Cantata Live, request 1, step 1.",
         "Cantata Live, request 1, step 2.",
