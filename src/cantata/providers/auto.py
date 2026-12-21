@@ -187,7 +187,8 @@ class AutoProvider:
             return None
 
     def _cool(self, spec: str, seconds: float | None = None) -> None:
-        self._cool_until[spec] = self._clock() + (self.cooldown_s if seconds is None else seconds)
+        until = self._clock() + (self.cooldown_s if seconds is None else seconds)
+        self._cool_until[spec] = max(self._cool_until.get(spec, 0.0), until)  # a short cooldown never cuts a long one
 
     def _cooling(self, spec: str) -> bool:
         return self._cool_until.get(spec, 0.0) > self._clock()
@@ -201,7 +202,10 @@ class AutoProvider:
         """Pick the member for this task's next turn. Returns its spec."""
         self.kind = task_kind(task)
         ranked = self.candidates(self.kind)
-        self._picked = next((s for s in ranked if not self._cooling(s) and self._space(s)), ranked[0] if ranked else "")
+        usable = [s for s in ranked if self._space(s)]
+        # When every member sits out, the one back soonest: never a plan known to be at its limit first.
+        soonest = min(usable, key=lambda s: self._cool_until.get(s, 0.0), default=ranked[0] if ranked else "")
+        self._picked = next((s for s in usable if not self._cooling(s)), soonest)
         return self._picked
 
     async def stream(

@@ -316,3 +316,19 @@ def test_reports_the_model_the_member_says_served_the_turn():
     collect(p)
     assert p.served_model == "claude-haiku-5-5"
     assert auto(Scripted("openai:gpt-6-luna")).served_model == ""
+
+
+def test_when_every_model_sits_out_the_one_back_soonest_gets_the_turn():
+    t = [0.0]
+    chatgpt = Scripted("chatgpt:", fail=PlanLimit("Your ChatGPT plan has reached its usage limit"))
+    key = Scripted("anthropic:claude-haiku-5-5", fail=ProviderError("HTTP 529"))
+    shared = {}
+    p = AutoProvider({chatgpt.name: lambda: chatgpt, key.name: lambda: key}, clock=lambda: t[0], cool_until=shared)
+    p.route("run the unit tests in the terminal")
+    with pytest.raises(ProviderError):
+        collect(p)  # the plan is at its limit and the key had a bad moment: this turn fails
+    key.fail = None
+    t[0] = 10.0
+    assert p.route("run the unit tests in the terminal") == key.name  # back in 110 s, not 1790
+    assert collect(p) == "click 1 2\n" and chatgpt.calls == 1
+    assert shared["chatgpt:"] == 1800.0

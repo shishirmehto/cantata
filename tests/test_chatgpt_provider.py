@@ -636,8 +636,9 @@ def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
         collect(provider_for(codex))
 
 
-def test_a_chatgpt_plan_at_its_usage_limit_raises_plan_limit(codex):
-    codex.mode("usage-limit")
+@pytest.mark.parametrize("mode", ["usage-limit", "usage-limit-turn"])  # with the error notification, or the turn alone
+def test_a_chatgpt_plan_at_its_usage_limit_raises_plan_limit(codex, mode):
+    codex.mode(mode)
     with pytest.raises(PlanLimit, match="ChatGPT plan has reached its usage limit: .*3:45 PM"):
         collect(provider_for(codex))
 
