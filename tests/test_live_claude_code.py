@@ -12,6 +12,7 @@ from cantata.config import Config
 from cantata.live import make_backend
 from cantata.live.agent import TOOLS
 from cantata.live.transcript import TranscriptLiveBackend
+from cantata.providers.base import ProviderError
 from cantata.providers.claude_code import ClaudeCodeProvider
 from cantata.types import Frame
 
@@ -105,6 +106,12 @@ def test_both_names_build_a_transcript_backend_on_the_claude_code_planner(tmp_pa
     provider = backend.turns.provider
     assert isinstance(provider, ClaudeCodeProvider)
     assert (provider.model, provider.claude_bin) == ("claude-haiku-5-5", str(fake.path))
+
+
+def test_without_a_trusted_claude_live_does_not_start_and_says_how_to_install_it(monkeypatch):
+    monkeypatch.setattr("cantata.live.claude_code.find_claude", lambda config: None)
+    with pytest.raises(ProviderError, match="could not find a trusted Claude Code CLI"):
+        make_backend("claude-code-live:claude-haiku-5-5", Config())
 
 
 @posix_only
