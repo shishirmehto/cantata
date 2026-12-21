@@ -972,3 +972,44 @@ def test_a_plan_limit_reaches_the_user_as_a_plan_limit_error():
     assert error["data"] == {"code": "plan_limit", "message": text}
     assert [f["data"] for f in frames if f["type"] == "say"] == [{"text": text}]  # what the app shows today
     assert schema_errors(error) == []
+
+
+def test_the_model_that_stops_its_own_delegated_job_is_not_told_again_and_no_turn_starts_for_it(monkeypatch):
+    """The model asked for the stop and was answered ok: a "task ended" note would only start a
+    second Codex turn (tokens on the user's plan) to say what the model already knows, and the
+    note read the task before Stop marked it, so it said "active"."""
+    from cantata.providers.fake import FakeProvider
+
+    monkeypatch.setattr(app_names, "installed_apps", lambda: app_names.Apps(user=[], system=[]))
+    planner = FakeProvider(script='done "ok"\n', first_token_s=30)  # the delegated job is still thinking
+    monkeypatch.setattr("cantata.server.session.get_provider", lambda *_: planner)
+    gate = asyncio.Event()
+    codex = FakeCodex(
+        [call("task", {"op": "delegate", "text": "book the flight"}), gate, call("task", {"op": "stop"}),
+         call("act", {"lines": ["press tab"]}), completed()],
+    )  # fmt: skip
+
+    async def run():
+        s, client = mac_session()
+        turns = CodexTurns(client=codex)
+        backend = transcript_backend(turns, Config(), stt=ScriptedSTT("book the flight"))
+        agent = LiveAgent(s, backend, None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: backend.frame is not None)
+        await say(agent)
+        await until(lambda: s.job is not None and not s.job.done())
+        gate.set()  # the model stops the delegated job, then acts
+        await until(lambda: client.lines and not backend.running)
+        deadline = time.monotonic() + 0.5  # time for a note to start another turn
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        texts = [item.get("text", "") for p in codex.sent("turn/start") for item in p["input"]]
+        replies = [item.get("text", "") for r in tool_replies(codex) for item in r["contentItems"]]
+        await agent.close()
+        return client.lines, len(codex.sent("turn/start")), texts + replies
+
+    lines, turn_starts, said_to_model = asyncio.run(run())
+    assert lines == ["press tab"]
+    assert turn_starts == 1
+    assert not [t for t in said_to_model if "Delegated task" in t and "ended" in t]

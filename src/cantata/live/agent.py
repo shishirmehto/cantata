@@ -268,6 +268,7 @@ class LiveAgent:
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
+        self._watchers: set[asyncio.Task] = set()  # each tells the model when its delegated job ends
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         self._replies: set[asyncio.Task] = set()  # tool results on their way to the backend
@@ -701,7 +702,9 @@ class LiveAgent:
                 return {"ok": False, "error": str(exc)}
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
+            self._watchers.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
+            watcher.add_done_callback(self._watchers.discard)
             return {
                 "ok": True,
                 "task_id": t["task_id"],
@@ -713,6 +716,8 @@ class LiveAgent:
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
         if op == "stop":  # the delegated job: the model's own turn and tool calls go on
+            for watcher in list(self._watchers):
+                watcher.cancel()  # the model asked for this stop: no note that the job ended
             await s.stop(job_only=True)
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.list()][-8:]}
