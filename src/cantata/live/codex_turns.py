@@ -141,7 +141,7 @@ class CodexTurns:
             if self.workdir:
                 Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
             self.client = await shared_client(self._argv, self.workdir)
-        if not self.client.account:
+        if not self.client.account and not await self.client.read_account():
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         self._tools = {t.name for t in tools}
         self._params = {
@@ -329,7 +329,7 @@ class CodexTurns:
             self._next.cancel()
         self._thread = self._next = None
         client = await shared_client(self._argv, self.workdir)  # type: ignore[arg-type]
-        if not client.account:  # kept out of self.client, so the next request asks again
+        if not client.account and not await client.read_account():  # kept out of self.client: asked again next time
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         self.client = client
 

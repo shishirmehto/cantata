@@ -54,7 +54,8 @@ class FakeCodex:
     def __init__(self, *scripts, model="gpt-6.1-terra"):
         self.scripts = list(scripts)
         self.model = model
-        self.account = {"type": "chatgpt"}
+        self.login: dict | None = {"type": "chatgpt"}  # who Codex says is signed in, asked now (account/read)
+        self.account = self.login  # what it said when it started
         self.closed = False
         self.requests: list[tuple[str, dict]] = []
         self.replies: list[tuple[dict, dict | None, dict | None]] = []
@@ -106,6 +107,11 @@ class FakeCodex:
             queue.put_nowait(msg)
             if "id" in msg:
                 await self._answered[msg["id"]].wait()
+
+    async def read_account(self):
+        self.requests.append(("account/read", {}))
+        self.account = self.login
+        return self.account
 
     async def reply(self, request, result=None, error=None):
         self.replies.append((request, result, error))
@@ -591,9 +597,9 @@ def test_a_request_after_codex_stopped_starts_it_again_on_a_new_thread(monkeypat
     assert [(e.kind, e.text) for e in events if e.kind == "model"] == [("model", "gpt-6.1-terra-2026-12")]
 
 
-def test_codex_that_comes_back_signed_out_gets_no_request_however_often_it_is_asked(monkeypatch):
-    first, second = FakeCodex([completed()]), FakeCodex([completed()], [completed()])
-    second.account = None  # the user signed out while Codex was down
+def test_live_works_again_once_the_user_signs_in_after_codex_came_back_signed_out(monkeypatch):
+    first, second = FakeCodex([completed()]), FakeCodex([completed()])
+    second.account = second.login = None  # the user signed out while Codex was down
 
     async def shared_client(argv, cwd):
         return second
@@ -605,18 +611,48 @@ def test_codex_that_comes_back_signed_out_gets_no_request_however_often_it_is_as
         await turns.open("Live prompt", TOOLS)
         await drive(turns, "open a tab", frame(1))
         first.closed = True
-        errors = []
-        for n in (2, 3):
-            with pytest.raises(ProviderError) as err:
-                await drive(turns, f"request {n}", frame(n))
-            errors.append(str(err.value))
-        return errors
+        with pytest.raises(ProviderError) as err:
+            await drive(turns, "request 2", frame(2))
+        sent = [method for method, _ in second.requests if method != "account/read"]
+        second.login = {"type": "chatgpt"}  # the user runs `codex login`; Codex keeps running
+        await drive(turns, "request 3", frame(3))
+        return str(err.value), sent
 
-    errors = asyncio.run(run())
-    assert (
-        errors == ["the Codex CLI is not signed in. Run `codex login` in Terminal and choose Sign in with ChatGPT."] * 2
-    )
-    assert second.requests == []
+    error, sent_signed_out = asyncio.run(run())
+    assert error == "the Codex CLI is not signed in. Run `codex login` in Terminal and choose Sign in with ChatGPT."
+    assert sent_signed_out == []
+    assert len(second.sent("turn/start")) == 1
+
+
+@pytest.mark.parametrize("backend", ["codex_turns", "astra"])
+def test_live_starts_once_the_user_signs_in_after_a_signed_out_start(monkeypatch, backend):
+    codex = FakeCodex(model="gpt-6.3-astra")
+    codex.account = codex.login = None
+
+    async def shared_client(argv, cwd):
+        return codex
+
+    monkeypatch.setattr(codex_turns, "shared_client", shared_client)
+    monkeypatch.setattr(astra, "shared_client", shared_client)
+
+    async def start():
+        live = CodexTurns if backend == "codex_turns" else AstraLiveBackend
+        b = live(argv=["/nonexistent/codex", "app-server"])
+        try:
+            await (b.open if backend == "codex_turns" else b.connect)("Live prompt", TOOLS)
+        except ProviderError as exc:
+            return str(exc)
+        await b.close()
+        return "started"
+
+    async def run():
+        out = [await start()]  # Live on while signed out
+        codex.login = {"type": "chatgpt"}  # `codex login`; the same Codex keeps running
+        return out + [await start()]  # Live off and on
+
+    signed_out, started = asyncio.run(run())
+    assert signed_out.startswith("the Codex CLI is not signed in. Run `codex login`")
+    assert started == "started"
 
 
 # ------------------------------------------------------------------ served model, plan limit, safety

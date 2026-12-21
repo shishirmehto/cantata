@@ -568,8 +568,14 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
+        await self.read_account()
+
+    async def read_account(self) -> dict | None:
+        """Ask Codex who is signed in (account type and plan, no token) and keep the answer in
+        `account`. Asked again when that answer was signed out: the user may have run `codex login`."""
         acct = await self.request("account/read", {}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
+        return self.account
 
     async def _read_loop(self) -> None:
         try:

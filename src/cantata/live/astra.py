@@ -154,7 +154,7 @@ class AstraLiveBackend:
             if self.workdir:
                 Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
             self.client = await shared_client(self._argv, self.workdir)
-        if not self.client.account:
+        if not self.client.account and not await self.client.read_account():
             raise ProviderError("the Codex CLI is not signed in. Run `codex login` and choose Sign in with ChatGPT.")
         self.tools = {t.name for t in tools}
         params: dict[str, Any] = {
