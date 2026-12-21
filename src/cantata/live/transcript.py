@@ -366,6 +366,8 @@ class TranscriptLiveBackend:
             log(f"turn {n}: end, {calls} tool calls, {time.monotonic() - t0:.1f} s")
             if self._turn is asyncio.current_task():  # else Stop already let it go
                 self._turn = None
+                if self._turn_calls:  # the turn ended itself (an error, a cap): its calls in flight stop too
+                    self.q.put_nowait(LiveEvent("tool_cancel", args={"ids": sorted(self._turn_calls)}))
                 self._turn_calls.clear()
             self.q.put_nowait(LiveEvent("turn_complete"))
         if self._held and not self.closed:  # one turn carries everything said meanwhile

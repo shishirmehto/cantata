@@ -5,6 +5,7 @@ Everything runs against FakeCodex: no test starts Codex or reads the real ~/.cod
 
 import asyncio
 import json
+import time
 from contextlib import aclosing
 
 import pytest
@@ -332,6 +333,34 @@ def test_a_tool_call_that_gets_no_answer_ends_the_request_after_the_answer_wait(
     assert asyncio.run(run()) == "no result for act in 0 s"
     assert tool_replies(codex) == [codex_turns.STOPPED_REPLY]
     assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+
+
+@pytest.mark.parametrize("ending", ["a shell step", "no answer in time"])
+def test_an_act_in_flight_stops_when_live_ends_the_request_itself(monkeypatch, ending):
+    monkeypatch.setattr(codex_turns, "ANSWER_WAIT_S", 0.2 if ending == "no answer in time" else 60)
+    codex = FakeCodex([call("act", {"lines": ["press tab", "press down", "press up"]}), completed()])
+
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        turns = CodexTurns(client=codex)
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the form")), None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        await say(agent)
+        await until(lambda: "press tab" in client.lines)  # the act's first line runs
+        held = s.cmd_id
+        if ending == "a shell step":
+            codex.queues["th_1"].put_nowait(started("commandExecution", command="ls")("th_1", "tu_1"))
+        await until(lambda: not agent.backend.running)
+        s.resolve(held, {"ok": True})  # the first line finishes after the request ended
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await agent.close()
+        return client.lines
+
+    assert asyncio.run(run()) == ["press tab"]
 
 
 def test_stop_while_codex_starts_the_turn_still_interrupts_it_once_it_is_named():
