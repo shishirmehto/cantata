@@ -851,6 +851,39 @@ def test_stop_while_astra_thinks_ends_the_turn_and_drops_what_waited(stop):
     assert reply == "Stopped: this turn is no longer running."
 
 
+@pytest.mark.parametrize("carrier", ["turn/steer", "turn/start"])
+def test_speech_in_flight_at_a_stop_is_dropped_when_codex_refuses_it(carrier):
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = GatedCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        if carrier == "turn/steer":  # said while Astra works
+            await b.send_text("fill in the form")
+            await codex.queue.put(act(7, b.turn_id, "press tab"))
+            await until(lambda: "press tab" in client.lines)
+            codex.steer_gate.clear()
+        else:  # said while no turn runs: it starts one
+            codex.start_fails, codex.turn_gate = 1, asyncio.Event()
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))
+        await until(lambda: calls(codex, carrier))  # out, and not answered yet
+        await take_input(s)  # the user takes the mouse
+        codex.steer_fails = True  # the turn is gone: Codex refuses the steer
+        codex.steer_gate.set()
+        if codex.turn_gate is not None:
+            codex.turn_gate.set()  # turn/start fails
+        deadline = time.monotonic() + 0.3  # time for the speech to go out again, if it would
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        out = (len(calls(codex, "turn/start")), len(calls(codex, "turn/steer")), b.waiting)
+        await agent.close()
+        return out
+
+    assert asyncio.run(run()) == (1, 1 if carrier == "turn/steer" else 0, [])
+
+
 def test_astras_own_task_stop_stops_the_delegated_job_and_its_turn_goes_on():
     async def run():
         s, client = mac_session()

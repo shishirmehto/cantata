@@ -137,6 +137,7 @@ class AstraLiveBackend:
         self._turn_calls = 0  # tool calls the current turn made
         self.running = False  # from turn/start until that turn completes or is interrupted
         self._interrupts = 0  # turns Live stopped: a turn stopped while it starts is interrupted once named
+        self._stops = 0  # the user's Stops (drop_speech): speech said before one never reaches Astra
         self.served_model = ""  # the model Codex says serves the thread, once it names one
         self._deaf = ""  # Codex rerouted Live to this model, which does not hear audio: no voice goes out
 
@@ -197,10 +198,12 @@ class AstraLiveBackend:
     def drop_speech(self) -> None:
         """The user's Stop (LiveAgent.stop): nothing said before it may act after it, as on the
         transcript path. The running turn ends at once (a turn still starting is interrupted once
-        Codex names it), and the speech waiting for Astra is dropped. LiveAgent answers the calls it
-        was running, each with what ran."""
+        Codex names it). The speech waiting for Astra is dropped, and so is speech in a turn/steer or
+        turn/start that Codex refuses after the stop (_pump). LiveAgent answers the calls it was
+        running, each with what ran."""
         if self.closed:
             return
+        self._stops += 1
         self.waiting = []
         task = asyncio.get_running_loop().create_task(self._stop_turn(self._end_turn("stopped by the user")))
         self._tasks.add(task)
@@ -267,6 +270,7 @@ class AstraLiveBackend:
                 await self._wake.wait()
                 continue
             batch, self.waiting = self.waiting, []
+            stops = self._stops
             pcm16 = bytes(int(GAP_S * WAV_RATE) * 2).join(batch)
             if self.running:
                 turn_id = self.turn_id
@@ -296,6 +300,9 @@ class AstraLiveBackend:
                         await self.q.put(LiveEvent("error", text=f"Astra did not hear that: {exc}"))
                         await self.q.put(LiveEvent("turn_complete"))
                         continue
+            if self._stops != stops:  # the user stopped while Codex had it: said before Stop, so dropped
+                log(f"dropped {len(batch)} utterances Codex refused after Stop")
+                continue
             self.waiting[:0] = batch
             self._cap()
 
