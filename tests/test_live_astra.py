@@ -15,7 +15,7 @@ import pytest
 from test_live_transcript import after_stop, mac_session, take_input, until
 
 from cantata.live import TOOLS, LiveAgent, make_backend
-from cantata.live.astra import AstraLiveBackend
+from cantata.live.astra import AstraLiveBackend, hears_audio
 from cantata.providers.base import ProviderError
 from cantata.server.session import LiveStartError
 from cantata.types import Frame
@@ -1055,7 +1055,20 @@ def test_a_turn_stopped_before_codex_names_it_is_interrupted_once_named_and_neve
     assert {(i["threadId"], i["turnId"]) for i in interrupts} == {("th_1", tid)}  # a shell step names it at once
 
 
-DATED = [("gpt-6.3-astra-2026-12", True), ("gpt-6.4-astra-2027-01", True), ("gpt-6.1-terra-2026-12", False)]
+DATED = [
+    ("gpt-6.3-astra-2026-12", True),
+    ("gpt-6.4-astra-2027-01", True),
+    ("gpt-6.3-astra-20261201", True),
+    ("gpt-6.1-terra-2026-12", False),
+    ("gpt-6.3-astra-mini", False),  # another model, not a date: Codex's list must say it hears
+    ("gpt-6.3-astra-2026-12-mini", False),
+]
+
+
+@pytest.mark.parametrize("model, hears", DATED)
+def test_only_a_dated_name_borrows_the_audio_of_the_model_it_dates(codex_home, model, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+    assert hears_audio(model) is hears
 
 
 @pytest.mark.parametrize("served, hears", DATED)

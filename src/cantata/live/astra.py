@@ -30,6 +30,7 @@ import base64
 import io
 import json
 import os
+import re
 import wave
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
@@ -495,15 +496,19 @@ def error_event(exc: ProviderError) -> LiveEvent:
     return LiveEvent("error", name="plan_limit" if isinstance(exc, PlanLimit) else "", text=str(exc))
 
 
+DATE_SUFFIX = re.compile(r"-\d{4}(?:-?\d{2}){0,2}")  # -2026, -2026-12, -2026-12-01, -20261201
+
+
 def same_model(served: str, model: str) -> bool:
-    """`served` is `model`, perhaps under a dated name such as gpt-6.3-astra-2026-12."""
-    return served == model or served.startswith(model + "-")
+    """`served` is `model`, perhaps under a dated name such as gpt-6.3-astra-2026-12. Any other
+    suffix (gpt-6.3-astra-mini) names another model, which must hear audio on its own."""
+    return served == model or (served.startswith(model) and DATE_SUFFIX.fullmatch(served[len(model) :]) is not None)
 
 
 def hears_audio(model: str) -> bool:
     """True when Codex's model list (models_cache.json in CODEX_HOME, ~/.codex by default) gives
     `model` audio input; a name the list lacks, such as a dated one, is looked up as the longest
-    slug it extends (same_model). Only the list's `models` array is looked at. No list, an
+    slug it dates (same_model). Only the list's `models` array is looked at. No list, an
     unreadable one, or a model it does not name is False: audio never goes to a model that may not
     hear it."""
     path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
