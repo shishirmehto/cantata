@@ -38,6 +38,8 @@ LIVE_VENDORS = {
     "dashscope": "qwen",
     "chatgpt-live": "astra",
     "astra": "astra",
+    "claude-code-live": "claude_code",  # your Claude plan through Claude Code, transcribed on this Mac
+    "claude-live": "claude_code",
     "fake": "fake",
 }
 
