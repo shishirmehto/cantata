@@ -703,8 +703,8 @@ class LiveAgent:
             t = s.tasks.add(text)
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
-        if op == "stop":
-            await s.stop()
+        if op == "stop":  # the delegated job: the model's own turn and tool calls go on
+            await s.stop(job_only=True)
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.list()][-8:]}
 

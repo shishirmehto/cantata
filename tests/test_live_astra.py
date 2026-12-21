@@ -819,6 +819,32 @@ def test_speech_that_waited_behind_a_refused_steer_is_dropped_when_the_user_stop
     assert (starts, lines) == (1, ["press tab"])  # said before the stop: it never reaches Astra
 
 
+def test_astras_own_task_stop_stops_the_delegated_job_and_its_turn_goes_on():
+    async def run():
+        s, client = mac_session()
+        s.job = job = asyncio.create_task(asyncio.Event().wait())  # a delegated job runs
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("stop that job and press tab instead")
+        tid = b.turn_id
+        stop = {"id": 7, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "task", "arguments": {"op": "stop"}}}  # fmt: skip
+        await codex.queue.put(stop)
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(act(8, tid, "press tab"))
+        await until(lambda: len(codex.replies) == 2)
+        out = (client.lines, calls(codex, "turn/interrupt"), job.cancelled(), s.stopping, b.running)
+        await agent.close()
+        return out, [json.loads(r["contentItems"][0]["text"]) for _, r in codex.replies]
+
+    (lines, interrupts, job_stopped, stopping, running), replies = asyncio.run(run())
+    assert lines == ["press tab"] and interrupts == [] and running
+    assert replies == [{"ok": True}, {"ok": True, "done": ["press tab (ok)"]}]
+    assert job_stopped and not stopping
+
+
 ASTRA_HEARS = {"gpt-6.3-astra": ["text", "image", "audio"], "gpt-6.1-terra": ["text", "image"]}
 
 

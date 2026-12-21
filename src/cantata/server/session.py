@@ -1111,22 +1111,29 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, *, job_only=False):
+        """The user's Stop (Esc, the Stop button, taking the mouse or keyboard, a spoken stop): drop
+        queued audio, stop Live's tool calls and turn (LiveAgent.stop), the transcription and the
+        delegated job. job_only is the Live model's own `task stop`: only the delegated job stops,
+        and the tool call that asked for it goes on."""
         self.stopping = True
-        self.audio.clear()
-        self.audio_overflow = False
-        if self.live is not None:
-            self.live.stop()
-        self.fresh_after = self.clock.now()
-        for job in (self.transcription, self.job):
-            if job and not job.done() and job != asyncio.current_task():
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        if self.current:
-            self.stopped.add(self.current)
-            self.tasks.done(self.current)
-            self.current = None
-        self.stopping = False
+        try:
+            if not job_only:
+                self.audio.clear()
+                self.audio_overflow = False
+                if self.live is not None:
+                    self.live.stop()
+                self.fresh_after = self.clock.now()
+            for job in (self.job,) if job_only else (self.transcription, self.job):
+                if job and not job.done() and job != asyncio.current_task():
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+            if self.current:
+                self.stopped.add(self.current)
+                self.tasks.done(self.current)
+                self.current = None
+        finally:
+            self.stopping = False  # also when the task that stops is itself cancelled
         if notify:
             await self.label("Paused", again=True)
             await self.publish_tasks()

@@ -600,6 +600,25 @@ def test_a_tool_call_stopped_before_or_while_it_runs_gets_exactly_one_answer():
     assert lines == []
 
 
+def test_the_models_own_task_stop_stops_the_delegated_job_and_its_request_goes_on():
+    async def run():
+        s, client = mac_session()
+        s.job = job = asyncio.create_task(asyncio.Event().wait())  # a delegated job runs
+        turns = FakeTurns([("task", {"op": "stop"}), ("act", {"lines": ["press tab"]})])
+        agent = await live(s, turns, ScriptedSTT("stop that job and press tab instead"))
+        await until(lambda: agent.backend.frame is not None)
+        await say(agent)
+        await until(lambda: len(turns.results) == 2 and not agent.backend.running)
+        out = (client.lines, [(name, result) for _, name, result, _, _ in turns.results], job.cancelled(), s.stopping)
+        await agent.close()
+        return out
+
+    lines, results, job_stopped, stopping = asyncio.run(run())
+    assert lines == ["press tab"]
+    assert results == [("task", {"ok": True}), ("act", {"ok": True, "done": ["press tab (ok)"]})]
+    assert job_stopped and not stopping
+
+
 def test_live_keeps_listening_after_a_stop_that_lands_before_the_instant_command_starts():
     async def run():
         s, client = mac_session()
