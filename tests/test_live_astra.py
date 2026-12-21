@@ -12,7 +12,7 @@ import time
 import wave
 
 import pytest
-from test_live_transcript import mac_session, take_input, until
+from test_live_transcript import after_stop, mac_session, take_input, until
 
 from cantata.live import TOOLS, LiveAgent, make_backend
 from cantata.live.astra import AstraLiveBackend
@@ -817,6 +817,38 @@ def test_speech_that_waited_behind_a_refused_steer_is_dropped_when_the_user_stop
 
     starts, lines = asyncio.run(run())
     assert (starts, lines) == (1, ["press tab"])  # said before the stop: it never reaches Astra
+
+
+@pytest.mark.parametrize("stop", ["Stop", "taking the mouse"])
+def test_stop_while_astra_thinks_ends_the_turn_and_drops_what_waited(stop):
+    async def run():
+        s, client = mac_session()
+        codex = FakeCodex()
+        codex.steer_fails = True
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))  # said while Astra thinks; the steer is refused
+        await until(lambda: b._refused == tid)
+        await (s.stop() if stop == "Stop" else take_input(s))  # no tool call is out
+        await after_stop(s)
+        await codex.queue.put(act(7, tid, "press tab"))  # Astra's next call
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(completed(tid))  # the turn ends: what waited would go out now
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        out = (client.lines, calls(codex, "turn/interrupt"), len(calls(codex, "turn/start")), b.running)
+        await agent.close()
+        return tid, out, codex.replies[0][1]["contentItems"][0]["text"]
+
+    tid, (lines, interrupts, starts, running), reply = asyncio.run(run())
+    assert (lines, starts, running) == ([], 1, False)
+    assert interrupts == [{"threadId": "th_1", "turnId": tid}]
+    assert reply == "Stopped: this turn is no longer running."
 
 
 def test_astras_own_task_stop_stops_the_delegated_job_and_its_turn_goes_on():

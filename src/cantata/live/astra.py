@@ -37,7 +37,6 @@ from typing import Any, AsyncIterator, Sequence
 from ..providers.base import PlanLimit, ProviderError
 from ..providers.chatgpt import ALLOWED_ITEMS, ChatGPTProvider, CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .agent import STOPPED
 from .base import LiveEvent, Usage, log
 from .speech import RATE as WAV_RATE
 from .speech import Dropped, Segmenter, Started, Utterance
@@ -195,6 +194,18 @@ class AstraLiveBackend:
             self.client.unsubscribe(self.thread_id)
         await self.q.put(LiveEvent("closed"))
 
+    def drop_speech(self) -> None:
+        """The user's Stop (LiveAgent.stop): nothing said before it may act after it, as on the
+        transcript path. The running turn ends at once (a turn still starting is interrupted once
+        Codex names it), and the speech waiting for Astra is dropped. LiveAgent answers the calls it
+        was running, each with what ran."""
+        if self.closed:
+            return
+        self.waiting = []
+        task = asyncio.get_running_loop().create_task(self._stop_turn(self._end_turn("stopped by the user")))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     # ----------------------------------------------------------------- input
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         if self.closed:
@@ -309,12 +320,6 @@ class AstraLiveBackend:
         req = self.pending.pop(call_id, None)
         if req is None or self.client is None:
             return
-        if result.get("error") == STOPPED and self.running:
-            # The user stopped it (Stop, or took the mouse): the turn ends here, and speech said before
-            # the stop is dropped, as on the transcript path. Interrupted first, so a call Codex makes
-            # once it has the answer is never acted on.
-            self.waiting = []
-            await self._interrupt("stopped by the user")
         items: list[dict] = [{"type": "inputText", "text": json.dumps(result, default=str)[:4000]}]
         if self.frame is not None:
             items.append({"type": "inputImage", "imageUrl": self.frame.data_url()})
@@ -365,18 +370,24 @@ class AstraLiveBackend:
                 pass
 
     async def _interrupt(self, why: str = "Live closed") -> None:
-        turn_id, self.turn_id = self.turn_id, ""  # from here on a call of this turn is answered as stopped
-        self._interrupts += 1
-        if self.running:
-            log(f"interrupted turn {self._turns} ({why})")
+        turn_id = self._end_turn(why)
         for call_id in list(self.pending):
             await self.q.put(LiveEvent("tool_cancel", args={"ids": [call_id]}))
             req = self.pending.pop(call_id)
             if self.client:
                 await self.client.reply(req, {"success": False, "contentItems": [
                     {"type": "inputText", "text": "Stopped: this turn is no longer running."}]})  # fmt: skip
-        self.running = False
         await self._stop_turn(turn_id)
+
+    def _end_turn(self, why: str) -> str:
+        """End the running turn now, without waiting, and return its id: from here on a call of it
+        is answered as stopped, and a turn still starting is interrupted once Codex names it (_begin)."""
+        turn_id, self.turn_id = self.turn_id, ""
+        self._interrupts += 1
+        if self.running:
+            log(f"interrupted turn {self._turns} ({why})")
+        self.running = False
+        return turn_id
 
     async def _deafen(self, model: str) -> None:
         """Codex now serves Live with `model`, which does not hear audio: stop the turn, send no more
