@@ -1289,6 +1289,7 @@ class Brain:
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            served_model=getattr(self.provider, "served_model", "") or None,
         )
         if n_cmds == 0:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
