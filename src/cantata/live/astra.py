@@ -174,7 +174,7 @@ class AstraLiveBackend:
         if not self.thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
         served = str((started or {}).get("model") or "")
-        if served and served != self.model and not hears_audio(served):  # self.model was checked by create()
+        if served and not same_model(served, self.model) and not hears_audio(served):  # create() checked self.model
             raise ProviderError(
                 f"Codex would serve Live with {served}, not {self.model}, and {served} does not hear audio, so Live "
                 f"did not start. To use {served}, set the Live provider to chatgpt-text-live:{served}."
@@ -437,7 +437,7 @@ class AstraLiveBackend:
                 log(f"Codex rerouted turn {self._turns} from {str(params.get('fromModel') or '?')[:60]} to {to[:60]}")
                 self.served_model = to
                 await self.q.put(LiveEvent("model", text=to))
-                if to != self.model and not self._deaf and not hears_audio(to):
+                if not same_model(to, self.model) and not self._deaf and not hears_audio(to):
                     await self._deafen(to)
             elif method == "thread/tokenUsage/updated":
                 last = (params.get("tokenUsage") or {}).get("last") or {}
@@ -467,20 +467,31 @@ def error_event(exc: ProviderError) -> LiveEvent:
     return LiveEvent("error", name="plan_limit" if isinstance(exc, PlanLimit) else "", text=str(exc))
 
 
+def same_model(served: str, model: str) -> bool:
+    """`served` is `model`, perhaps under a dated name such as gpt-6.3-astra-2026-12."""
+    return served == model or served.startswith(model + "-")
+
+
 def hears_audio(model: str) -> bool:
     """True when Codex's model list (models_cache.json in CODEX_HOME, ~/.codex by default) gives
-    `model` audio input. Only its `models` array is looked at. No list, an unreadable one, or a
-    model it does not name is False: audio never goes to a model that may not hear it."""
+    `model` audio input; a name the list lacks, such as a dated one, is looked up as the longest
+    slug it extends (same_model). Only the list's `models` array is looked at. No list, an
+    unreadable one, or a model it does not name is False: audio never goes to a model that may not
+    hear it."""
     path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
     try:
         models = json.loads(path.read_text(encoding="utf-8")).get("models")
     except (OSError, ValueError, AttributeError):
         return False
-    for m in models if isinstance(models, list) else ():
-        if isinstance(m, dict) and m.get("slug") == model:
-            modalities = m.get("input_modalities")
-            return isinstance(modalities, list) and "audio" in modalities
-    return False
+    named = {
+        m["slug"]: m.get("input_modalities")
+        for m in (models if isinstance(models, list) else ())
+        if isinstance(m, dict) and isinstance(m.get("slug"), str) and same_model(model, m["slug"])
+    }
+    if not named:
+        return False
+    modalities = named[max(named, key=len)]  # the exact slug, else the longest one `model` extends
+    return isinstance(modalities, list) and "audio" in modalities
 
 
 def create(model: str, config: Any, silence_ms: int = 700, **kw) -> Any:

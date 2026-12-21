@@ -883,6 +883,50 @@ def test_once_codex_reroutes_astra_to_a_model_that_does_not_hear_no_more_voice_g
     assert [f["data"]["text"] for f in frames if f["type"] == "say"] == [told, told]
 
 
+DATED = [("gpt-6.3-astra-2026-12", True), ("gpt-6.4-astra-2027-01", True), ("gpt-6.1-terra-2026-12", False)]
+
+
+@pytest.mark.parametrize("served, hears", DATED)
+def test_live_on_astra_starts_when_codex_names_a_dated_model_that_hears(codex_home, served, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+
+    async def run():
+        b = AstraLiveBackend(client=FakeCodex(model=served))
+        try:
+            await b.connect("live prompt", TOOLS)
+        except ProviderError:
+            return "refused"
+        await b.close()
+        return b.served_model
+
+    assert asyncio.run(run()) == (served if hears else "refused")
+
+
+@pytest.mark.parametrize("served, hears", DATED)
+def test_a_reroute_to_a_dated_model_that_hears_keeps_the_voice(codex_home, served, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await b.send_text("open a tab")
+        tid = b.turn_id
+        await codex.queue.put({"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid,
+                               "fromModel": "gpt-6.3-astra", "toModel": served, "reason": "x"}})  # fmt: skip
+        await until(lambda: b.served_model == served)
+        await settle()
+        out = (b._deaf, b.running, calls(codex, "turn/interrupt"))
+        await b.close()
+        return tid, out
+
+    tid, (deaf, running, interrupts) = asyncio.run(run())
+    if hears:
+        assert (deaf, running, interrupts) == ("", True, [])
+    else:
+        assert (deaf, running, interrupts) == (served, False, [{"threadId": "th_1", "turnId": tid}])
+
+
 def test_the_astra_label_names_the_model_codex_says_serves_it(codex_home):
     models_list(codex_home, **ASTRA_HEARS)
 
