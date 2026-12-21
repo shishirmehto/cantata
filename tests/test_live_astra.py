@@ -909,6 +909,47 @@ def test_once_codex_reroutes_astra_to_a_model_that_does_not_hear_no_more_voice_g
     assert [f["data"]["text"] for f in frames if f["type"] == "say"] == [told, told]
 
 
+def shell(tid):
+    return {"method": "item/started", "params": {"threadId": "th_1", "turnId": tid,
+                                                 "item": {"type": "commandExecution", "id": "i1", "command": "ls"}}}  # fmt: skip
+
+
+def rerouted(tid, to="gpt-6.1-terra"):
+    return {"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid, "fromModel": "gpt-6.3-astra",
+                                                   "toModel": to, "reason": "x"}}  # fmt: skip
+
+
+@pytest.mark.parametrize("stopper", [rerouted, shell], ids=["reroute to a model that does not hear", "a shell step"])
+def test_a_turn_stopped_before_codex_names_it_is_interrupted_once_named_and_never_acts(codex_home, stopper):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        s, client = mac_session()
+        codex = FakeCodex()
+        codex.turn_gate = asyncio.Event()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))
+        await until(lambda: calls(codex, "turn/start"))
+        tid = f"tu_{len(codex.requests)}"  # the id turn/start answers with, once the gate opens
+        await codex.queue.put(stopper(tid))  # comes in before that answer
+        await until(lambda: not b.running)
+        codex.turn_gate.set()
+        await until(lambda: calls(codex, "turn/interrupt"))
+        await codex.queue.put(act(7, tid, "press tab"))  # the stopped turn goes on calling
+        await until(lambda: len(codex.replies) == 1)
+        await settle()
+        out = (client.lines, calls(codex, "turn/interrupt"), b.running, codex.replies[0][1]["contentItems"][0]["text"])
+        await agent.close()
+        return tid, out
+
+    tid, (lines, interrupts, running, reply) = asyncio.run(run())
+    assert (lines, running, reply) == ([], False, "Stopped: this turn is no longer running.")
+    assert {(i["threadId"], i["turnId"]) for i in interrupts} == {("th_1", tid)}  # a shell step names it at once
+
+
 DATED = [("gpt-6.3-astra-2026-12", True), ("gpt-6.4-astra-2027-01", True), ("gpt-6.1-terra-2026-12", False)]
 
 

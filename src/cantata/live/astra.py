@@ -137,6 +137,7 @@ class AstraLiveBackend:
         self._turns = 0  # turn number for the log
         self._turn_calls = 0  # tool calls the current turn made
         self.running = False  # from turn/start until that turn completes or is interrupted
+        self._interrupts = 0  # turns Live stopped: a turn stopped while it starts is interrupted once named
         self.served_model = ""  # the model Codex says serves the thread, once it names one
         self._deaf = ""  # Codex rerouted Live to this model, which does not hear audio: no voice goes out
 
@@ -338,14 +339,17 @@ class AstraLiveBackend:
         self.running = True
         self._turns += 1
         self._turn_calls = 0
+        interrupts = self._interrupts
         try:
             turn = await self.client.request("turn/start", params)  # type: ignore[union-attr]
         except ProviderError:
             log(f"turn {self._turns} did not start")
-            self.running = False
+            if self._interrupts == interrupts:  # else a stop ended it already, and another may run
+                self.running = False
             raise
         turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
-        if self.closed:  # Live closed while this turn was starting
+        if self.closed or self._interrupts != interrupts:  # Live closed or stopped it while it started
+            log(f"turn {self._turns} interrupted once named")
             await self._stop_turn(turn_id)
         elif turn_id == self._ended:  # Codex finished it before its id arrived
             log(f"turn {self._turns} completed before it was named")
@@ -362,6 +366,7 @@ class AstraLiveBackend:
 
     async def _interrupt(self, why: str = "Live closed") -> None:
         turn_id, self.turn_id = self.turn_id, ""  # from here on a call of this turn is answered as stopped
+        self._interrupts += 1
         if self.running:
             log(f"interrupted turn {self._turns} ({why})")
         for call_id in list(self.pending):
