@@ -135,8 +135,8 @@ def test_a_spoken_request_runs_step_by_step_on_claude_code_with_one_screenshot_p
     ]
     assert [t["images"] for t in tasks] == [1, 1]
     # One system text for the whole session, with the text-line tools and every tool of the CLI off.
-    prompts = {s["argv"][s["argv"].index("--system-prompt") + 1] for s in fake.records("start")}
-    assert len(prompts) == 1 and "You cannot call functions here" in prompts.pop()
+    [prompt] = {s["argv"][s["argv"].index("--system-prompt") + 1] for s in fake.records("start")}
+    assert "You cannot call functions here" in prompt
     for start in fake.records("start"):
         argv = start["argv"]
         assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv
