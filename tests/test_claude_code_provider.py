@@ -86,8 +86,12 @@ while line := sys.stdin.readline():
     content = msg["message"]["content"]
     text = content if isinstance(content, str) else content[-1]["text"]
     if text == "/clear":
+        with open(CFG["record"]) as f:
+            n_clear = sum(1 for r in f if json.loads(r)["kind"] == "clear")
         record(kind="clear", pid=os.getpid())
         conversation = 0
+        if n_clear in CFG["hang_clears"]:
+            time.sleep(60)  # this reset never finishes
         if CFG["reset"]:
             out({"type": "conversation_reset", "new_conversation_id": "c", "trigger": "clear"})
         out(init())
@@ -119,7 +123,7 @@ while line := sys.stdin.readline():
 class Fake:
     """A fake `claude` on disk and what it recorded."""
 
-    def __init__(self, tmp_path, turns=(), reset=True, tools=(), stall=False):
+    def __init__(self, tmp_path, turns=(), reset=True, tools=(), stall=False, hang_clears=()):
         self.record = tmp_path / "record.jsonl"
         self.path = tmp_path / "bin" / "claude"
         self.path.parent.mkdir(exist_ok=True)
@@ -129,6 +133,7 @@ class Fake:
             "reset": reset,
             "tools": list(tools),
             "stall": stall,
+            "hang_clears": list(hang_clears),  # which /clear messages, counted from 0 across processes, never finish
         }
         self.path.write_text(f"#!{sys.executable}\nCONFIG = {json.dumps(json.dumps(config))}\n{FAKE}")
         self.path.chmod(0o755)
@@ -149,6 +154,22 @@ def no_child_outlives_a_test(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))  # never the user's own
     yield
     claude_code.kill_all()
+
+
+def owned_by_someone_else(monkeypatch, *names):
+    """os.lstat reports another owner for paths with these names."""
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        if os.path.basename(path) in names:
+            times = (int(st.st_atime), int(st.st_mtime), int(st.st_ctime))
+            return os.stat_result(
+                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1, st.st_gid, st.st_size, *times)
+            )
+        return st
+
+    monkeypatch.setattr(claude_code.os, "lstat", lstat)
 
 
 async def settled():
@@ -582,8 +603,9 @@ def test_cancelling_the_caller_mid_reply_always_cancels_it(tmp_path):
         for n in range(8):
             p = ClaudeCodeProvider(claude_bin=fake.bin)  # its own timing, so the wait below sees this reply
             task = asyncio.create_task(text(p))
-            while not p.timing.first_token_at:
-                await asyncio.sleep(0.001)
+            async with asyncio.timeout(10):  # a call that failed before its first token ends the wait
+                while not p.timing.first_token_at and not task.done():
+                    await asyncio.sleep(0.001)
             await asyncio.sleep(0.01 * n)
             task.cancel()
             [res] = await asyncio.gather(task, return_exceptions=True)
@@ -630,31 +652,22 @@ def test_the_sweep_never_follows_a_link_or_touches_another_user_s_folder(tmp_pat
     other_user = temp / f"cantata-claude-{dead}-other"
     stale = temp / f"cantata-claude-{dead}-stale"
     not_a_pid = temp / "cantata-claude-x-123"
-    for d in (other_user, stale, not_a_pid):
+    no_such_pid = [temp / "cantata-claude-2147483648-y", temp / "cantata-claude-99999999999999999999-x"]
+    for d in (other_user, stale, not_a_pid, *no_such_pid):
         d.mkdir()
         claude_code._cli_project_dir(os.path.realpath(d)).mkdir(parents=True)
-    real_lstat = os.lstat
-
-    def lstat(path, *args, **kwargs):  # other_user's folder belongs to someone else
-        st = real_lstat(path, *args, **kwargs)
-        if os.path.basename(path) == other_user.name:
-            times = (int(st.st_atime), int(st.st_mtime), int(st.st_ctime))
-            return os.stat_result(
-                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1, st.st_gid, st.st_size, *times)
-            )
-        return st
-
-    monkeypatch.setattr(claude_code.os, "lstat", lstat)
-    claude_code._sweep_stale_folders()
-    monkeypatch.setattr(claude_code.os, "lstat", real_lstat)
+    with monkeypatch.context() as m:
+        owned_by_someone_else(m, other_user.name)
+        claude_code._sweep_stale_folders()
     assert link.is_symlink() and victim.is_dir() and history.is_dir()
+    assert all(d.is_dir() for d in no_such_pid)  # a pid no process can have: left alone, and no crash
     assert other_user.is_dir() and claude_code._cli_project_dir(os.path.realpath(other_user)).is_dir()
     assert not_a_pid.is_dir() and claude_code._cli_project_dir(os.path.realpath(not_a_pid)).is_dir()
     assert not stale.exists() and not claude_code._cli_project_dir(os.path.realpath(stale)).exists()
 
 
 @posix_only
-def test_a_linked_or_outside_project_folder_is_never_removed(tmp_path):
+def test_a_linked_outside_or_foreign_project_folder_is_never_removed(tmp_path, monkeypatch):
     victim = tmp_path / "victim"
     victim.mkdir()
     (victim / "keep").write_text("history")
@@ -666,6 +679,62 @@ def test_a_linked_or_outside_project_folder_is_never_removed(tmp_path):
     outside.mkdir()
     users_own = projects / "-Users-me-my-project"
     users_own.mkdir()
-    for project in (linked, outside, users_own):
-        claude_code._remove_cli_project_dir(project)
+    foreign = projects / "-tmp-cantata-claude-3-ef"
+    foreign.mkdir()
+    with monkeypatch.context() as m:
+        owned_by_someone_else(m, foreign.name)
+        for project in (linked, outside, users_own, foreign):
+            claude_code._remove_cli_project_dir(project)
     assert (victim / "keep").exists() and linked.is_symlink() and outside.is_dir() and users_own.is_dir()
+    assert foreign.is_dir()
+
+
+@posix_only
+def test_a_reset_that_hangs_costs_a_few_seconds_then_a_new_child_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code, "RESET_S", 0.5)
+    fake = Fake(tmp_path, hang_clears=[1])  # the reset after the first call never finishes
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        first = await text(p)
+        t0 = time.monotonic()
+        second = await text(p)
+        return first, second, time.monotonic() - t0
+
+    first, second, waited = asyncio.run(go())
+    assert (first, second) == ("click 1 2\n", "click 1 2\n")
+    assert waited < 5 and len(fake.pids()) == 2 and gone(fake.pids()[0])
+
+
+@posix_only
+def test_a_cancel_in_the_same_step_as_the_next_line_still_cancels(tmp_path, monkeypatch):
+    """Python 3.11's wait_for could hand back the line and drop the cancel: the stream then ran on."""
+    fake = Fake(tmp_path)
+    read = claude_code._Child.event
+    state = {"consumer": None, "fired": False}
+
+    async def event(self):
+        ev = await read(self)
+        delta = (ev.get("event") or {}).get("delta") or {}
+        if not state["fired"] and delta.get("text") == "2\n":
+            state["fired"] = True
+            loop = asyncio.get_running_loop()
+            arrived = loop.create_future()
+            loop.call_soon(lambda: (arrived.set_result(None), state["consumer"].cancel()))
+            await arrived  # the line arrives in the very step the caller is cancelled
+        return ev
+
+    monkeypatch.setattr(claude_code._Child, "event", event)
+
+    async def go():
+        got = []
+
+        async def consume():
+            async for delta in ClaudeCodeProvider(claude_bin=fake.bin).stream(MSGS, images=(FRAME,)):
+                got.append(delta)
+
+        state["consumer"] = asyncio.create_task(consume())
+        [res] = await asyncio.gather(state["consumer"], return_exceptions=True)
+        return type(res).__name__, got
+
+    assert asyncio.run(go()) == ("CancelledError", ["click 1 "])

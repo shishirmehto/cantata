@@ -72,6 +72,7 @@ _AUTH_WORDS = ("authenticat", "login", "log in", "oauth", "credential", "not sig
 MAX_LINE = 16 * 1024 * 1024
 IDLE_S = 300.0  # an idle child is stopped after this long
 MAX_IDLE = 2  # idle children kept; the least recently used beyond this is stopped
+RESET_S = 5.0  # a reused child whose reset takes longer is stopped, and the call starts a new one
 CLEAR = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "/clear"}]}}
 
 
@@ -187,7 +188,10 @@ class _Child:
     @classmethod
     async def spawn(cls, key: Key) -> _Child:
         claude, model, system = key
-        _sweep_stale_folders()
+        try:
+            _sweep_stale_folders()
+        except Exception as exc:  # housekeeping never fails a call
+            log(f"could not sweep old folders ({type(exc).__name__})")
         workdir = tempfile.mkdtemp(prefix=f"cantata-claude-{os.getpid()}-")
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -261,9 +265,15 @@ class _Child:
             raise
 
     async def ready(self) -> None:
-        """Wait for the reset sent when this child's last call ended (it raises, and the child is dead, if it failed)."""
+        """Wait for the reset sent when this child's last call ended (it raises, and the child is dead, if it failed).
+        A reset that hangs costs at most RESET_S: the child is stopped and the caller starts a new one."""
         task, self.resetting = self.resetting, None
-        await (task if task is not None else self.clear())
+        try:
+            async with asyncio.timeout(RESET_S):
+                await (task if task is not None else self.clear())
+        except TimeoutError as exc:
+            self.kill(f"its reset took over {RESET_S:.0f} s")
+            raise _Gone("Claude Code did not reset in time") from exc
 
     def kill(self, reason: str) -> None:
         """Stop the process and remove its folder. Safe from any state and any loop, any number of times."""
@@ -302,10 +312,8 @@ def _sweep_stale_folders() -> None:
         return
     for name in names:
         match = _CHILD_FOLDER.fullmatch(name)
-        if match is None or not _brain_gone(int(match.group(1))):
-            continue
-        folder = _own_child_folder(os.path.join(root, name))
-        if folder is None:
+        folder = _own_child_folder(os.path.join(root, name)) if match else None
+        if folder is None or not _brain_gone(int(match.group(1))):
             continue
         _remove_cli_project_dir(_cli_project_dir(folder))
         try:
@@ -326,8 +334,8 @@ def _brain_gone(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    except OSError:
-        pass  # alive, owned by someone else
+    except (OSError, OverflowError):
+        pass  # alive and owned by someone else, or no pid at all: leave it
     return False
 
 
@@ -490,7 +498,7 @@ class ClaudeCodeProvider:
             if child is not None:
                 child.kill(f"the call ended before its result ({type(exc).__name__})")
             if isinstance(exc, TimeoutError):
-                raise ProviderError(f"Claude Code did not finish within {self.turn_timeout_s:.0f} s") from exc
+                raise ProviderError(f"Claude Code did not finish within {self.turn_timeout_s:g} s") from exc
             raise
         _release(child)
 
