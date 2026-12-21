@@ -77,6 +77,7 @@ SAID_MORE = (
 STOPPED_REPLY = {"success": False, "contentItems": [{"type": "inputText", "text": "Stopped: this turn is no longer running."}]}  # fmt: skip
 WAKE: dict = {}  # put on a thread's queue so its turn sees that the user stopped it
 CAPPED = "Cantata stopped this request after {n} steps, the most one request may take. Say what to do next."
+SIGNED_OUT = f"The Codex CLI is not signed in, so Live cannot answer. {SIGN_IN_HINT}"
 
 
 @dataclass
@@ -187,8 +188,10 @@ class CodexTurns:
             raise ProviderError("no screen frame yet: Live needs Screen Recording to see the screen")
         if self.client is None:
             raise ProviderError("Live on ChatGPT is not connected")
-        if self.client.closed and self._argv is not None:
-            await self._restart()
+        if self.client.closed and self._argv is not None and not await self._restart():
+            log("request not sent: the Codex CLI is not signed in")
+            yield LiveEvent("error", name="notice", text=SIGNED_OUT)  # the user is told, each request
+            return
         self._requests += 1
         request = self._requests
         steps: list[str] = []
@@ -321,17 +324,19 @@ class CodexTurns:
         if not starting.cancelled() and starting.exception() is None and (turn_id := turn_id_of(starting.result())):
             fire(self.client, "turn/interrupt", {"threadId": thread_id, "turnId": turn_id})  # type: ignore[arg-type]
 
-    async def _restart(self) -> None:
+    async def _restart(self) -> bool:
         """Codex stopped (it crashed, or was updated): start it again, as the chatgpt: planner does on
-        its next step. Its threads went with it, so the next request starts a new one."""
+        its next step. Its threads went with it, so the next request starts a new one. False when
+        it came back signed out: it is kept out of self.client, so the next request asks again."""
         log("the Codex CLI stopped: starting it again")
         if self._next is not None:
             self._next.cancel()
         self._thread = self._next = None
         client = await shared_client(self._argv, self.workdir)  # type: ignore[arg-type]
-        if not client.account and not await client.read_account():  # kept out of self.client: asked again next time
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        if not client.account and not await client.read_account():
+            return False
         self.client = client
+        return True
 
     async def _refuse(self, msg: dict) -> ProviderError | None:
         """The error for a message outside what Cantata allows, whatever turn it names, else None.

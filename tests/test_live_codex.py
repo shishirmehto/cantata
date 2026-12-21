@@ -9,6 +9,7 @@ import time
 from contextlib import aclosing
 
 import pytest
+from test_live_astra import frames_sent
 from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, take_input, until
 from test_protocol_spec import errors as schema_errors
 
@@ -611,17 +612,50 @@ def test_live_works_again_once_the_user_signs_in_after_codex_came_back_signed_ou
         await turns.open("Live prompt", TOOLS)
         await drive(turns, "open a tab", frame(1))
         first.closed = True
-        with pytest.raises(ProviderError) as err:
-            await drive(turns, "request 2", frame(2))
+        told = [(e.kind, e.name, e.text) for e in await drive(turns, "request 2", frame(2))]
         sent = [method for method, _ in second.requests if method != "account/read"]
         second.login = {"type": "chatgpt"}  # the user runs `codex login`; Codex keeps running
         await drive(turns, "request 3", frame(3))
-        return str(err.value), sent
+        return told, sent
 
-    error, sent_signed_out = asyncio.run(run())
-    assert error == "the Codex CLI is not signed in. Run `codex login` in Terminal and choose Sign in with ChatGPT."
+    told, sent_signed_out = asyncio.run(run())
+    assert told == [("error", "notice", codex_turns.SIGNED_OUT)]
     assert sent_signed_out == []
     assert len(second.sent("turn/start")) == 1
+
+
+def test_each_request_while_codex_is_signed_out_tells_the_user_how_to_sign_in(monkeypatch):
+    first, second = FakeCodex(), FakeCodex()
+    second.account = second.login = None
+
+    async def shared_client(argv, cwd):
+        return second
+
+    monkeypatch.setattr(codex_turns, "shared_client", shared_client)
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        turns = CodexTurns(client=first, argv=["/nonexistent/codex", "app-server"])
+        stt = ScriptedSTT("fill in the form", "fill in the form")
+        agent = LiveAgent(s, transcript_backend(turns, Config(), stt=stt), None, None)
+        s.live = agent
+        await agent.start()
+        await until(lambda: agent.backend.frame is not None)
+        first.closed = True  # Codex exited; it comes back signed out
+        said = lambda: [json.loads(m)["data"]["text"] for m in sent if '"type": "say"' in m]  # noqa: E731
+        for n in (1, 2):
+            await say(agent)
+            await until(lambda n=n: len(said()) == n and not agent.backend.running)
+        live = s.live is agent
+        await agent.close()
+        return live, said()
+
+    live, said = asyncio.run(run())
+    assert live
+    hint = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+    assert said == [f"The Codex CLI is not signed in, so Live cannot answer. {hint}"] * 2
+    assert second.sent("thread/start") == second.sent("turn/start") == []
 
 
 @pytest.mark.parametrize("backend", ["codex_turns", "astra"])
