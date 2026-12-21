@@ -62,6 +62,7 @@ class FakeCodex:
         self.failing_starts = 0  # thread/starts still to refuse
         self.start_gate: asyncio.Event | None = None  # set: thread/start answers once it opens
         self.turn_gate: asyncio.Event | None = None  # set: turn/start answers once it opens
+        self.on_turn_start = None  # called once turn/start has answered, before the request resumes
         self._answered: dict[int, asyncio.Event] = {}
         self._threads = self._turns = 0
         self._ids = 100
@@ -83,6 +84,8 @@ class FakeCodex:
                 await self.turn_gate.wait()
             script = self.scripts.pop(0) if self.scripts else [completed()]
             asyncio.get_running_loop().create_task(self._play(params["threadId"], turn_id, script))
+            if self.on_turn_start is not None:
+                asyncio.get_running_loop().call_soon(self.on_turn_start)
             return {"turn": {"id": turn_id}}
         return {}
 
@@ -342,6 +345,22 @@ def test_stop_while_codex_starts_the_turn_still_interrupts_it_once_it_is_named()
         request.cancel()  # the user pressed Stop
         await asyncio.gather(request, return_exceptions=True)
         codex.turn_gate.set()  # Codex names the turn only now
+        await until(lambda: codex.sent("turn/interrupt"))
+        return turns
+
+    turns = asyncio.run(run())
+    assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
+    assert turns.history == [("fill in the form", "stopped by the user")]
+
+
+def test_stop_as_codex_names_the_turn_still_interrupts_it():
+    codex = FakeCodex([call("act", {"lines": ["press tab"]}), completed()])
+
+    async def run():
+        turns = await opened(codex)
+        request = asyncio.create_task(drive(turns, "fill in the form", frame(1)))
+        codex.on_turn_start = request.cancel  # the user presses Stop as Codex's answer comes in
+        await asyncio.gather(request, return_exceptions=True)
         await until(lambda: codex.sent("turn/interrupt"))
         return turns
 

@@ -293,7 +293,7 @@ class CodexTurns:
                 thread.clean = False
                 if turn_id:
                     fire(self.client, "turn/interrupt", {"threadId": thread.id, "turnId": turn_id})
-                elif starting is not None and not starting.done():
+                elif starting is not None:  # stopped before it read the id Codex gave, or will give
                     starting.add_done_callback(partial(self._interrupt_named, thread.id))
             if "".join(said).strip():
                 steps.append(f"wrote {json.dumps(''.join(said).strip()[:100], ensure_ascii=False)}")
