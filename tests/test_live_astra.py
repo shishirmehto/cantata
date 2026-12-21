@@ -728,6 +728,18 @@ def frames_sent(client) -> list:
     return sent
 
 
+def bubble(frames: list[dict]) -> list[tuple[str, str]]:
+    """What the Cue's one bubble shows, in order (ClientSession): Cantata's answers (say) and the
+    model's words (live.transcript, role agent). The last one stays up."""
+    out = []
+    for f in frames:
+        if f["type"] == "say":
+            out.append(("say", f["data"]["text"]))
+        elif f["type"] == "live.transcript" and f["data"]["role"] == "agent":
+            out.append(("final" if f["data"]["final"] else "agent", f["data"]["text"]))
+    return out
+
+
 def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
     limit = {"message": "You've hit your usage limit. Try again at 5:40 PM.", "codexErrorInfo": "usageLimitExceeded"}
 
@@ -744,17 +756,16 @@ def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
         await codex.queue.put({"method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": tid, "delta": "On it"}})  # fmt: skip
         await codex.queue.put({"method": "error", "params": {"threadId": "th_1", "turnId": tid, "error": limit, "willRetry": False}})  # fmt: skip
         await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": tid, "status": "failed", "error": limit}}})  # fmt: skip
-        await until(
-            lambda: any('"final": true' in m for m in sent if isinstance(m, str))
-        )  # the turn's end reached the app
+        frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
+        await until(lambda: len(bubble(frames())) == 3)  # the turn's end reached the app
         errors = list(agent.metrics.errors)
         await agent.close()
-        return errors, [json.loads(m) for m in sent if isinstance(m, str)]
+        return errors, frames()
 
     errors, frames = asyncio.run(run())
     text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
     assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
-    assert [f["data"] for f in frames if f["type"] == "say"] == [{"text": text}]
+    assert bubble(frames) == [("agent", "On it"), ("final", "On it"), ("say", text)]  # the limit stays up
     assert errors == [text]
 
 

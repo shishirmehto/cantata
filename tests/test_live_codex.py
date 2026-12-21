@@ -9,7 +9,7 @@ import time
 from contextlib import aclosing
 
 import pytest
-from test_live_astra import frames_sent
+from test_live_astra import bubble, frames_sent
 from test_live_transcript import ScriptedSTT, jpeg, mac_session, say, take_input, until
 from test_protocol_spec import errors as schema_errors
 
@@ -408,7 +408,11 @@ def test_stop_as_codex_names_the_turn_still_interrupts_it():
 
 
 def test_a_request_stops_at_its_tool_call_cap_and_both_the_user_and_the_model_hear_why():
-    codex = FakeCodex([call("act", {"lines": [f"press {key}"]}) for key in ("tab", "down", "up")] + [completed()])
+    codex = FakeCodex(
+        [note("item/agentMessage/delta", delta="Tabbing through the form.")]
+        + [call("act", {"lines": [f"press {key}"]}) for key in ("tab", "down", "up")]
+        + [completed()]
+    )
 
     async def run():
         s, client = mac_session()
@@ -422,11 +426,11 @@ def test_a_request_stops_at_its_tool_call_cap_and_both_the_user_and_the_model_he
         await until(lambda: agent.backend.frame is not None)
         await say(agent)
         frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
-        await until(lambda: any(f["type"] == "say" for f in frames()) and not agent.backend.running)
+        await until(lambda: len(bubble(frames())) == 3 and not agent.backend.running)
         await agent.close()
-        return client.lines, turns.history, [f["data"] for f in frames() if f["type"] == "say"]
+        return client.lines, turns.history, bubble(frames())
 
-    lines, history, said = asyncio.run(run())
+    lines, history, shown = asyncio.run(run())
     assert lines == ["press tab", "press down"]
     assert tool_replies(codex)[2] == {
         "success": False,
@@ -439,13 +443,13 @@ def test_a_request_stops_at_its_tool_call_cap_and_both_the_user_and_the_model_he
         ],
     }
     assert codex.sent("turn/interrupt") == [{"threadId": "th_1", "turnId": "tu_1"}]
-    assert said == [{"text": "Cantata stopped this request after 2 steps, the most one request may take. Say what to do next."}]  # fmt: skip
-    assert history == [
-        (
-            "tab through the form",
-            'stopped after 2 tool calls: act {"lines": ["press tab"]}; act {"lines": ["press down"]}',
-        )  # fmt: skip
+    assert shown == [  # the notice comes after the model's last words, so it stays up
+        ("agent", "Tabbing through the form."),
+        ("final", "Tabbing through the form."),
+        ("say", "Cantata stopped this request after 2 steps, the most one request may take. Say what to do next."),
     ]
+    steps = 'act {"lines": ["press tab"]}; act {"lines": ["press down"]}; wrote "Tabbing through the form."'
+    assert history == [("tab through the form", f"stopped after 2 tool calls: {steps}")]
 
 
 # ------------------------------------------------------------------ threads

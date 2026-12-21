@@ -277,6 +277,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.notices: list[str] = []  # told the user once the running turn's last words are shown
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -454,6 +455,9 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
+            notices, self.notices = self.notices, []
+            for text in notices:
+                await s.emit("say", text=text)
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "model":  # the backend now runs on another model: the label follows
@@ -464,7 +468,12 @@ class LiveAgent:
             if ev.name == "plan_limit":  # the text names the plan, e.g. "ChatGPT plan limit reached. ..."
                 await s.emit("error", code="plan_limit", message=ev.text[:300])
             if ev.name in ("plan_limit", "notice"):  # the user is told, as Cantata's answer (say)
-                await s.emit("say", text=ev.text[:300])
+                # The app shows a say and the model's words in one place: a turn that runs, or whose last
+                # words are not shown yet, would cover it, so it comes after them (turn_complete).
+                if getattr(self.backend, "running", False) or self.agent_text.strip():
+                    self.notices.append(ev.text[:300])
+                else:
+                    await s.emit("say", text=ev.text[:300])
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
