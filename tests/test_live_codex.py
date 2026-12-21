@@ -62,6 +62,7 @@ class FakeCodex:
         self.replies: list[tuple[dict, dict | None, dict | None]] = []
         self.queues: dict[str, asyncio.Queue] = {}
         self.unsubscribed: list[str] = []
+        self.threads: list[str] = []  # every thread thread/start created
         self.failing_starts = 0  # thread/starts still to refuse
         self.start_gate: asyncio.Event | None = None  # set: thread/start answers once it opens
         self.turn_gate: asyncio.Event | None = None  # set: turn/start answers once it opens
@@ -73,13 +74,14 @@ class FakeCodex:
     async def request(self, method, params, timeout=60):
         self.requests.append((method, params))
         if method == "thread/start":
-            if self.start_gate is not None:
-                await self.start_gate.wait()
             if self.failing_starts:
                 self.failing_starts -= 1
                 raise ProviderError("Codex thread/start failed: busy")
             self._threads += 1
-            return {"thread": {"id": f"th_{self._threads}"}, "model": self.model}
+            self.threads.append(thread_id := f"th_{self._threads}")  # Codex creates it now, and may answer later
+            if self.start_gate is not None:
+                await self.start_gate.wait()
+            return {"thread": {"id": thread_id}, "model": self.model}
         if method == "turn/start":
             self._turns += 1
             turn_id = f"tu_{self._turns}"
@@ -552,6 +554,23 @@ def test_warm_starts_the_next_thread_once_while_the_user_speaks_and_the_next_req
     assert warmed == ["thread/start", "turn/start", "thread/start", "turn/start", "thread/start"]
     assert everything == warmed + ["turn/start"]  # the third request paid no thread/start
     assert [s["threadId"] for s in codex.sent("turn/start")] == ["th_1", "th_2", "th_3"]
+
+
+def test_a_thread_that_starts_after_live_closed_is_unloaded_too():
+    codex = FakeCodex()
+
+    async def run():
+        turns = await opened(codex, budget=0)
+        await drive(turns, "first", frame(1))
+        codex.start_gate = asyncio.Event()
+        await turns.warm()  # the user starts to speak: the next thread starts
+        await until(lambda: len(codex.threads) == 2)
+        await turns.close()  # ... and turns Live off
+        codex.start_gate.set()  # Codex answers: the thread exists
+        await until(lambda: len(codex.sent("thread/unsubscribe")) == 2)
+
+    asyncio.run(run())
+    assert [p["threadId"] for p in codex.sent("thread/unsubscribe")] == codex.threads == ["th_1", "th_2"]
 
 
 def test_a_failed_warm_start_does_not_stop_the_next_request():

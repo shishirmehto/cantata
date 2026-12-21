@@ -174,10 +174,8 @@ class CodexTurns:
             await self.client.reply(req, STOPPED_REPLY)  # type: ignore[union-attr]
         self._pending.clear()
         task, self._next = self._next, None
-        if task is not None:
-            task.cancel()
-            if task.done() and not task.cancelled() and task.exception() is None:
-                self._retire(task.result())
+        if task is not None:  # left to finish: Codex creates the thread whether or not Live waits for it
+            task.add_done_callback(self._retire_started)
         thread, self._thread = self._thread, None
         if thread is not None:
             self._retire(thread)
@@ -427,6 +425,10 @@ class CodexTurns:
         self._next = None
         log(f"thread {len(self.thread_ids)} for request {self._requests}" + (f", after {old.tokens} tokens" if old else ""))  # fmt: skip
         return self._thread
+
+    def _retire_started(self, task: asyncio.Task[CodexThread]) -> None:
+        if not task.cancelled() and task.exception() is None:
+            self._retire(task.result())
 
     def _retire(self, thread: CodexThread) -> None:
         if self.client is not None:
