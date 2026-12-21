@@ -11,14 +11,33 @@ import struct
 import time
 import wave
 
-from cantata.live import TOOLS, make_backend
-from cantata.live.astra import AstraLiveBackend
+import pytest
+from test_live_transcript import after_stop, mac_session, take_input, until
+
+from cantata.live import TOOLS, LiveAgent, make_backend
+from cantata.live.astra import AstraLiveBackend, hears_audio
 from cantata.providers.base import ProviderError
+from cantata.server.session import LiveStartError
 from cantata.types import Frame
 
 
+@pytest.fixture(autouse=True)
+def codex_home(monkeypatch, tmp_path):
+    """No test reads the user's ~/.codex: Codex's model list is the one a test writes here."""
+    home = tmp_path / "codex"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def models_list(home, **modalities) -> None:
+    models = [{"slug": slug, "input_modalities": kinds} for slug, kinds in modalities.items()]
+    (home / "models_cache.json").write_text(json.dumps({"models": models}))
+
+
 class FakeCodex:
-    def __init__(self):
+    def __init__(self, model: str = ""):
+        self.model = model  # what thread/start says serves the thread; "" names none
         self.account = {"type": "chatgpt"}
         self.closed = False
         self.requests: list[tuple[str, dict]] = []
@@ -30,7 +49,7 @@ class FakeCodex:
     async def request(self, method, params, timeout=60):
         self.requests.append((method, params))
         if method == "thread/start":
-            return {"thread": {"id": "th_1"}}
+            return {"thread": {"id": "th_1"}, **({"model": self.model} if self.model else {})}
         if method == "turn/start":
             turn_id = f"tu_{len(self.requests)}"
             if self.turn_gate is not None:
@@ -142,7 +161,11 @@ def test_tool_calls_become_live_tools_and_results_carry_a_fresh_frame():
     assert done.kind == "turn_complete"
 
 
-def test_astra_is_a_live_provider_spec():
+def test_astra_is_a_live_provider_spec(monkeypatch, tmp_path):
+    models = [{"slug": "gpt-6.3-astra", "input_modalities": ["text", "image", "audio"]}]
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": models}))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))  # Codex's model list says Astra hears audio
+    monkeypatch.setattr("cantata.live.astra.find_codex", lambda config: "/nonexistent/codex")
     b = make_backend("chatgpt-live:gpt-6.3-astra", None, silence_ms=300)
     assert b.name == "chatgpt-live:gpt-6.3-astra"
     assert b.silence_s == 0.7  # a pause mid-sentence must not cut the request in two
@@ -694,3 +717,448 @@ def test_an_act_with_no_visible_effect_answers_within_the_bound():
     request, result, acks, shown = act_on_astra(live_act, lines=("press cmd+c",))
     assert result["success"] is True
     assert time.monotonic() - started < 3.0  # one 1.2 s bound, not a hang
+
+
+# ------------------------------------------------------------------ what the user is told
+def frames_sent(client) -> list:
+    """Record what the brain sends the app."""
+    sent = []
+    send = client.send
+    client.send = lambda msg: sent.append(msg) or send(msg)
+    return sent
+
+
+def bubble(frames: list[dict]) -> list[tuple[str, str]]:
+    """What the Cue's one bubble shows, in order (ClientSession): Cantata's answers (say) and the
+    model's words (live.transcript, role agent). The last one stays up."""
+    out = []
+    for f in frames:
+        if f["type"] == "say":
+            out.append(("say", f["data"]["text"]))
+        elif f["type"] == "live.transcript" and f["data"]["role"] == "agent":
+            out.append(("final" if f["data"]["final"] else "agent", f["data"]["text"]))
+    return out
+
+
+def test_a_plan_limit_on_astra_reaches_the_user_once_as_a_plan_limit_error():
+    limit = {"message": "You've hit your usage limit. Try again at 5:40 PM.", "codexErrorInfo": "usageLimitExceeded"}
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("open a new tab")
+        tid = b.turn_id
+        await codex.queue.put({"method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": tid, "delta": "On it"}})  # fmt: skip
+        await codex.queue.put({"method": "error", "params": {"threadId": "th_1", "turnId": tid, "error": limit, "willRetry": False}})  # fmt: skip
+        await codex.queue.put({"method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": tid, "status": "failed", "error": limit}}})  # fmt: skip
+        frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
+        await until(lambda: len(bubble(frames())) == 3)  # the turn's end reached the app
+        errors = list(agent.metrics.errors)
+        await agent.close()
+        return errors, frames()
+
+    errors, frames = asyncio.run(run())
+    text = "ChatGPT plan limit reached. You've hit your usage limit. Try again at 5:40 PM."
+    assert [f["data"] for f in frames if f["type"] == "error"] == [{"code": "plan_limit", "message": text}]
+    assert bubble(frames) == [("agent", "On it"), ("final", "On it"), ("say", text)]  # the limit stays up
+    assert errors == [text]
+
+
+def act(n, tid, line):
+    return {"id": n, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "act", "arguments": {"lines": [line]}}}  # fmt: skip
+
+
+def test_the_user_taking_the_mouse_mid_act_stops_the_astra_turn_and_nothing_more_acts():
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await codex.queue.put(act(7, tid, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await take_input(s)
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(act(8, tid, "press down"))  # Codex's next call, sent before the interrupt lands
+        await until(lambda: len(codex.replies) == 2)
+        live = s.live is agent
+        await agent.close()
+        return live, client.lines, codex, tid
+
+    live, lines, codex, tid = asyncio.run(run())
+    assert live and lines == ["press tab"]
+    assert [result["contentItems"][0]["text"] for _, result in codex.replies] == [
+        '{"ok": false, "error": "stopped by the user"}',
+        "Stopped: this turn is no longer running.",
+    ]
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+
+
+def test_speech_that_waited_behind_a_refused_steer_is_dropped_when_the_user_stops_the_turn():
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        codex.steer_fails = True
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await codex.queue.put(act(7, tid, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))  # said while Astra works; Codex refuses the steer
+        await until(lambda: b._refused == tid)
+        await take_input(s)
+        await until(lambda: calls(codex, "turn/interrupt"))
+        deadline = time.monotonic() + 0.3  # time for a new turn to start, if one would
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        starts = len(calls(codex, "turn/start"))
+        await agent.close()
+        return starts, client.lines
+
+    starts, lines = asyncio.run(run())
+    assert (starts, lines) == (1, ["press tab"])  # said before the stop: it never reaches Astra
+
+
+@pytest.mark.parametrize("stop", ["Stop", "taking the mouse"])
+def test_stop_while_astra_thinks_ends_the_turn_and_drops_what_waited(stop):
+    async def run():
+        s, client = mac_session()
+        codex = FakeCodex()
+        codex.steer_fails = True
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        tid = b.turn_id
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))  # said while Astra thinks; the steer is refused
+        await until(lambda: b._refused == tid)
+        await (s.stop() if stop == "Stop" else take_input(s))  # no tool call is out
+        await after_stop(s)
+        await codex.queue.put(act(7, tid, "press tab"))  # Astra's next call
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(completed(tid))  # the turn ends: what waited would go out now
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        out = (client.lines, calls(codex, "turn/interrupt"), len(calls(codex, "turn/start")), b.running)
+        await agent.close()
+        return tid, out, codex.replies[0][1]["contentItems"][0]["text"]
+
+    tid, (lines, interrupts, starts, running), reply = asyncio.run(run())
+    assert (lines, starts, running) == ([], 1, False)
+    assert interrupts == [{"threadId": "th_1", "turnId": tid}]
+    assert reply == "Stopped: this turn is no longer running."
+
+
+@pytest.mark.parametrize("carrier", ["turn/steer", "turn/start"])
+def test_speech_in_flight_at_a_stop_is_dropped_when_codex_refuses_it(carrier):
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = GatedCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        if carrier == "turn/steer":  # said while Astra works
+            await b.send_text("fill in the form")
+            await codex.queue.put(act(7, b.turn_id, "press tab"))
+            await until(lambda: "press tab" in client.lines)
+            codex.steer_gate.clear()
+        else:  # said while no turn runs: it starts one
+            codex.start_fails, codex.turn_gate = 1, asyncio.Event()
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))
+        await until(lambda: calls(codex, carrier))  # out, and not answered yet
+        await take_input(s)  # the user takes the mouse
+        codex.steer_fails = True  # the turn is gone: Codex refuses the steer
+        codex.steer_gate.set()
+        if codex.turn_gate is not None:
+            codex.turn_gate.set()  # turn/start fails
+        deadline = time.monotonic() + 0.3  # time for the speech to go out again, if it would
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        out = (len(calls(codex, "turn/start")), len(calls(codex, "turn/steer")), b.waiting)
+        await agent.close()
+        return out
+
+    assert asyncio.run(run()) == (1, 1 if carrier == "turn/steer" else 0, [])
+
+
+def test_speech_still_being_said_at_a_stop_never_reaches_astra_and_the_next_does():
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        await codex.queue.put(act(7, b.turn_id, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await feed(b, silence(0.3) + tone(1.0))  # the user is mid-sentence ...
+        await take_input(s)  # ... and takes the mouse
+        await feed(b, tone(0.3) + silence(1.0))  # the sentence ends after the stop
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        before = len(calls(codex, "turn/start"))
+        await feed(b, tone(1.0) + silence(1.0))  # said after the stop: a new request
+        await until(lambda: len(calls(codex, "turn/start")) == 2)
+        starts = [[i["type"] for i in p["input"]] for p in calls(codex, "turn/start")]
+        await agent.close()
+        return before, starts, calls(codex, "turn/steer")
+
+    before, starts, steers = asyncio.run(run())
+    assert (before, steers) == (1, [])
+    assert starts == [["text"], ["audio", "image", "text"]]
+
+
+def test_astras_own_task_stop_stops_the_delegated_job_and_its_turn_goes_on():
+    async def run():
+        s, client = mac_session()
+        s.job = job = asyncio.create_task(asyncio.Event().wait())  # a delegated job runs
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("stop that job and press tab instead")
+        tid = b.turn_id
+        stop = {"id": 7, "method": "item/tool/call", "params": {"threadId": "th_1", "turnId": tid, "tool": "task", "arguments": {"op": "stop"}}}  # fmt: skip
+        await codex.queue.put(stop)
+        await until(lambda: len(codex.replies) == 1)
+        await codex.queue.put(act(8, tid, "press tab"))
+        await until(lambda: len(codex.replies) == 2)
+        out = (client.lines, calls(codex, "turn/interrupt"), job.cancelled(), s.stopping, b.running)
+        await agent.close()
+        return out, [json.loads(r["contentItems"][0]["text"]) for _, r in codex.replies]
+
+    (lines, interrupts, job_stopped, stopping, running), replies = asyncio.run(run())
+    assert lines == ["press tab"] and interrupts == [] and running
+    assert replies == [{"ok": True}, {"ok": True, "done": ["press tab (ok)"]}]
+    assert job_stopped and not stopping
+
+
+ASTRA_HEARS = {"gpt-6.3-astra": ["text", "image", "audio"], "gpt-6.1-terra": ["text", "image"]}
+
+
+def test_live_on_astra_does_not_start_when_codex_would_serve_a_model_that_does_not_hear(codex_home, monkeypatch):
+    import cantata.live
+
+    models_list(codex_home, **ASTRA_HEARS)
+    codex = FakeCodex(model="gpt-6.1-terra")
+    monkeypatch.setattr(cantata.live, "make_backend", lambda spec, cfg, **kw: AstraLiveBackend(client=codex))
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        with pytest.raises(LiveStartError):
+            await s.live_start("chatgpt-live:gpt-6.3-astra")
+        return s.live, [json.loads(m)["data"] for m in sent if isinstance(m, str) and '"live.state"' in m]
+
+    live, states = asyncio.run(run())
+    assert live is None and calls(codex, "turn/start") == []
+    assert [(st["on"], st["error"]) for st in states] == [
+        (
+            False,
+            "ProviderError: Codex would serve Live with gpt-6.1-terra, not gpt-6.3-astra, and gpt-6.1-terra does not "
+            "hear audio, so Live did not start. To use gpt-6.1-terra, set the Live provider to "
+            "chatgpt-text-live:gpt-6.1-terra.",
+        )
+    ]
+
+
+def test_once_codex_reroutes_astra_to_a_model_that_does_not_hear_no_more_voice_goes_out(codex_home):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        s, client = mac_session()
+        sent = frames_sent(client)
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await feed(b, silence(0.5) + tone(1.0) + silence(1.0))
+        await until(lambda: b.turn_id)
+        tid = b.turn_id
+        await codex.queue.put({"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid,
+                               "fromModel": "gpt-6.3-astra", "toModel": "gpt-6.1-terra", "reason": "highRiskCyberActivity"}})  # fmt: skip
+        await until(lambda: not b.running)
+        await feed(b, tone(1.0) + silence(1.0))  # the user speaks again
+        frames = lambda: [json.loads(m) for m in sent if isinstance(m, str)]  # noqa: E731
+        await until(lambda: len([f for f in frames() if f["type"] == "say"]) == 2)
+        await agent.close()
+        return codex, tid, frames()
+
+    codex, tid, frames = asyncio.run(run())
+    assert [[item["type"] for item in p["input"]] for p in calls(codex, "turn/start")] == [["audio", "text"]]
+    assert calls(codex, "turn/steer") == []
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+    assert [f["data"]["model"] for f in frames if f["type"] == "live.state"] == ["gpt-6.1-terra"]
+    told = (
+        "Codex now serves Live with gpt-6.1-terra, which does not hear audio, so Cantata stopped sending your voice. "
+        "Turn Live off and on to use gpt-6.3-astra again."
+    )
+    assert [f["data"]["text"] for f in frames if f["type"] == "say"] == [told, told]
+
+
+def shell(tid):
+    return {"method": "item/started", "params": {"threadId": "th_1", "turnId": tid,
+                                                 "item": {"type": "commandExecution", "id": "i1", "command": "ls"}}}  # fmt: skip
+
+
+def rerouted(tid, to="gpt-6.1-terra"):
+    return {"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid, "fromModel": "gpt-6.3-astra",
+                                                   "toModel": to, "reason": "x"}}  # fmt: skip
+
+
+@pytest.mark.parametrize("stopper", [rerouted, shell], ids=["reroute to a model that does not hear", "a shell step"])
+def test_a_turn_stopped_before_codex_names_it_is_interrupted_once_named_and_never_acts(codex_home, stopper):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        s, client = mac_session()
+        codex = FakeCodex()
+        codex.turn_gate = asyncio.Event()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await feed(b, silence(0.3) + tone(1.0) + silence(1.0))
+        await until(lambda: calls(codex, "turn/start"))
+        tid = f"tu_{len(codex.requests)}"  # the id turn/start answers with, once the gate opens
+        await codex.queue.put(stopper(tid))  # comes in before that answer
+        await until(lambda: not b.running)
+        codex.turn_gate.set()
+        await until(lambda: calls(codex, "turn/interrupt"))
+        await codex.queue.put(act(7, tid, "press tab"))  # the stopped turn goes on calling
+        await until(lambda: len(codex.replies) == 1)
+        await settle()
+        out = (client.lines, calls(codex, "turn/interrupt"), b.running, codex.replies[0][1]["contentItems"][0]["text"])
+        await agent.close()
+        return tid, out
+
+    tid, (lines, interrupts, running, reply) = asyncio.run(run())
+    assert (lines, running, reply) == ([], False, "Stopped: this turn is no longer running.")
+    assert {(i["threadId"], i["turnId"]) for i in interrupts} == {("th_1", tid)}  # a shell step names it at once
+
+
+DATED = [
+    ("gpt-6.3-astra-2026-12", True),
+    ("gpt-6.4-astra-2027-01", True),
+    ("gpt-6.3-astra-20261201", True),
+    ("gpt-6.1-terra-2026-12", False),
+    ("gpt-6.3-astra-mini", False),  # another model, not a date: Codex's list must say it hears
+    ("gpt-6.3-astra-2026-12-mini", False),
+]
+
+
+@pytest.mark.parametrize("model, hears", DATED)
+def test_only_a_dated_name_borrows_the_audio_of_the_model_it_dates(codex_home, model, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+    assert hears_audio(model) is hears
+
+
+@pytest.mark.parametrize("served, hears", DATED)
+def test_live_on_astra_starts_when_codex_names_a_dated_model_that_hears(codex_home, served, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+
+    async def run():
+        b = AstraLiveBackend(client=FakeCodex(model=served))
+        try:
+            await b.connect("live prompt", TOOLS)
+        except ProviderError:
+            return "refused"
+        await b.close()
+        return b.served_model
+
+    assert asyncio.run(run()) == (served if hears else "refused")
+
+
+@pytest.mark.parametrize("served, hears", DATED)
+def test_a_reroute_to_a_dated_model_that_hears_keeps_the_voice(codex_home, served, hears):
+    models_list(codex_home, **ASTRA_HEARS, **{"gpt-6.4-astra": ["text", "image", "audio"]})
+
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await b.send_text("open a tab")
+        tid = b.turn_id
+        await codex.queue.put({"method": "model/rerouted", "params": {"threadId": "th_1", "turnId": tid,
+                               "fromModel": "gpt-6.3-astra", "toModel": served, "reason": "x"}})  # fmt: skip
+        await until(lambda: b.served_model == served)
+        await settle()
+        out = (b._deaf, b.running, calls(codex, "turn/interrupt"))
+        await b.close()
+        return tid, out
+
+    tid, (deaf, running, interrupts) = asyncio.run(run())
+    if hears:
+        assert (deaf, running, interrupts) == ("", True, [])
+    else:
+        assert (deaf, running, interrupts) == (served, False, [{"threadId": "th_1", "turnId": tid}])
+
+
+def test_the_astra_label_names_the_model_codex_says_serves_it(codex_home):
+    models_list(codex_home, **ASTRA_HEARS)
+
+    async def run():
+        b = AstraLiveBackend(client=FakeCodex(model="gpt-6.3-astra"))
+        await b.connect("live prompt", TOOLS)
+        return b.served_model
+
+    assert asyncio.run(run()) == "gpt-6.3-astra"
+
+
+# ------------------------------------------------------------------ safety
+@pytest.mark.parametrize(
+    "msg, replies, error",
+    [
+        (
+            {"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "i1", "command": "ls"}}},
+            [],
+            "Codex started a commandExecution step, which Cantata does not allow; the turn was stopped",
+        ),
+        (
+            {"id": 9, "method": "item/commandExecution/requestApproval", "params": {"itemId": "i1", "command": "ls"}},
+            [{"decision": "cancel"}],
+            "Codex asked for item/commandExecution/requestApproval, which Cantata does not allow; the turn was stopped",
+        ),
+        (
+            {"id": 9, "method": "item/tool/call", "params": {"tool": "shell", "arguments": {"cmd": "ls"}}},
+            [None],  # an error reply: -32601
+            "Codex asked for shell, which Cantata does not allow; the turn was stopped",
+        ),
+    ],
+    ids=["shell", "approval", "call not offered"],
+)
+def test_astra_stops_the_turn_on_anything_outside_the_allowlist(msg, replies, error):
+    async def run():
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex)
+        await b.connect("live prompt", TOOLS)
+        await b.send_text("list my files")
+        tid = b.turn_id
+        msg["params"].update(threadId="th_1", turnId=tid)
+        await codex.queue.put(msg)
+        ev = await asyncio.wait_for(next_event(b, "error"), 3)
+        return codex, b, tid, ev
+
+    codex, b, tid, ev = asyncio.run(run())
+    assert ev.text == error
+    assert calls(codex, "turn/interrupt") == [{"threadId": "th_1", "turnId": tid}]
+    assert [result for _, result in codex.replies] == replies
+    assert not b.running

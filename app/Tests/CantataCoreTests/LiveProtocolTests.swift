@@ -41,6 +41,16 @@ import Testing
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
         #expect(LiveProviders.forApp("chatgpt-live:gpt-6.3-astra") == "chatgpt-live:gpt-6.3-astra")
+        #expect(LiveProviders.forApp("chatgpt-text-live:gpt-6.1-terra") == "chatgpt-text-live:gpt-6.1-terra")
+        #expect(Disclosure.company(vendor: "chatgpt-text-live") == "OpenAI")
+    }
+
+    @Test func liveLabelNamesTheServedModelOnceTheBrainSendsIt() throws {
+        let terra = try envelope(#"{"type":"live.state","id":"e1","ts":1,"data":{"on":true,"provider":"chatgpt-live:gpt-6.1-terra","fps":4.0,"audio_rate":24000,"model":"gpt-6.1-terra-2026-12"}}"#)
+        #expect(LiveProviders.label(try terra.payload(LiveState.self)) == "chatgpt-live · gpt-6.1-terra-2026-12 · 4 fps")
+        let gemini = try envelope(#"{"type":"live.state","id":"e2","ts":1,"data":{"on":true,"provider":"gemini-live:gemini-4-live","fps":1.0,"audio_rate":24000,"model":null}}"#)
+        #expect(LiveProviders.label(try gemini.payload(LiveState.self)) == "gemini-4-live · 1 fps")
+        #expect(LiveProviders.label(LiveState(on: false, provider: nil, fps: nil, error: nil, model: nil)) == nil)
     }
 
     @Test func readsTheSpeechModelTool() {

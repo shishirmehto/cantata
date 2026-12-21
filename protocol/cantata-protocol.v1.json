@@ -455,9 +455,13 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
-        "error": {"type": "string"}
+        "error": {"type": "string"},
+        "model": {"type": ["string", "null"], "description": "The model that serves Live, when the provider names it (Codex: a dated model, or another after a reroute). A new live.state with on: true follows a change."}
       },
-      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
+      "examples": [
+        {"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000},
+        {"on": true, "provider": "chatgpt-live:gpt-6.1-terra", "fps": 4, "audio_rate": 24000, "model": "gpt-6.1-terra"}
+      ]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",

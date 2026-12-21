@@ -714,7 +714,7 @@ final class AppState: ObservableObject {
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             if !l.on, self.live, let error = l.error { self.overlay.model.showError(error) }  // endLive clears liveDetail
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            self.liveDetail = l.error ?? LiveProviders.label(l)
             if !l.on && self.live { self.endLive(notify: false) }
             if !l.on && self.listening {  // ⌃Space pressed while Live was going off
                 self.overlay.model.microphoneOpen = true

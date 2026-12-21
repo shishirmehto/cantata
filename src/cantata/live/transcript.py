@@ -47,7 +47,7 @@ TRANSCRIPT_PREAMBLE = (
 NOTE = "[Cantata note]"
 ANSWER_WAIT_S = 120.0  # at most for a tool's answer from LiveAgent: a confirmation alone waits 60 s
 RAN_NOTES = 6  # notes on instant commands the next model turn carries, newest
-FORWARDED = {"tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
+FORWARDED = {"tool_call", "transcript_out", "usage", "error", "model"}  # what a model turn may say to LiveAgent
 
 
 class TextTurns(Protocol):
@@ -58,7 +58,8 @@ class TextTurns(Protocol):
     before open finished and more than once."""
 
     name: str  # the Live spec the UI shows, e.g. "chatgpt-live:gpt-6.1-terra"
-    served_model: str  # what the vendor says served the last call; "" until known
+    served_model: str  # what the vendor says served the last call; "" until known. A turn that
+    # changes it yields LiveEvent("model", text=<the new one>) so the UI label follows.
 
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
         """Prepare for turns: `system` is the Live prompt, `tools` the Live tools (agent.TOOLS).
@@ -70,7 +71,7 @@ class TextTurns(Protocol):
 
     def turn(self, text: str, frame: Frame | None) -> AsyncIterator[LiveEvent]:
         """One request, as an async generator. `text` is what the user said (with [Cantata note]
-        lines), `frame` the newest screen. Yields tool_call, transcript_out, usage and error
+        lines), `frame` the newest screen. Yields tool_call, transcript_out, usage, model and error
         events, and returns when the turn ends. A tool_call's result comes back through
         tool_result. Raises PlanLimit when the plan's usage limit is reached and ProviderError for
         other failures. Closing the generator stops the model: the backend closes it (or cancels
@@ -126,6 +127,15 @@ class TranscriptLiveBackend:
         self._instants = 0
         self._instant: dict[str, asyncio.Future[dict]] = {}  # call_id -> its result
         self._tasks: set[asyncio.Task] = set()  # the worker and warm-ups
+
+    @property
+    def served_model(self) -> str:
+        return self.turns.served_model
+
+    @property
+    def running(self) -> bool:
+        """A model turn runs (an instant command is no model turn)."""
+        return self._turn is not None
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -356,6 +366,8 @@ class TranscriptLiveBackend:
             log(f"turn {n}: end, {calls} tool calls, {time.monotonic() - t0:.1f} s")
             if self._turn is asyncio.current_task():  # else Stop already let it go
                 self._turn = None
+                if self._turn_calls:  # the turn ended itself (an error, a cap): its calls in flight stop too
+                    self.q.put_nowait(LiveEvent("tool_cancel", args={"ids": sorted(self._turn_calls)}))
                 self._turn_calls.clear()
             self.q.put_nowait(LiveEvent("turn_complete"))
         if self._held and not self.closed:  # one turn carries everything said meanwhile
@@ -405,6 +417,24 @@ RESULT_CHARS = 600  # of each result shown to the model: enough for an error nam
 _BULLET = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
 _CALL = re.compile(r"^([a-z]+)\s*:\s*(.*)$", re.I)
 _DONE = re.compile(r"^done\b", re.I)
+
+
+def remember(history: list[tuple[str, str]], text: str, notes: list[str], steps: list[str], outcome: str) -> None:
+    """Add a request and what came of it to `history` (oldest first), which keeps the newest
+    HISTORY_ENTRIES within about HISTORY_CHARS."""
+    request = " / ".join([text, *notes])[:300]
+    last = "; ".join(s[:120] for s in steps[-3:])
+    history.append((request, f"{outcome}: {last}" if last else outcome))
+    del history[:-HISTORY_ENTRIES]
+    while len(history) > 1 and sum(len(q) + len(a) for q, a in history) > HISTORY_CHARS:
+        history.pop(0)
+
+
+def recap(history: list[tuple[str, str]]) -> list[str]:
+    """Message lines that tell the model about earlier requests: text only, no screenshots."""
+    if not history:
+        return []
+    return ["Earlier requests, oldest first:", *(f"- {json.dumps(q, ensure_ascii=False)} -> {a}" for q, a in history)]
 
 
 def parse_step(text: str, tools: set[str]) -> tuple[list[tuple[str, dict]], bool, int]:
@@ -555,7 +585,7 @@ class ProviderTurns:
             outcome = STOPPED  # the backend ends a turn early only for Stop or close
             raise
         finally:
-            self._remember(text, notes, steps, outcome)
+            remember(self.history, text, notes, steps, outcome)
 
     async def tool_result(self, call_id: str, name: str, result: dict, frame: Frame | None, note: str = "") -> None:
         future = self._waiting.get(call_id)
@@ -567,10 +597,7 @@ class ProviderTurns:
             future.cancel()
 
     def _user_message(self, request: int, step: int, text: str, notes: list[str], steps: list[str]) -> str:
-        out = [f"Cantata Live, request {request}, step {step}."]
-        if self.history:
-            out.append("Earlier requests, oldest first:")
-            out += [f"- {json.dumps(q, ensure_ascii=False)} -> {a}" for q, a in self.history]
+        out = [f"Cantata Live, request {request}, step {step}.", *recap(self.history)]
         out += ["", "What the user said (transcribed on the Mac):", text]
         out += [f"Said while you worked: {note}" for note in notes]
         if steps:
@@ -578,11 +605,3 @@ class ProviderTurns:
             out += [f"{i}. {s}" for i, s in enumerate(steps[-STEP_LINES:], max(1, len(steps) - STEP_LINES + 1))]
         out += ["", "The image is the current screen. Write the next lines, or done."]
         return "\n".join(out)
-
-    def _remember(self, text: str, notes: list[str], steps: list[str], outcome: str) -> None:
-        request = " / ".join([text, *notes])[:300]
-        last = "; ".join(s[:120] for s in steps[-3:])
-        self.history.append((request, f"{outcome}: {last}" if last else outcome))
-        del self.history[:-HISTORY_ENTRIES]
-        while len(self.history) > 1 and sum(len(q) + len(a) for q, a in self.history) > HISTORY_CHARS:
-            self.history.pop(0)

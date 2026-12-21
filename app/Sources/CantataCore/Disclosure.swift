@@ -10,7 +10,7 @@ public enum Disclosure {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-realtime", "realtime": return "OpenAI"
-        case "chatgpt", "codex", "chatgpt-live", "astra": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
+        case "chatgpt", "codex", "chatgpt-live", "astra", "chatgpt-text-live": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic": return "Anthropic"
         case "claude-code": return "Anthropic"  // Claude via your Claude Code: screenshots go to Anthropic through the CLI
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"

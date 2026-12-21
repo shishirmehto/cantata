@@ -664,10 +664,12 @@ public final class ClientSession {
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
+                let was = live
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.microphoneOpen = l.on
-                if l.on { overlay?.model.set(state: .listening) } else if overlay?.model.state == .listening { overlay?.model.showBrainLabel() }
+                // A second on (the serving model changed) only updates the label.
+                if l.on { if was == nil { overlay?.model.set(state: .listening) } } else if overlay?.model.state == .listening { overlay?.model.showBrainLabel() }
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }

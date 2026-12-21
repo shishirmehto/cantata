@@ -268,6 +268,7 @@ class LiveAgent:
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
+        self._watchers: set[asyncio.Task] = set()  # each tells the model when its delegated job ends
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         self._replies: set[asyncio.Task] = set()  # tool results on their way to the backend
@@ -277,6 +278,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.notices: list[str] = []  # told the user once the running turn's last words are shown
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -288,6 +290,13 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+
+    async def emit_state(self) -> None:
+        """live.state for a running session, with the model that serves it when the backend knows
+        it (a transcript backend; Codex may name a dated model or reroute a turn)."""
+        b = self.backend
+        model = getattr(b, "served_model", "") or None
+        await self.s.emit("live.state", on=True, provider=b.name, fps=b.max_fps, audio_rate=24000, model=model)
 
     async def close(self) -> None:
         self.closed = True
@@ -447,10 +456,25 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
+            notices, self.notices = self.notices, []
+            for text in notices:
+                await s.emit("say", text=text)
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+        elif ev.kind == "model":  # the backend now runs on another model: the label follows
+            if s.live is self and not self.closed:
+                await self.emit_state()
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            if ev.name == "plan_limit":  # the text names the plan, e.g. "ChatGPT plan limit reached. ..."
+                await s.emit("error", code="plan_limit", message=ev.text[:300])
+            if ev.name in ("plan_limit", "notice"):  # the user is told, as Cantata's answer (say)
+                # The app shows a say and the model's words in one place: a turn that runs, or whose last
+                # words are not shown yet, would cover it, so it comes after them (turn_complete).
+                if getattr(self.backend, "running", False) or self.agent_text.strip():
+                    self.notices.append(ev.text[:300])
+                else:
+                    await s.emit("say", text=ev.text[:300])
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -678,7 +702,9 @@ class LiveAgent:
                 return {"ok": False, "error": str(exc)}
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
+            self._watchers.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
+            watcher.add_done_callback(self._watchers.discard)
             return {
                 "ok": True,
                 "task_id": t["task_id"],
@@ -689,8 +715,10 @@ class LiveAgent:
             t = s.tasks.add(text)
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
-        if op == "stop":
-            await s.stop()
+        if op == "stop":  # the delegated job: the model's own turn and tool calls go on
+            for watcher in list(self._watchers):
+                watcher.cancel()  # the model asked for this stop: no note that the job ended
+            await s.stop(job_only=True)
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.list()][-8:]}
 

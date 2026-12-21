@@ -145,13 +145,24 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai",
-                                                  "chatgpt-live", "astra"]  // Astra on your ChatGPT plan, through Codex
+                                                  "chatgpt-live", "astra",  // your ChatGPT plan, through Codex
+                                                  "chatgpt-text-live"]  // the same, transcribed on this Mac
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
         guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
+    }
+
+    /// The Live line in the popover: "gpt-6.3-astra · 1 fps", or, once the brain names the model
+    /// that serves it, "chatgpt-live · gpt-6.1-terra · 4 fps".
+    public static func label(_ state: LiveState) -> String? {
+        guard let provider = state.provider else { return nil }
+        let rate = "\(Int((state.fps ?? 1).rounded())) fps"
+        let parts = provider.split(separator: ":", maxSplits: 1).map(String.init)
+        if let model = state.model, !model.isEmpty { return "\(parts.first ?? provider) · \(model) · \(rate)" }
+        return "\(parts.last ?? provider) · \(rate)"
     }
 }
 
@@ -221,6 +232,7 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+    public var model: String?  // the model that serves it, when the provider names it
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {
