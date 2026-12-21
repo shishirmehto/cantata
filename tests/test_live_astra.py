@@ -884,6 +884,35 @@ def test_speech_in_flight_at_a_stop_is_dropped_when_codex_refuses_it(carrier):
     assert asyncio.run(run()) == (1, 1 if carrier == "turn/steer" else 0, [])
 
 
+def test_speech_still_being_said_at_a_stop_never_reaches_astra_and_the_next_does():
+    async def run():
+        s, client = mac_session(hold={"press tab"})
+        codex = FakeCodex()
+        b = AstraLiveBackend(client=codex, silence_ms=700)
+        agent = LiveAgent(s, b, None, None)
+        s.live = agent
+        await agent.start()
+        await b.send_text("fill in the form")
+        await codex.queue.put(act(7, b.turn_id, "press tab"))
+        await until(lambda: "press tab" in client.lines)
+        await feed(b, silence(0.3) + tone(1.0))  # the user is mid-sentence ...
+        await take_input(s)  # ... and takes the mouse
+        await feed(b, tone(0.3) + silence(1.0))  # the sentence ends after the stop
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        before = len(calls(codex, "turn/start"))
+        await feed(b, tone(1.0) + silence(1.0))  # said after the stop: a new request
+        await until(lambda: len(calls(codex, "turn/start")) == 2)
+        starts = [[i["type"] for i in p["input"]] for p in calls(codex, "turn/start")]
+        await agent.close()
+        return before, starts, calls(codex, "turn/steer")
+
+    before, starts, steers = asyncio.run(run())
+    assert (before, steers) == (1, [])
+    assert starts == [["text"], ["audio", "image", "text"]]
+
+
 def test_astras_own_task_stop_stops_the_delegated_job_and_its_turn_goes_on():
     async def run():
         s, client = mac_session()

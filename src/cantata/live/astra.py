@@ -138,6 +138,7 @@ class AstraLiveBackend:
         self.running = False  # from turn/start until that turn completes or is interrupted
         self._interrupts = 0  # turns Live stopped: a turn stopped while it starts is interrupted once named
         self._stops = 0  # the user's Stops (drop_speech): speech said before one never reaches Astra
+        self._speech_stops = 0  # Stops before the speech now being said began
         self.served_model = ""  # the model Codex says serves the thread, once it names one
         self._deaf = ""  # Codex rerouted Live to this model, which does not hear audio: no voice goes out
 
@@ -198,9 +199,9 @@ class AstraLiveBackend:
     def drop_speech(self) -> None:
         """The user's Stop (LiveAgent.stop): nothing said before it may act after it, as on the
         transcript path. The running turn ends at once (a turn still starting is interrupted once
-        Codex names it). The speech waiting for Astra is dropped, and so is speech in a turn/steer or
-        turn/start that Codex refuses after the stop (_pump). LiveAgent answers the calls it was
-        running, each with what ran."""
+        Codex names it). The speech waiting for Astra is dropped, and so are speech in a turn/steer
+        or turn/start that Codex refuses after the stop (_pump) and an utterance still being said.
+        LiveAgent answers the calls it was running, each with what ran."""
         if self.closed:
             return
         self._stops += 1
@@ -215,6 +216,7 @@ class AstraLiveBackend:
             return
         for ev in self.segmenter.feed(pcm, rate):
             if isinstance(ev, Started):  # Astra keeps working: speech is added to its turn when it ends
+                self._speech_stops = self._stops
                 await self.q.put(LiveEvent("activity", active=True))
             else:
                 await self._end_utterance(ev)
@@ -226,6 +228,9 @@ class AstraLiveBackend:
                 log(f"dropped {ev.seconds:.1f} s of steady noise, noise floor {ev.floor_dbfs:.0f} dBFS")
             return  # a click or a cough: no request
         pcm16, seconds = ev.pcm16, ev.seconds
+        if self._speech_stops != self._stops:
+            log(f"utterance {seconds:.1f} s dropped: it began before Stop")
+            return
         if self._deaf:
             log(f"utterance {seconds:.1f} s not sent: {self._deaf[:60]} does not hear audio")
             await self.q.put(LiveEvent("error", name="notice", text=self._deaf_notice()))
