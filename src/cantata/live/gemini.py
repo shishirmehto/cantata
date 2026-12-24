@@ -52,6 +52,7 @@ class GeminiLiveBackend:
     max_fps = 1.0
     audio_rate = 16_000  # native rate; the API also resamples other rates
     prefers_crops = False  # frames are a video stream: keep them whole
+    result_frames = False
 
     def __init__(
         self,

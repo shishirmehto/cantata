@@ -38,7 +38,15 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
-from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import (
+    FOCUS_KEYS,
+    MODIFIER_KEYS,
+    UNKNOWN_FOCUS,
+    SafetyGate,
+    Verdict,
+    has_line_break,
+    leaves_field_at,
+)
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -248,6 +256,12 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        # Focus is unknown because a pixel click landed where the table names
+        # nothing: the model clicked there to type, so typing goes ahead.
+        self._clicked_unnamed = False
+        # id(type line) -> keys held, for typed lines assessed as landing
+        # after such a click: checked again against a fresh focus report.
+        self._after_click: dict[int, frozenset[str]] = {}
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
@@ -258,6 +272,7 @@ class Brain:
         self.decider = decider
         self.ring = ring
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
+        self._routed = False  # auto: has picked a model for this task (`_route`)
         self.executor = executor
         self.gate = gate
         self.clock = clock
@@ -400,6 +415,7 @@ class Brain:
         planned at stream time as if it would: drop the focus it planned."""
         if moves_focus(cmd):
             self._focus = None
+            self._clicked_unnamed = False
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -505,6 +521,24 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
+    # How long a Space or Return whose focus was unknown when planned waits
+    # for the client to report focus after the lines before it ran. No
+    # client reports here.
+    FOCUS_WAIT_S = 0.0
+
+    async def _fresh_focus(self) -> dict | None:
+        """The client's focus report once one newer than the last line that
+        moved focus arrives, or None after FOCUS_WAIT_S. No wait where the
+        line would not ask anyway (a dry run, confirmations off)."""
+        if not self.gate.live or not self.gate.confirmations:
+            return self.client_focus()
+        deadline = time.monotonic() + self.FOCUS_WAIT_S
+        while (f := self.client_focus()) is None and time.monotonic() < deadline:
+            if self.killswitch.stopped or self.interrupted.is_set():
+                return None
+            await asyncio.sleep(0.1)
+        return f
+
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
         reports from the client no longer count."""
@@ -555,6 +589,17 @@ class Brain:
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             out += self._focused()
         targets = [e for e in out if e]
+        # Not a lone or leading space (that is a press of whatever has focus),
+        # and not when a fresh report names a focus that takes no text.
+        reported = self.client_focus()
+        typed_after_click = (
+            v == "type"
+            and not targets
+            and self._clicked_unnamed
+            and a["text"][:1].strip() != ""
+            and not has_line_break(a["text"])  # a Return at the end presses whatever the click focused
+            and not (reported and reported.get("role") not in TEXT_ROLES)
+        )
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -571,6 +616,11 @@ class Brain:
             self._planned_held.discard(a["key"])
         if moves_focus(cmd):
             self._client_stale = True
+            if v != "type":
+                left = a.get("button", "left") == "left"  # a right click opens a menu
+                self._clicked_unnamed = v in ("click", "double") and left and not targets
+            elif leaves_field_at(a["text"]) >= 0 or has_line_break(a["text"]):
+                self._clicked_unnamed = False  # Tab, Escape or Return may leave the clicked field
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
                 # line break) can move focus to a control the brain cannot
@@ -587,7 +637,11 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        return {"targets": targets, "held": held}
+        out = {"targets": targets, "held": held}
+        if typed_after_click:
+            out["typed_after_click"] = True
+            self._after_click[id(cmd)] = held
+        return out
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
@@ -759,7 +813,36 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self.gate.finalize(cmd, await assessment)
+            assessed = await assessment
+            held_then = self._after_click.pop(id(cmd), None)
+            reported = self.client_focus() if held_then is not None else None
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            if reported and reported.get("role") not in TEXT_ROLES:
+                # The click ran, and the client now names a focus that takes
+                # no text (a Delete button in a dialog the click opened).
+                assessed = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_then)
+            elif assessed.action == "confirm" and assessed.reason == UNKNOWN_FOCUS:
+                # Planned after lines that moved focus (`press cmd+t`, `type
+                # "https://mail.google.com"`, `press return` in one turn), so
+                # nothing named the focus then. Those lines have run: judge
+                # the focus the client reports now (the address bar, or a
+                # Delete button) instead of asking about an unknown one. Only
+                # a text field runs without asking, as a planned focus does
+                # (`_plan`): Return on a button presses it, and a word list
+                # cannot tell Discard or Replace from Search.
+                if reported := await self._fresh_focus():
+                    held_now = frozenset(self.gate.held)
+                    again = await self.gate.assess(cmd, frame, context, targets=[reported], held=held_now)
+                    if again.action == "allow" and reported.get("role") not in TEXT_ROLES:
+                        again = Verdict(
+                            "confirm",
+                            f"target is {element_describe(reported)}",
+                            again.risk,
+                            again.decision_ms,
+                            again.backend,
+                        )
+                    assessed = again
+            verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -965,11 +1048,50 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def _route(self) -> None:
+        """auto: picks the model for the next turn; the prompt follows its coordinate space."""
+        route = getattr(self.provider, "route", None)
+        if route is None:
+            return
+        route(self.task or "")
+        before, self.space = self.space, coordinate_space(self.provider, self.cfg.coordinate_space)
+        first, self._routed = not self._routed, True
+        if before != self.space and not first:
+            # Coordinates written so far (hints, earlier lines, feedback) are
+            # in the old space: drop them from hints, and say so for the rest.
+            hints = [re.sub(r" at -?\d+ -?\d+$", "", h) for h in self.hints]
+            if hints == self.hints and not self.confirmed:
+                return  # nothing with coordinates was written yet
+            self.hints = hints
+            grid = "a 0-1000 grid" if self.space == NORM1000 else "screenshot pixels"
+            self.feedback.append(
+                f"Another model takes over here: coordinates written earlier in this task used another scale. "
+                f"Write every X Y in {grid} from now on."
+            )
+
+    async def _turn_routed(self, turn: int) -> tuple[int, bool]:
+        """A turn, redone once per auto: member when the models of its
+        coordinate space failed before writing (providers/auto.RouteAgain)."""
+        from ..providers.auto import RouteAgain
+
+        tries = len(getattr(self.provider, "members", ()))
+        feedback, extra = list(self.feedback), list(self.extra_images)
+        while True:
+            try:
+                return await self._turn(turn)
+            except RouteAgain as exc:
+                tries -= 1
+                if tries <= 0:
+                    raise
+                self.print(f"{exc}; routing this turn to another model")
+                self.feedback, self.extra_images = list(feedback), list(extra)
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
+        self._route()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -977,6 +1099,7 @@ class Brain:
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
+        self._clicked_unnamed = False  # only a click planned in this turn counts
         self._planned_held = set(self.gate.held)
         table = self.table
         request_t = self.clock.now()
@@ -1354,6 +1477,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._route()  # before anything reads self.space (ground_target hints)
         start = self.clock.now()
         if self.tasks.active() is None:
             self.tasks.add(task, activate=True)
@@ -1401,7 +1525,7 @@ class Brain:
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], 0
             changes0 = getattr(self.ring, "changes", None)
-            turn_task = asyncio.create_task(self._turn(turn))
+            turn_task = asyncio.create_task(self._turn_routed(turn))
             if early is not None:
                 try:
                     p = await early

@@ -10,8 +10,9 @@ public enum Disclosure {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-realtime", "realtime": return "OpenAI"
-        case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
+        case "chatgpt", "codex", "chatgpt-live", "astra": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic": return "Anthropic"
+        case "claude-code": return "Anthropic"  // Claude via your Claude Code: screenshots go to Anthropic through the CLI
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
@@ -55,17 +56,18 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
-    /// `voiceLocal`: the connected brain reported that speech-to-text runs on
-    /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
-    /// goes to the Live model's company and it is not named. OpenAI stays
-    /// named with its key saved: the safety check still uses it.
+    /// The Live model's company is named whenever `liveProvider` is passed:
+    /// Live streams the voice, whatever the talk keys use.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
+        if BrainLaunch.provider(named: provider).vendor == "auto" {
+            autoCompanies.forEach { add($0) }  // Auto may pick any of them, task by task
+        }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
+        if let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
         if openAIKey { add("OpenAI") }
@@ -109,6 +111,9 @@ public enum Disclosure {
         return nil
     }
 
+    /// Where Auto may send a task: the companies of the models it routes among (BrainLaunch.autoMembers).
+    public static let autoCompanies = ["Anthropic", "OpenAI", "Google"]
+
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {
@@ -139,6 +144,7 @@ public enum Disclosure {
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if BrainLaunch.provider(named: provider).vendor == "auto" { return "the model Auto picks (\(autoCompanies.joined(separator: ", ")))" }
         return plannerName(provider: provider, model: model)
     }
 
@@ -158,13 +164,30 @@ public enum Disclosure {
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
     /// the Demo model with Live off and no OpenAI key stays on this Mac.
-    /// Turning Live on later asks again with it named (`Consent`).
+    /// Turning Live on later asks again with it named (`Consent`). With Live
+    /// on, the voice is sent whatever `voiceLocal` (the talk keys) says.
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
                                 memoryOn: Bool = false) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
-                 voiceLocal: voiceLocal, memoryOn: memoryOn)
+                                        openAIKey: openAIKey, localBaseURL: localBaseURL),
+                 voiceLocal: voiceLocal && !liveOn, memoryOn: memoryOn)
+    }
+
+    /// The consent item for Live streaming the voice to `company`. A company
+    /// accepted for screens (or for the talk keys' text) does not cover it:
+    /// it is accepted only from a disclosure shown with Live on or asked for,
+    /// which says the voice is sent.
+    public static func liveVoice(_ company: String) -> String { "\(liveVoicePrefix)\(company)" }
+    static let liveVoicePrefix = "Live voice: "
+
+    /// What a disclosure asks consent for: its recipients, and with Live, the
+    /// Live model's company receiving the voice.
+    public static func consentItems(recipients: [String], liveProvider: String?) -> [String] {
+        guard let vendor = liveProvider?.split(separator: ":").first, let c = company(vendor: String(vendor)) else {
+            return recipients
+        }
+        return recipients + [liveVoice(c)]
     }
 
     /// What the user agreed to: the set of companies named in the disclosure
@@ -208,7 +231,8 @@ public enum Disclosure {
 
     /// The extra line when the disclosure is shown again: who is new.
     public static func newRecipientsLine(_ new: [String]) -> String? {
-        new.isEmpty ? nil : "New since you last agreed: \(list(new))."
+        let names = new.map { $0.hasPrefix(liveVoicePrefix) ? "your voice to \($0.dropFirst(liveVoicePrefix.count)) (Live)" : $0 }
+        return names.isEmpty ? nil : "New since you last agreed: \(list(names))."
     }
 
     /// The line under it, next to the Private mode link.

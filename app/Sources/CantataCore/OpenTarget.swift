@@ -6,7 +6,8 @@ import Foundation
 /// resolve only to existing plain folders (never a file, a package or a
 /// program); names resolve to a well-known home folder ("downloads",
 /// "desktop") or to `<name>.app` in the usual application folders,
-/// case-insensitively. The client opens folders in Finder and apps with
+/// case-insensitively (`resolveByEnding` tries "Chrome" for Google Chrome
+/// last). The client opens folders in Finder and apps with
 /// NSWorkspace; nothing here launches anything.
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
@@ -48,5 +49,24 @@ public enum OpenTarget: Equatable, Sendable {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
         }
         return nil
+    }
+
+    /// Speech drops the vendor ("Chrome" for Google Chrome): the one app in
+    /// the app folders whose name ends in the spoken words. Two such apps
+    /// open neither. Tried last, after `resolve` and a running app of that
+    /// exact name (Finder lives outside the app folders; Path Finder must
+    /// not answer for it).
+    public static func resolveByEnding(_ name: String, home: String, list: (String) -> [String]) -> OpenTarget? {
+        let low = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !low.isEmpty, !low.contains("/"), !low.contains("\0"), !low.hasPrefix("~"), folders[low] == nil else { return nil }
+        let dirs = appDirectories(home: home)
+        let tail = " " + (low.hasSuffix(".app") ? low : low + ".app")
+        var found: [String: String] = [:]  // lowercased name -> first path
+        for dir in dirs {
+            for hit in list(dir) where hit.lowercased().hasSuffix(tail) && found[hit.lowercased()] == nil {
+                found[hit.lowercased()] = dir + "/" + hit
+            }
+        }
+        return found.count == 1 ? found.values.first.map { .app(path: $0) } : nil
     }
 }

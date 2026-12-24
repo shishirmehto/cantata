@@ -324,6 +324,8 @@ class SessionBrain(Brain):
         s.focus_moved_t = self._focus_moved_t
         s.focus_moved_serial = s.serial
 
+    FOCUS_WAIT_S = FOCUS_REPORT_LAG_S + 1.5  # the client resends its state at least once a second
+
     def client_focus(self):
         """The focused element of the target app (the frontmost app without
         one) from the client's last client.state `ax_focus`: {role, title,

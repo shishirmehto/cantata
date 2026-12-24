@@ -189,7 +189,7 @@ import Testing
         #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started, "log: \(b.logTail())")
         let first = try #require(b.process?.processIdentifier)
         let argv = arguments(of: first)
-        #expect(Array(argv.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"], "argv: \(argv)")
+        #expect(Array(argv.suffix(5)) == ["--stt", "whisper-local", "--voice-local", "--stt-language", "es"], "argv: \(argv)")
         let log = b.logTail()
         #expect(log.contains("audio stays on this Mac") && log.contains("Spanish"), "log: \(log)")
         #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started)

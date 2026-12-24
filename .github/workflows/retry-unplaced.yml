@@ -1,0 +1,79 @@
+# GitHub cancels a hosted macOS job it cannot place on a runner ("The job was
+# not acquired by Runner of type hosted even after multiple attempts"). That is
+# GitHub's capacity, not a test result, so rerun such a job, at most twice per
+# run, and only while the run is still the newest one for its branch: rerunning
+# an older run would join its concurrency group and cancel the newer one.
+#
+# workflow_run runs in this repository's context, so it checks out nothing and
+# takes nothing from the run but numbers. A job counts as unplaced only if it
+# has no runner, ran no step, and GitHub annotated it "not acquired by Runner":
+# a job that ran no step could not write that text itself, and a manual or
+# concurrency cancel leaves no such annotation.
+name: Retry unplaced jobs
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] no checkout, no artifacts, only ids from the run
+    workflows: [CI, CodeQL]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-unplaced-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry
+    if: >-
+      github.event.workflow_run.run_attempt < 3 &&
+      (github.event.workflow_run.conclusion == 'cancelled' ||
+       github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write  # rerun a job
+      checks: read    # read GitHub's annotation on the cancelled job
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
+    steps:
+      - name: Rerun a job GitHub never placed on a runner
+        run: |
+          set -euo pipefail
+          newest() {
+            gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch="$BRANCH" -f event="$EVENT" -f per_page=1 --jq '.workflow_runs[0].id'
+          }
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
+          candidates=$(jq -r '.jobs[]
+            | select(.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0)
+            | "\(.id) \(.check_run_url | split("/") | last)"' <<< "$jobs")
+          id=""
+          while read -r job check; do
+            [ -n "${job:-}" ] || continue
+            case "$job$check" in *[!0-9]*) echo "unexpected ids: $job $check"; exit 1 ;; esac
+            notes=$(gh api "repos/$REPO/check-runs/$check/annotations" --jq '[.[].message] | join("\n")')
+            if [[ "$notes" == *"not acquired by Runner"* ]]; then id=$job; break; fi
+          done <<< "$candidates"
+          if [ -z "$id" ]; then
+            echo "no job in run $RUN_ID went unplaced"
+            exit 0
+          fi
+          # Give GitHub's macOS pool a few minutes, then check again that this
+          # run is still the newest: rerunning an older one would cancel the
+          # newer run through its concurrency group.
+          sleep 180
+          latest=$(newest)
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "run $RUN_ID is no longer the newest on its branch (newest: $latest); leaving it"
+            exit 0
+          fi
+          # A run takes one rerun at a time; the rerun's completion brings the
+          # next unplaced job (if any) back here.
+          echo "rerunning job $id (never got a runner)"
+          gh api -X POST "repos/$REPO/actions/jobs/$id/rerun" > /dev/null

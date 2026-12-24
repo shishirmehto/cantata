@@ -30,6 +30,7 @@ from cantata.audio.stt import (
     loopback_url,
     make_stt,
     normalize_language,
+    live_refused,
     probe_local,
     voice_stays_local,
 )
@@ -561,6 +562,67 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
     assert sent[-1]["type"] == "live.state" and sent[-1]["data"]["on"] is False
 
 
+def test_a_speech_model_for_the_talk_keys_leaves_live_to_the_user():
+    """A downloaded model keeps the talk keys on this Mac but promises nothing
+    about Live; only "Voice stays on this Mac" refuses it."""
+    from cantata.cli import _config_from_args
+
+    assert live_refused(Config(stt="whisper-local"))
+    assert not live_refused(Config(stt="whisper:turbo")) and voice_stays_local(Config(stt="whisper:turbo"))
+    assert live_refused(Config(stt="whisper:turbo", voice_local=True))
+    assert not live_refused(Config())
+    args = build_parser().parse_args(["serve", "--stt", "whisper:turbo", "--voice-local"])
+    assert live_refused(_config_from_args(args))
+    assert not _config_from_args(build_parser().parse_args(["serve", "--stt", "whisper:turbo"])).voice_local
+    # The promise keeps the talk keys local too: no cloud speech-to-text behind it.
+    alone = _config_from_args(build_parser().parse_args(["serve", "--voice-local"]))
+    assert alone.stt == "whisper-local" and voice_stays_local(alone) and live_refused(alone)
+
+
+def test_live_mode_starts_beside_a_speech_model_unless_voice_stays_local(monkeypatch):
+    import cantata.live as live_pkg
+    from cantata.server.session import Session
+
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    made = []
+    real = live_pkg.make_backend
+
+    def fake_backend(spec, cfg, **kw):  # the real spec reaches here; a fake backend answers
+        made.append(spec)
+        return real("fake:x", cfg, **kw)
+
+    monkeypatch.setattr(live_pkg, "make_backend", fake_backend)
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, msg):
+            self.sent.append(json.loads(msg))
+
+    async def run(voice_local):
+        ws = WS()
+        cfg = Config(stt="whisper:turbo", voice_local=voice_local, live_provider="chatgpt-live:gpt-6.3-astra")
+        s = Session(cfg, ws=ws)
+        err = None
+        try:
+            await s.live_start()
+        except ValueError as exc:
+            err = str(exc)
+        on = s.live is not None
+        if on:
+            await s.live_stop()
+        return err, on, [e["data"] for e in ws.sent if e["type"] == "live.state"]
+
+    err, on, states = asyncio.run(run(True))
+    assert err == "live mode is off while voice stays on this Mac" and not on and made == []
+    assert states[-1]["on"] is False and states[-1]["error"].startswith("Voice stays on this Mac is on")
+    err, on, states = asyncio.run(run(False))
+    assert err is None and on and made == ["chatgpt-live:gpt-6.3-astra"]
+    assert states[0]["on"] is True
+
+
 def test_instant_commands_never_open_live_while_voice_stays_local():
     """Instant commands (no model) run next to the Live refusal: they take
     their own path, never create a live agent, and a live.start on the wire
@@ -653,6 +715,8 @@ def test_session_created_reports_whether_voice_stays_local():
     for stt, want in cases:
         ev = asyncio.run(created(stt))
         assert ev["data"]["voice_local"] is want, stt
+        # Only "Voice stays on this Mac" (whisper-local or --voice-local) refuses Live.
+        assert ev["data"]["live_refused"] is (stt == "whisper-local"), stt
         assert not list(validator.iter_errors(ev)), ev
 
 

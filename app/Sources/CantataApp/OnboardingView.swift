@@ -305,7 +305,7 @@ struct OnboardingView: View {
     // MARK: - 2. Model
 
     enum ModelKind { case chatgpt, openai, other, local, demo }
-    static let otherProviders = ["Anthropic", "OpenRouter", "Gemini"]
+    static let otherProviders = ["Anthropic", "Claude Code", "OpenRouter", "Gemini", BrainLaunch.autoName]
 
     var kind: ModelKind {
         switch state.provider {
@@ -326,7 +326,7 @@ struct OnboardingView: View {
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -354,7 +354,7 @@ struct OnboardingView: View {
                 .disabled(kind != .chatgpt && !state.chatgptSignIn.usable)
             OBChoiceCard(icon: "key.fill", title: "OpenAI key", line: "Your own API key, kept in the Keychain.",
                          footnote: dataLine("OpenAI"), selected: kind == .openai) { pick("OpenAI") }
-            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "Claude (Anthropic API key), OpenRouter or Gemini, with your key.",
+            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "Claude (Anthropic API key), OpenRouter or Gemini with your key, or Auto to use them all.",
                          footnote: dataLine(otherName), selected: kind == .other) { pick(otherName) }
             OBChoiceCard(icon: "desktopcomputer", title: "Fully local", line: "Ollama on this Mac. No key, no cloud.",
                          footnote: dataLine("Local"), selected: kind == .local) { pick("Local") }
@@ -378,6 +378,14 @@ struct OnboardingView: View {
                 if kind == .other {
                     OBSegments(label: "Provider", options: Self.otherProviders.map { ($0, $0) },
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
+                }
+                if chosen.vendor == "claude-code" {
+                    Text(chosen.keyHint + ". Anthropic's terms allow signing in to your own unmodified Claude Code; an API key stays the safer default.")
+                        .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                if chosen.vendor == "auto" {
+                    Text(chosen.keyHint + ". Paste your Anthropic, OpenAI and Gemini keys in Settings > Models.")
+                        .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 keyRow
             case .local:

@@ -147,8 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
         let screen = w.screen
         let notch = screen.flatMap { CommandBox.notch(leftArea: $0.auxiliaryTopLeftArea, rightArea: $0.auxiliaryTopRightArea) }
+        let menuBar = screen.map { CommandBox.menuBar(screen: $0.frame, visibleFrame: $0.visibleFrame,
+                                                      thickness: max($0.safeAreaInsets.top, NSStatusBar.system.thickness)) }
         return CommandBox.presentation(button: frame, visible: w.occlusionState.contains(.visible),
-                                       screen: screen?.frame, notch: notch)
+                                       menuBar: menuBar, notch: notch)
     }
 
     func showCommandPanel() {
@@ -252,7 +254,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else if let p = commandPanel, p.isVisible, p.isOnActiveSpace {  // one on another Space comes here instead
+            p.close()
+        } else {
+            openCommandBox()
+        }
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.

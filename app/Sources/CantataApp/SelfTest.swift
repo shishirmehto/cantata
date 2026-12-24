@@ -46,6 +46,10 @@ enum SelfTest {
         state.brainKeys = { _ in [:] }
         state.quietSessions = true
         state.brain.logURL = out.appendingPathComponent("brain.log")
+        // Test the brain this app was built with (the bundled one, or the
+        // checkout next to it), never the one brain.json recorded for
+        // another install, or a broken brain in this checkout would pass.
+        state.brain.install = BrainLaunch.Install()
         result = ["bundle": Bundle.main.bundlePath, "port": port, "ok": false]
 
         // Onboarding, model page: pick the Demo model as the button does.

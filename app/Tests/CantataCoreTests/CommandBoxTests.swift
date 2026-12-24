@@ -7,6 +7,7 @@ import Testing
 private let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
 private let left = CGRect(x: 0, y: 950, width: 680, height: 32)
 private let right = CGRect(x: 832, y: 950, width: 680, height: 32)
+private let menuBar = CGRect(x: 0, y: 950, width: 1512, height: 32)
 
 @Test func notchIsTheStripBetweenTheTwoTopAreas() {
     #expect(CommandBox.notch(leftArea: left, rightArea: right) == CGRect(x: 680, y: 950, width: 152, height: 32))
@@ -19,16 +20,20 @@ private let right = CGRect(x: 832, y: 950, width: 680, height: 32)
     let notch = CommandBox.notch(leftArea: left, rightArea: right)
     let clear = CGRect(x: 1200, y: 952, width: 24, height: 24)
     let underNotch = CGRect(x: 760, y: 952, width: 24, height: 24)
-    #expect(CommandBox.presentation(button: clear, visible: true, screen: screen, notch: notch) == .popover)
-    #expect(CommandBox.presentation(button: underNotch, visible: true, screen: screen, notch: notch) == .floating)
-    #expect(CommandBox.presentation(button: clear, visible: false, screen: screen, notch: notch) == .floating)  // occluded
-    #expect(CommandBox.presentation(button: nil, visible: true, screen: screen, notch: notch) == .floating)
-    #expect(CommandBox.presentation(button: .zero, visible: true, screen: screen, notch: notch) == .floating)
+    #expect(CommandBox.presentation(button: clear, visible: true, menuBar: menuBar, notch: notch) == .popover)
+    #expect(CommandBox.presentation(button: underNotch, visible: true, menuBar: menuBar, notch: notch) == .floating)
+    #expect(CommandBox.presentation(button: clear, visible: false, menuBar: menuBar, notch: notch) == .floating)  // occluded
+    #expect(CommandBox.presentation(button: nil, visible: true, menuBar: menuBar, notch: notch) == .floating)
+    #expect(CommandBox.presentation(button: .zero, visible: true, menuBar: menuBar, notch: notch) == .floating)
     // Pushed off the screen (macOS drops items that do not fit).
     #expect(CommandBox.presentation(button: CGRect(x: -40, y: 952, width: 24, height: 24), visible: true,
-                                    screen: screen, notch: notch) == .floating)
+                                    menuBar: menuBar, notch: notch) == .floating)
+    // Clicked in the menu bar's overflow strip, under the bar: the popover
+    // would hang off a button that closes with the strip.
+    #expect(CommandBox.presentation(button: CGRect(x: 330, y: 840, width: 24, height: 24), visible: true,
+                                    menuBar: menuBar, notch: notch) == .floating)
     // No notch: the icon anywhere in the bar holds the popover.
-    #expect(CommandBox.presentation(button: underNotch, visible: true, screen: screen, notch: nil) == .popover)
+    #expect(CommandBox.presentation(button: underNotch, visible: true, menuBar: menuBar, notch: nil) == .popover)
 }
 
 @Test func floatingBoxSitsCentredUnderTheMenuBar() {
@@ -99,4 +104,11 @@ private let right = CGRect(x: 832, y: 950, width: 680, height: 32)
     #expect(c?.message.contains("already a Cantata shortcut") == true)
     #expect(!ShortcutRules.allowed(Shortcut(keyCode: 53, modifiers: [.control]), others: []))  // Esc
     #expect(!ShortcutRules.allowed(Shortcut("cmd+space")!, others: []))  // Spotlight
+}
+
+@Test func menuBarIsTheStripAboveTheVisibleFrame() {
+    let visible = CGRect(x: 0, y: 0, width: 1512, height: 950)
+    #expect(CommandBox.menuBar(screen: screen, visibleFrame: visible, thickness: 24) == CGRect(x: 0, y: 950, width: 1512, height: 32))
+    // The bar hides itself: the visible frame reaches the top.
+    #expect(CommandBox.menuBar(screen: screen, visibleFrame: screen, thickness: 24) == CGRect(x: 0, y: 958, width: 1512, height: 24))
 }

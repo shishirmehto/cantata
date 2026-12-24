@@ -204,15 +204,23 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
     return out
 
 
-def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+def find_codex(
+    config: Any = None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+    runs: Callable[[str], bool] | None = None,
+) -> str | None:
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
     An explicit `codex_bin` / CANTATA_CODEX_BIN must be an absolute path to
     a trusted executable, and nothing else is tried. Otherwise the usual install
     folders come first, then absolute PATH folders (empty, relative and
     current-folder entries are skipped). Every candidate must pass
-    `trusted_executable`. Callers keep the returned path and use it for every
-    Codex command they run."""
+    `trusted_executable`, and the first one that runs wins: a broken copy
+    earlier in the list is skipped. When none runs, the first trusted one is
+    returned so its error can be shown. Callers keep the returned path and use
+    it for every Codex command they run."""
+    runs = runs or _runs
     if ownership_issue():
         return None
     env = os.environ if env is None else env
@@ -221,14 +229,33 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
+    first = None
     for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
         found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
+        if found and runs(found):
             return found
-    return None
+        first = first or found
+    return first
+
+
+_RUNS: dict[tuple[str, float], bool] = {}
+
+
+def _runs(codex: str) -> bool:
+    """True when `codex --version` exits 0. A broken install (an npm package
+    whose platform binary is missing) fails here, so discovery moves on to the
+    next copy instead of reporting the user signed out. Cached per file version."""
+    try:
+        key = (codex, os.stat(codex).st_mtime)
+    except OSError:
+        return False
+    if key not in _RUNS:
+        r = _run([codex, "--version"], timeout=10)
+        _RUNS[key] = r is not None and r.returncode == 0
+    return _RUNS[key]
 
 
 # Environment the Codex CLI gets: what it needs to run and reach the network,

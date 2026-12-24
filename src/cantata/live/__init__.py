@@ -36,6 +36,8 @@ LIVE_VENDORS = {
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
+    "chatgpt-live": "astra",
+    "astra": "astra",
     "fake": "fake",
 }
 

@@ -54,15 +54,28 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: "Claude Code", vendor: "claude-code", keyAccount: nil, defaultModel: "default",
+                 keyHint: "Opt-in: uses the Claude Code CLI you installed and signed in to yourself (claude, then /login), no API key"),
+        Provider(name: autoName, vendor: "auto", keyAccount: nil, defaultModel: autoMembers,
+                 keyHint: "Uses every model you connected (Claude, OpenAI or your ChatGPT plan, Gemini) and picks one per task"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
+
+    /// "Auto": the brain routes each task among the connected models (providers/auto.py).
+    public static let autoName = "Auto"
+    /// The keys Auto can use. Saved ones are handed to the brain; it skips models without one.
+    public static let autoKeyAccounts = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+    /// Auto's members, named in the spec so the brain routes only among the
+    /// companies the disclosure names (Disclosure.autoCompanies), whatever
+    /// a config file lists.
+    public static let autoMembers = "anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
+    /// provider's key (for Auto, every key it can use), the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
@@ -72,7 +85,8 @@ public enum BrainLaunch {
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        let planner = provider(named: name).vendor == "auto" ? autoKeyAccounts : [provider(named: name).keyAccount].compactMap { $0 }
+        for a in planner + [liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -235,19 +249,21 @@ public enum BrainLaunch {
             } else if local {
                 out += ["--stt", Self.localSTT]
             }
+            if local { out += ["--voice-local"] }  // the promise: the brain refuses Live
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]
             }
             return out
         }
 
-        /// Whether the disclosure may say "your voice stays on this Mac" and
-        /// leave out the Live model's company. The setting alone is not
+        /// Whether the disclosure may say "your voice stays on this Mac": the
+        /// talk keys are transcribed here and Live (on, or being asked for)
+        /// is not streaming the voice. The setting alone is not
         /// enough (a brain someone else started ignores it, and our own may
         /// not have restarted yet): true only when the connected brain
         /// reported local speech-to-text (`session.created.voice_local`).
         /// Before it reports, or for an older brain, false.
-        public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
+        public static func staysLocal(brainReported: Bool?, liveOn: Bool) -> Bool { brainReported == true && !liveOn }
     }
 
     /// Pick the command: the brain bundled in the app (DMG build), then the

@@ -125,6 +125,7 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # element (the table element of the last `focus #N` / `type #N`, and the
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
+UNKNOWN_FOCUS = "the focused element is unknown"  # the floor when nothing names what Space or Return presses
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 
 
@@ -146,6 +147,11 @@ CHORD_MODIFIERS = {"cmd", "control", "option"}
 
 def has_line_break(text: str) -> bool:
     return any(ch in LINE_BREAKS for ch in text)
+
+
+def ends_in_one_return(text: str) -> bool:
+    """One line break, a newline or carriage return, and only at the end."""
+    return len(text) > 1 and text[-1] in "\n\r" and not has_line_break(text[:-1])
 
 
 def presses_focus(cmd: Command) -> bool:
@@ -447,8 +453,10 @@ class SafetyGate:
                 self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
             ):
                 return Verdict("deny", "dangerous shell text")
-            if has_line_break(text):
+            if has_line_break(text) and not ends_in_one_return(text):
                 # Typing this presses Return mid-text in whatever app has focus.
+                # One Return at the end (`type "https://mail.google.com\n"`)
+                # is `press return` after the text: the focus check judges it.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS
             if mods:
@@ -549,7 +557,12 @@ class SafetyGate:
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
     async def risk(
-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str = "",
+        targets: Sequence[dict] = (),
     ) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
@@ -562,7 +575,9 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
-        if self.decider is not None:
+        # The offline checker as the configured decider (no key) answers below
+        # like the fallback, so a pixel click is judged by itself there too.
+        if self.decider is not None and getattr(self.decider, "name", "") != "local":
             try:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
@@ -586,12 +601,18 @@ class SafetyGate:
             # The keyword heuristic cannot see the screen. With an element it
             # knows what is pressed or typed into (button "Send"), so the
             # action alone decides and "send Bob the report" does not make
-            # every element step ask. A pixel click, `press return` or plain
-            # typing says nothing about its target: then the task decides,
-            # so a click that may hit Send or Pay in a send/pay task asks.
-            # Space and Return keep the task too even with a known focus:
-            # Return in a compose box sends ("send Bob the report").
-            answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+            # every element step ask. A pixel click is judged by itself too:
+            # reading the task made every click in a "submit an application"
+            # task ask. Typing with no named target keeps the task (a
+            # password typed in a log-in task asks), and so do Space and
+            # Return, even with a known focus: Return in a compose box sends
+            # ("send Bob the report").
+            by_task = (
+                is_focus_key(cmd)
+                or (cmd.verb in TEXT_VERBS and has_line_break(cmd.args["text"]))
+                or (not what and cmd.verb not in ("click", "double"))
+            )
+            answers = await self.fallback.decide([question], text=text if by_task else action)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
@@ -608,6 +629,7 @@ class SafetyGate:
         under: str = "",
         targets: Sequence[dict] = (),
         held: Iterable[str] = (),
+        typed_after_click: bool = False,
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -617,7 +639,10 @@ class SafetyGate:
         Space and Return); element commands carry their own. `under`: the
         same as plain text (`button "Delete selected"`). `held`: keys earlier
         planned lines hold down. Space or Return with no named focus asks:
-        the gate cannot tell a search field from a Send button."""
+        the gate cannot tell a search field from a Send button.
+        `typed_after_click`: typed text lands where a left click on an
+        unnamed spot put the cursor, so the unknown focus alone does not ask;
+        its risk score still does."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -627,12 +652,19 @@ class SafetyGate:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
+            if (
+                not floor
+                and presses_focus(cmd)
+                and not typed_after_click
+                and not command_element(cmd)
+                and not targets
+                and not under
+            ):
+                floor = UNKNOWN_FOCUS
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".

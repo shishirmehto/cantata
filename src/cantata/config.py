@@ -86,6 +86,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "claude_bin",
+        # auto: picks among these models, so they are as sensitive as provider.
+        "auto_members",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -216,6 +219,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # "Voice stays on this Mac" (Settings > Voice): Live, which streams the
+    # voice to its model, is refused, and the CLI keeps the talk keys on a
+    # local speech-to-text. A speech model alone keeps only the talk keys here.
+    voice_local: bool = False
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
@@ -229,6 +236,22 @@ class Config:
     # installed or downloaded by Cantata, and never set by ./cantata.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Claude via your Claude Code (provider "claude-code:", opt-in): runs the
+    # user's own signed-in `claude` CLI. Same rules as codex_bin.
+    claude_bin: str = ""
+
+    # provider "auto:": every connected model here is used, each task routed
+    # to the best one (providers/auto.py). Members with no key, or chatgpt:
+    # without a Codex CLI, are skipped.
+    auto_members: list[str] = field(
+        default_factory=lambda: [
+            "anthropic:claude-haiku-5-5",
+            "chatgpt:",
+            "openai:gpt-6-luna",
+            "gemini:gemini-3.1-flash-lite",
+        ]
+    )
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for

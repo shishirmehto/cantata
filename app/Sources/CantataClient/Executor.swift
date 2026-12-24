@@ -432,7 +432,9 @@ public final class Executor {
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
-        guard !text.isEmpty else { return nil }
+        // A newline is the Return key (EventPlanner), not text to insert: an AX
+        // write would put "\n" in the field and never submit it.
+        guard !text.isEmpty, !text.contains(where: \.isNewline) else { return nil }
         let before = field.readValue() ?? ""
         let t = clock.now()
         // 1) Replace the selection (inserts at the caret, like typing).
@@ -493,7 +495,8 @@ public final class Executor {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return nil
+        return OpenTarget.resolveByEnding(name, home: fm.homeDirectoryForCurrentUser.path,
+                                          list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] })
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
