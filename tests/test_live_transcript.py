@@ -591,9 +591,9 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
         await agent.backend.send_text(note)  # while nothing runs
         await until(lambda: len(agent.backend.turns.history) == 2)
         await agent.close()
-        return [messages[1].content.splitlines() for messages, _ in provider.calls]
+        return [messages[1].content.splitlines() for messages, _ in provider.calls], agent.backend.turns.history
 
-    first, second, alone = asyncio.run(run())
+    (first, second, alone), history = asyncio.run(run())
     assert STATUS not in first
     end = ["", "The image is the current screen. Write the next lines, or done."]
     assert second == [
@@ -612,6 +612,8 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
     assert alone[0] == "Cantata Live, request 2, step 1."
     assert alone[-5:] == ["", STATUS, QUOTED, *end]
     assert "What the user said (transcribed on the Mac):" not in alone
+    assert [request for request, _ in history] == ["fill in the form", ""]
+    assert history[1][1].startswith(f"done (status from Cantata: {QUOTED[2:]}): say: Booked")
 
 
 def test_provider_turns_keep_a_short_history():
