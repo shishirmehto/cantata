@@ -1,14 +1,14 @@
 # The macOS app
 
-Building, running and scripting the app. New here? Start with the [README](../../README.md).
+Building, running and scripting the app. New here? Start with the [README](../README.md).
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../assets/cantata-app-popover-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="../../assets/cantata-app-popover-light.png">
-    <img src="../../assets/cantata-app-popover-light.png" alt="The Cantata menu-bar popover: a field to ask Cantata to do something, a hold Control-Space to talk hint, the Live switch, the Dry-run, Background, Drive and Guide mode switch, a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds and a Stop button, and recent tasks." width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/cantata-app-popover-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="../assets/cantata-app-popover-light.png">
+    <img src="../assets/cantata-app-popover-light.png" alt="The Cantata menu-bar popover: a field to ask Cantata to do something, a hold Control-Space to talk hint, the Live switch, the Dry-run, Background, Drive and Guide mode switch, a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds and a Stop button, and recent tasks." width="360">
   </picture>
-  <img src="../../assets/cantata-app-onboarding-light.png" alt="Cantata onboarding, step 1 of 6: Pick your model, with cards for a ChatGPT plan, an OpenAI key, other providers and a fully local model, each saying who gets your data, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
+  <img src="../assets/cantata-app-onboarding-light.png" alt="Cantata onboarding, step 1 of 6: Pick your model, with cards for a ChatGPT plan, an OpenAI key, other providers and a fully local model, each saying who gets your data, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
 Cantata for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Cantata brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
@@ -50,7 +50,7 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 **Four modes.** Pick one in the popover.
 
 <p align="center">
-  <img src="../../assets/cantata-feature-modes.png" alt="Three modes. Dry-run shows what it would do and clicks nothing. Background works inside the target app and your pointer never moves. Drive uses your real mouse and keyboard, and you move to take over. Esc twice stops everything.">
+  <img src="../assets/cantata-feature-modes.png" alt="Three modes. Dry-run shows what it would do and clicks nothing. Background works inside the target app and your pointer never moves. Drive uses your real mouse and keyboard, and you move to take over. Esc twice stops everything.">
 </p>
 
 | Mode | What it does | Your pointer | When you touch the mouse or keyboard |
@@ -63,13 +63,13 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
 <p align="center">
-  <img src="../../assets/cantata-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Cantata companion waits on the Search button." width="600">
+  <img src="../assets/cantata-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Cantata companion waits on the Search button." width="600">
 </p>
 
 The companion shows what Cantata is doing at a glance:
 
 <p align="center">
-  <img src="../../assets/cantata-app-states-dark.png" alt="The Cantata companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
+  <img src="../assets/cantata-app-states-dark.png" alt="The Cantata companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
 </p>
 
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Cantata typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.

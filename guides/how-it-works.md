@@ -1,7 +1,7 @@
 # How Cantata works
 
 <p align="center">
-  <img src="../../assets/cantata-feature-how-it-works.png" alt="How Cantata works: the screen stream and voice feed a planner model that writes one command per line, a fast decision model answers quick questions, each line passes a safety gate and goes to the executor on your Mac, and fresh frames flow back. Esc twice stops everything; touching the mouse or keyboard pauses it.">
+  <img src="../assets/cantata-feature-how-it-works.png" alt="How Cantata works: the screen stream and voice feed a planner model that writes one command per line, a fast decision model answers quick questions, each line passes a safety gate and goes to the executor on your Mac, and fresh frames flow back. Esc twice stops everything; touching the mouse or keyboard pauses it.">
 </p>
 
 ```mermaid
@@ -21,9 +21,9 @@ flowchart LR
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../assets/cantata-readme-hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="../../assets/cantata-readme-hero-light.png">
-    <img src="../../assets/cantata-readme-hero-light.png" alt="Talk, it clicks. A spoken request, &quot;Find Jev in Directory&quot;, and the Cantata cursor moving to the search field of a contacts app on a Mac.">
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/cantata-readme-hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="../assets/cantata-readme-hero-light.png">
+    <img src="../assets/cantata-readme-hero-light.png" alt="Talk, it clicks. A spoken request, &quot;Find Jev in Directory&quot;, and the Cantata cursor moving to the search field of a contacts app on a Mac.">
   </picture>
 </p>
 

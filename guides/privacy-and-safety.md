@@ -31,4 +31,4 @@ Cantata acts for you and stays out of your way, and you can always stop it:
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
-Report vulnerabilities privately; see [SECURITY.md](../../SECURITY.md).
+Report vulnerabilities privately; see [SECURITY.md](../SECURITY.md).

@@ -17,11 +17,11 @@ Measured 17 December 2026, in [#20](https://github.com/shishirmehto/cantata/pull
 - **The "before" score may be slightly too low:** in the first runs the Calculator task failed because the test looked for the wrong button name, not because of Cantata. That affects at most 2 of the 14. The test was fixed before the "after" score.
 - **Not run:** the TextEdit typing tasks, because TextEdit's Open panel blocked the check.
 
-Run it yourself. It moves your real mouse and types, so keep your hands off for about a minute per run:
+Run the same seven tasks yourself (without `--only`, the TextEdit typing tasks run too). It moves your real mouse and types, so keep your hands off for about a minute per run:
 
 ```bash
 make app-debug
-python3 app/scripts/bench_drive.py --runs 2
+python3 app/scripts/bench_drive.py --runs 2 --only open-chrome-short-name,open-gmail-web-app,gmail-in-new-tab,gmail-url-with-newline,search-in-chrome,switch-apps,click-named-button
 ```
 
 ## Speech to text on this Mac

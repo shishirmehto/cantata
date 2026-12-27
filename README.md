@@ -71,10 +71,10 @@ Try "scroll down", "open Safari" or "find a flight to Lisbon".
 - **Work while you work.** In Background mode Cantata acts inside an app while your pointer stays where it is.
 - **Do simple things at once.** "Scroll down", "next tab" and "open Safari" run without waiting for an AI model.
 - **Show you how.** In Guide mode it points and draws on your screen to teach you, and never clicks.
-- **Speak your language.** Talk in Spanish, French, Hindi, Chinese, Japanese and many more. The choice depends on your [speech model](docs/reference/models.md#speech-to-text).
+- **Speak your language.** Talk in Spanish, French, Hindi, Chinese, Japanese and many more. The choice depends on your [speech model](guides/models.md#speech-to-text).
 - **Talk back.** Turn on spoken replies in Settings > Voice.
 - **Listen all the time, if you want.** [Live mode](#live-mode-preview) hears you and watches the screen without a shortcut.
-- **Help your other AI tools.** Claude Code, Codex and Cursor can use your Mac [through Cantata](docs/reference/mcp.md).
+- **Help your other AI tools.** Claude Code, Codex and Cursor can use your Mac [through Cantata](guides/mcp.md).
 
 ### Choose how much it does
 
@@ -96,7 +96,7 @@ Try "scroll down", "open Safari" or "find a flight to Lisbon".
 3. Each step passes a safety check on your Mac, then runs right away, while the model is still writing the next one.
 4. Cantata looks at the screen again and carries on until the job is done.
 
-More detail: [How Cantata works](docs/reference/how-it-works.md).
+More detail: [How Cantata works](guides/how-it-works.md).
 
 ## Benchmarks
 
@@ -113,14 +113,14 @@ Both misses were `open "Gmail"`, which is a website, not an app. A bug in the te
 
 **How fast does it understand speech on your Mac?** Six phrases in five computer-generated voices, three rounds, with nothing sent to the internet.
 
-| Speech model | Typical wait after you stop talking | Slowest 5% took at least |
+| Speech model | Typical time to turn a 2-second request into text | Slowest 5% took at least |
 |---|---|---|
 | Parakeet v3 (recommended) | **0.05 seconds** | 0.09 seconds |
 | Whisper turbo | 2.9 seconds | 3.5 seconds |
 
 Both got every word right on these short, clear recordings. On a harder test with app names, Parakeet found the right app or phrase in 150 of 168 recordings, up from 133 before Cantata learned to correct app names.
 
-These times cover turning speech into text, not the whole job. We have not published full voice-to-click times yet, or tested other products. How we measured, and how to run it yourself: [Benchmarks](docs/reference/benchmarks.md).
+These times cover turning speech into text, not the whole job. We have not published full voice-to-click times yet, or tested other products. How we measured, and how to run it yourself: [Benchmarks](guides/benchmarks.md).
 
 ## Cantata compared
 
@@ -139,7 +139,7 @@ While Cantata runs, it streams your screen to the model you pick, like other scr
 
 | What | When | Who gets it |
 |---|---|---|
-| Your screen | While Cantata runs | The model you picked |
+| Your screen | While Cantata runs | The model you picked, and your Live model (Google by default) while Live is on |
 | Text in the app being used | While it works on a task | The model you picked |
 | Your voice | While you hold the talk shortcut, or always while Live is on | Your speech service (OpenAI by default) or your Live model |
 | The action and a picture of the screen, for a safety check | Per click or typed text, if you saved an OpenAI key | OpenAI |
@@ -149,13 +149,13 @@ While Cantata runs, it streams your screen to the model you pick, like other scr
 - **Never read or sent as text:** what is in password fields.
 - **No tracking:** Cantata has no telemetry. Your keys stay in your Mac's Keychain.
 
-The full list, by company: [Privacy and safety](docs/reference/privacy-and-safety.md).
+The full list, by company: [Privacy and safety](guides/privacy-and-safety.md).
 
 ### Voice that stays on your Mac
 
 In Settings > Voice, download a speech model (we recommend Parakeet) and what you say with the talk shortcut is turned into text on your Mac. The text still goes to the model you picked. Live mode is separate: it asks before it sends your voice. To block that too, turn on **Voice stays on this Mac**.
 
-Other choices: [speech models](docs/reference/models.md#speech-to-text) or [your own Whisper server](docs/reference/voice.md).
+Other choices: [speech models](guides/models.md#speech-to-text) or [your own Whisper server](guides/voice.md).
 
 ## Safety
 
@@ -171,7 +171,7 @@ Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md)
 
 ## Live mode (preview)
 
-Live mode is an open conversation: Cantata hears you all the time, watches your screen and acts while you are still talking. Turn on **Live** in the menu-bar window. While it is on, your voice and screen stream to the Live model. The same safety checks apply. It is still a preview, so expect rough edges. [More about Live mode](docs/reference/live.md).
+Live mode is an open conversation: Cantata hears you all the time, watches your screen and acts while you are still talking. Turn on **Live** in the menu-bar window. While it is on, your voice and screen stream to the Live model. The same safety checks apply. It is still a preview, so expect rough edges. [More about Live mode](guides/live.md).
 
 ## Questions
 
@@ -201,14 +201,14 @@ No app, just a look: `make demo` runs a scripted practice run in Terminal, and `
 
 | Guide | What is in it |
 |---|---|
-| [The macOS app](docs/reference/app.md) | Permissions, modes, shortcuts, building and signing |
-| [Models](docs/reference/models.md) | Every supported model, Auto, plans, speech models, keys |
-| [Command line](docs/reference/cli.md) | Using Cantata from Terminal, notes per app, all commands |
-| [Use it from other agents](docs/reference/mcp.md) | MCP setup for Claude Code, Codex and Cursor |
-| [Live mode](docs/reference/live.md) | How Live works and which models it supports |
-| [Privacy and safety](docs/reference/privacy-and-safety.md) | Exactly what is sent, to whom and how often |
-| [How it works](docs/reference/how-it-works.md) | Architecture and the full feature list |
-| [Benchmarks](docs/reference/benchmarks.md) | Methods, results and limits |
+| [The macOS app](guides/app.md) | Permissions, modes, shortcuts, building and signing |
+| [Models](guides/models.md) | Every supported model, Auto, plans, speech models, keys |
+| [Command line](guides/cli.md) | Using Cantata from Terminal, notes per app, all commands |
+| [Use it from other agents](guides/mcp.md) | MCP setup for Claude Code, Codex and Cursor |
+| [Live mode](guides/live.md) | How Live works and which models it supports |
+| [Privacy and safety](guides/privacy-and-safety.md) | Exactly what is sent, to whom and how often |
+| [How it works](guides/how-it-works.md) | Architecture and the full feature list |
+| [Benchmarks](guides/benchmarks.md) | Methods, results and limits |
 
 ## Roadmap
 
