@@ -18,180 +18,7 @@
   <img src="assets/cantata-hook-talk-small.gif" alt="Cantata in motion: you say what you want, and the Cantata companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Cantata is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
-
-## Install
-
-macOS 14 or later. Linux and Windows builds are planned ([help wanted](https://github.com/shishirmehto/cantata/issues/63)).
-
-<p>
-  <a href="https://github.com/shishirmehto/cantata/releases/latest/download/Cantata-macOS.dmg"><img src="https://img.shields.io/badge/Download-Cantata%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Cantata for macOS (DMG)"></a>
-</p>
-
-One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
-
-```bash
-curl -fsSL https://shishirmehto.github.io/cantata/install.sh | sh
-```
-
-Homebrew:
-
-```bash
-brew install --cask shishirmehto/cantata/cantata
-```
-
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
-
-```bash
-git clone https://github.com/shishirmehto/cantata && cd cantata
-make app                      # Python brain in .venv + Cantata.app, one command
-open app/build/Cantata.app
-```
-
-**First open of the DMG.** Cantata is not signed with an Apple Developer ID yet, so macOS blocks the first open:
-
-1. Drag Cantata to Applications and open it once. macOS says it cannot check it.
-2. Open System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 you can instead right-click the app and choose **Open**).
-
-Once is enough. The one-line installer skips this step: it checks the download against the release's `SHA256SUMS` first and only then clears the quarantine flag on Cantata.app.
-
-The app starts its own brain. Onboarding asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Cantata plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
-
-To try the same demo from the command line, run `cantata run --provider fake:demo --decider local --text hi`. If the demo's usual click falls outside the screenshot, it uses the center instead.
-
-Terminal only, no app:
-
-```bash
-make demo                     # scripted dry run, no key needed
-make doctor                   # what is missing, and how to fix it, in plain words
-```
-
-## How it works
-
-<p align="center">
-  <img src="assets/cantata-feature-how-it-works.png" alt="How Cantata works: the screen stream and voice feed a planner model that writes one command per line, a fast decision model answers quick questions, each line passes a safety gate and goes to the executor on your Mac, and fresh frames flow back. Esc twice stops everything; touching the mouse or keyboard pauses it.">
-</p>
-
-```mermaid
-flowchart LR
-    S[Screen stream<br/>change-gated, timestamped] --> P
-    V[Voice<br/>partial transcripts] --> D
-    D{Decision model<br/>for me? done? risky?} --> P
-    P[Planner model<br/>one command per line] -->|each line as it is written| G
-    D --> G
-    G[Safety gate<br/>rules, risk, confirmation] --> E[Executor<br/>mouse and keyboard]
-    E --> M[Your Mac]
-    M -->|fresh frames| S
-    U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or pause| E
-```
-
-## Features
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/cantata-readme-hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/cantata-readme-hero-light.png">
-    <img src="assets/cantata-readme-hero-light.png" alt="Talk, it clicks. A spoken request, &quot;Find Jev in Directory&quot;, and the Cantata cursor moving to the search field of a contacts app on a Mac.">
-  </picture>
-</p>
-
-- **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
-- **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
-- **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
-- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
-- **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
-- **Speak your language.** `--stt-language es` (or fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) goes to speech-to-text and tells the planner how to read you; commands stay English.
-- **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
-- **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
-- **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
-- **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
-- **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview).
-- **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `cantata replay` prints the table; `cantata bench` measures capture and provider latency.
-- **MCP server.** `cantata mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
-- **Brain server.** `cantata serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
-- **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
-
-## Command line
-
-`make app` (or `make brain-only` to skip the app) puts the `cantata` command in `.venv`. To install by hand instead:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"            # add ,voice for the microphone: ".[dev,voice]"
-```
-
-Grant Screen Recording, Accessibility and Input Monitoring to the terminal you run it from, then check your setup. `doctor` shows permissions, which API keys it can see (names only, never values), the selected model and whether its key is available (here, and in the app), and which models answer, then lists what to fix in plain words, with the exact System Settings page to open:
-
-```bash
-cantata doctor
-```
-
-Dry run on your real screen. It prints the commands and the OS events they would cause, and injects nothing:
-
-```bash
-export OPENROUTER_API_KEY=...       # and OPENAI_API_KEY for the decision model
-cantata run --dry-run --text "search for Jev in the browser" \
-  --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
-```
-
-When the dry run looks right, go live. Cantata asks you to confirm first. Press **Esc twice** within one second to stop everything; touching the mouse or keyboard pauses the agent.
-
-```bash
-cantata run --live --text "search for Jev in the browser" \
-  --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
-```
-
-Talk instead of typing:
-
-```bash
-cantata run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
-cantata run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
-cantata run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
-cantata replay runs/                                                  # timing table of the last run
-```
-
-### Voice that stays on your Mac
-
-`--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Cantata sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
-
-```bash
-git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp
-cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_SERVER=ON -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF
-cmake --build whisper.cpp/build -j 8 --target whisper-server
-curl -L --fail -o whisper.cpp/models/ggml-base.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin
-shasum -a 256 whisper.cpp/models/ggml-base.bin   # 60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe
-whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 \
-  --inference-path /v1/audio/transcriptions -l auto -m whisper.cpp/models/ggml-base.bin
-cantata doctor --stt whisper-local --stt-language es   # does the local server answer?
-```
-
-Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `CANTATA_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
-
-Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.cantata/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
-
-```bash
-cantata notes add Mail "Sign emails with 'Best, Sam'"
-cantata notes                                                         # list them
-cantata notes remove Mail                                             # or: cantata notes clear
-```
-
-## Live mode (preview)
-
-Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
-
-- **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
-- **Same safety.** Every action goes through the same gate as the rest of Cantata: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
-- **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
-- **Providers.** `live_provider` in `cantata.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
-
-Turn it on with **Live** in the app's popover, or headless with `app/build/cantata-client connect --target-app FixtureApp --mode background --live`. `cantata bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
-
-Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
-
-## The macOS app
+Cantata is a free Mac app that uses your computer for you. Say "open my downloads" or "reply that I'll be there at five". It looks at your screen, then clicks, types and scrolls to get it done. You choose which AI model runs it.
 
 <p align="center">
   <picture>
@@ -202,184 +29,100 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/cantata-app-onboarding-light.png" alt="Cantata onboarding, step 1 of 6: Pick your model, with cards for a ChatGPT plan, an OpenAI key, other providers and a fully local model, each saying who gets your data, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Cantata for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Cantata brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+## Install
 
-```bash
-make app                             # .venv brain + app/build/Cantata.app, ad-hoc signed
-make app-debug                       # same with a faster debug build
-```
+You need a Mac with macOS 14 or later. Pick one way:
 
-Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
+**Download the app**
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Cantata/brain.log`.
-
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `cantata serve`:
-
-```bash
-cantata serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
-```
-
-**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
-
-If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/cantata/config.toml`:
-
-```toml
-stt_language = "fr"
-```
-
-Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `CANTATA_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
-
-**Permissions.** Onboarding walks you through each one and opens the right System Settings page.
-
-| Permission | Why |
-|---|---|
-| Screen Recording | frames for the model |
-| Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
-| Input Monitoring | only if macOS refuses the listen-only input tap without it |
-
-**Four modes.** Pick one in the popover.
-
-<p align="center">
-  <img src="assets/cantata-feature-modes.png" alt="Three modes. Dry-run shows what it would do and clicks nothing. Background works inside the target app and your pointer never moves. Drive uses your real mouse and keyboard, and you move to take over. Esc twice stops everything.">
+<p>
+  <a href="https://github.com/shishirmehto/cantata/releases/latest/download/Cantata-macOS.dmg"><img src="https://img.shields.io/badge/Download-Cantata%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Cantata for macOS (DMG)"></a>
 </p>
 
-| Mode | What it does | Your pointer | When you touch the mouse or keyboard |
-|---|---|---|---|
-| Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
-| Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
-| Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
-| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+Drag Cantata to Applications and open it. The first time, macOS says it cannot check the app, because Cantata is not signed with an Apple Developer ID yet. Open **System Settings > Privacy & Security** and click **Open Anyway**. (On macOS 14 you can right-click the app and choose **Open** instead.) You do this once.
 
-In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
+**Or paste one line in Terminal.** It checks the download before it installs anything, and you skip the step above:
+
+```bash
+curl -fsSL https://shishirmehto.github.io/cantata/install.sh | sh
+```
+
+**Or use Homebrew:**
+
+```bash
+brew install --cask shishirmehto/cantata/cantata
+```
+
+Want to build it yourself? See [Build from source](#build-from-source).
+
+## Your first two minutes
+
+1. **Open Cantata.** It sits in the menu bar and walks you through the macOS permissions it needs.
+2. **Pick a model.** Use your ChatGPT plan, paste a key from OpenAI, Anthropic, Google or OpenRouter, or run a local model. Nothing to hand? Choose **Demo**: no key and no internet needed.
+3. **Watch the practice run.** Cantata shows where it would click on your real screen, and clicks nothing.
+4. **Hold Control + Space and talk.** Let go when you are done. You can also type in the menu-bar window. (If your Mac has more than one keyboard layout, the shortcut is Control + Shift + Space.)
+
+Try "scroll down", "open Safari" or "find a flight to Lisbon".
+
+**To stop at any time, press Esc twice.**
+
+## What it can do
+
+- **Work while you work.** In Background mode Cantata acts inside an app while your pointer stays where it is.
+- **Do simple things at once.** "Scroll down", "next tab" and "open Safari" run without waiting for an AI model.
+- **Show you how.** In Guide mode it points and draws on your screen to teach you, and never clicks.
+- **Speak your language.** Talk in Spanish, French, Hindi, Chinese, Japanese and many more. The choice depends on your [speech model](guides/models.md#speech-to-text).
+- **Talk back.** Turn on spoken replies in Settings > Voice.
+- **Listen all the time, if you want.** [Live mode](#live-mode-preview) hears you and watches the screen without a shortcut.
+- **Help your other AI tools.** Claude Code, Codex and Cursor can use your Mac [through Cantata](guides/mcp.md).
+
+### Choose how much it does
+
+| Mode | What happens |
+|---|---|
+| **Dry-run** | Shows what it would do. Clicks nothing. |
+| **Background** (default) | Works inside an app. Your pointer never moves. |
+| **Drive** | Uses your real mouse and keyboard. Move the mouse to take over. You turn this on in Settings first. |
+| **Guide** | Explains and points. Never clicks or types. |
+
+## How it works
 
 <p align="center">
-  <img src="assets/cantata-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Cantata companion waits on the Search button." width="600">
+  <img src="assets/cantata-feature-how-it-works.png" alt="How Cantata works: the screen stream and voice feed a planner model that writes one command per line, a fast decision model answers quick questions, each line passes a safety gate and goes to the executor on your Mac, and fresh frames flow back. Esc twice stops everything; touching the mouse or keyboard pauses it.">
 </p>
 
-The companion shows what Cantata is doing at a glance:
+1. Cantata sends your request and a picture of your screen to the model you chose.
+2. The model answers with small steps, such as "click here" or "type this".
+3. Each step passes a safety check on your Mac, then runs right away, while the model is still writing the next one.
+4. Cantata looks at the screen again and carries on until the job is done.
 
-<p align="center">
-  <img src="assets/cantata-app-states-dark.png" alt="The Cantata companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
-</p>
+More detail: [How Cantata works](guides/how-it-works.md).
 
-Background mode is tested end to end against `FixtureApp`, a small test app in the package: Cantata typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
+## Benchmarks
 
-For scripts and CI there is a headless client with the same stack and no UI:
+Measured on one Mac (Apple M3 Pro, 18 GB) in December 2026. These are small tests, so read them as a guide, not a guarantee.
 
-```bash
-app/build/cantata-client doctor           # permissions, displays, keyboard layout
-app/build/cantata-client connect --brain ws://127.0.0.1:8765 --mode background --target-app FixtureApp
-```
+**Does it do the task?** Seven everyday tasks on real apps, such as searching in Chrome and pressing a Calculator button, each run twice. The steps were fixed in advance, so this tests Cantata's clicking and typing, not a model's planning.
 
-Swift tests run offline (no capture, no microphone, no posted input; one test starts the brain from `.venv` on a free local port when it exists):
-
-```bash
-cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
-```
-
-## Use it from other agents (MCP)
-
-`cantata mcp` serves MCP over stdio. For HTTP, set `CANTATA_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `cantata mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `cantata`, use the full path from `command -v cantata`.
-
-Claude Code:
-
-```bash
-claude mcp add cantata -- cantata mcp
-```
-
-Codex (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.cantata]
-command = "cantata"
-args = ["mcp"]
-```
-
-Cursor (`.cursor/mcp.json`):
-
-```json
-{ "mcpServers": { "cantata": { "command": "cantata", "args": ["mcp"] } } }
-```
-
-Tools:
-
-| Tool | What it does |
+| Version | Tasks completed |
 |---|---|
-| `cantata_observe` | Latest screen frame plus label, mode and tasks |
-| `cantata_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
-| `cantata_task_status`, `cantata_tasks` | Follow one task or list them |
-| `cantata_act` | Send command lines, validated and passed through the safety gate |
-| `cantata_decide` | Ask the decision model typed questions about the current frame |
-| `cantata_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
-| `cantata_stop` | Stop the planner and cancel pending commands |
-| `cantata_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| Before the December reliability fixes | 2 of 14 |
+| After | **12 of 14** |
 
-Run `cantata serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Both misses were `open "Gmail"`, which is a website, not an app. A bug in the test itself may account for up to 2 of the earlier failures.
 
-## Use any model
+**How fast does it understand speech on your Mac?** Six phrases in five computer-generated voices, three rounds, with nothing sent to the internet.
 
-| Provider string | Uses |
-|---|---|
-| `openai:<model>` | OpenAI Responses API, streamed |
-| `openai-realtime:<model>` | OpenAI Realtime over WebSocket |
-| `anthropic:<model>` | Anthropic Messages API, streamed |
-| `gemini:<model>` | Google Gemini, streamed |
-| `gemini-live:<model>` | Gemini Live API (audio and frames in) |
-| `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
-| `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
-| `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
-| `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
-| `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
-| `claude-code:` or `claude-code:<model>` | opt-in: your Claude plan through the Claude Code CLI you installed and signed in to yourself (`claude`, then `/login`). Runs the unmodified CLI with every tool, MCP server, hook and saved session off; Cantata never touches your Claude sign-in. In the app: Settings > Models > Claude Code |
-| `auto:` | every model you connected, one picked per task (below). In the app: Settings > Models > Auto |
-
-### Auto: several models at once
-
-`--provider auto:` uses every model in `auto_members` that is connected here: a key for Anthropic, OpenAI or Gemini, and the Codex CLI for your ChatGPT plan. Members without one are skipped. Each task goes to the model that suits it:
-
-| Task | Example | Tried in this order |
+| Speech model | Typical time to turn a 2-second request into text | Slowest 5% took at least |
 |---|---|---|
-| Quick UI step (six words or fewer) | "open Safari", "scroll down" | Gemini, OpenAI, ChatGPT plan, Claude |
-| Code, terminal, git, editors | "run the tests in the terminal" | ChatGPT plan, OpenAI, Claude, Gemini |
-| Writing | "reply to Dana's email" | Claude, ChatGPT plan, OpenAI, Gemini |
-| Anything else | "find a flight to Lisbon" | Claude, ChatGPT plan, OpenAI, Gemini |
+| Parakeet v3 (recommended) | **0.05 seconds** | 0.09 seconds |
+| Whisper turbo | 2.9 seconds | 3.5 seconds |
 
-If a model fails before it writes anything (an error, a rate limit, Codex signed out), the same step goes to the next model, and the failed one sits out two minutes. Change the members in `~/.config/cantata/config.toml`, for example `auto_members = ["anthropic:claude-sonnet-5-5", "chatgpt:", "gemini:gemini-3.1-flash-lite"]`, or name them in the spec: `auto:anthropic:claude-haiku-5-5,gemini:gemini-3.1-flash-lite`. Voice is its own role and is not routed: push to talk uses `--stt`, and Live mode uses `live_provider`, so you can talk through OpenAI or Gemini while Claude does the work.
+Both got every word right on these short, clear recordings. On a harder test with app names, Parakeet found the right app or phrase in 150 of 168 recordings, up from 133 before Cantata learned to correct app names.
 
-Subscriptions: the ChatGPT plan works through the Codex CLI. For Claude, an API key is the default. Anthropic does not allow apps to offer Claude.ai login or route requests through plan credentials, but says this does not prevent you from signing in to the unmodified Claude Code binary with your own subscription ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). `claude-code:` relies on that, so it is opt-in: add it before your key, `auto_members = ["claude-code:", "anthropic:claude-haiku-5-5", "chatgpt:", "gemini:gemini-3.1-flash-lite"]`, and Auto uses your plan first and falls back to the key when Claude Code fails. Gemini needs an API key: Gemini CLI no longer serves Google AI Pro or Ultra sign-ins. Google AI Pro includes monthly Gemini API credit, so a key from AI Studio is covered by the plan.
-
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
-
-With `run --voice-file`, the decision model checks whether you were addressing Cantata. If the model gives no answer, Cantata skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
-
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `cantata serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
-
-| Model | Download | Notes |
-|---|---|---|
-| `parakeet:v3` | 670 MB | recommended, 25 European languages |
-| `canary:180m-flash` | 580 MB | English, French, German or Spanish, following your Mac's language |
-| `whisper:small` | 250 MB | 99 languages, weaker on single words |
-| `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
-
-In the app, download and pick one in Settings > Voice. From the command line: `cantata speech-model install parakeet:v3`, then `cantata serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Cantata.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, what you say with the talk keys stays on this Mac. Live mode still works: the first time, it asks before your voice goes to its model, then streams your voice while it is on. To rule Live out, also turn on "Voice stays on this Mac" (`cantata serve --stt parakeet:v3 --voice-local`). Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
-
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
-
-Pointer lane (optional): with `CANTATA_POINTER=dexter` and `CANTATA_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `cantata doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `CANTATA_DEXTER_KEY` (Cantata); `ws://` to another host is refused unless `CANTATA_DEXTER_ALLOW_CLEARTEXT=1`.
-
-## Why it feels fast
-
-- **Continuous screen, not screenshot turns.** Frames stream in as the screen changes, so the planner always sees a recent picture without waiting for a capture step.
-- **Commands dispatched line by line.** The first click runs while the model is still writing the second line.
-- **Quick judgments on a decision model.** Yes/no and pick-one questions go to a model built for them instead of the planner. On one screenshot, five typed judgments took 736 ms on the OpenAI Decisions API versus 2,619 ms to first text on the Responses API (single run, not a benchmark).
-- **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
+These times cover turning speech into text, not the whole job. We have not published full voice-to-click times yet, or tested other products. How we measured, and how to run it yourself: [Benchmarks](guides/benchmarks.md).
 
 ## Cantata compared
-
-<p align="center">
-  <img src="assets/cantata-feature-compare.png" alt="Cantata compared with the two products in the table below on open source, models, platforms and price. Cantata: MIT, any model, macOS, free apart from your model usage.">
-</p>
 
 | | Cantata | OpenAI Skydive | HeyClicky |
 |---|---|---|---|
@@ -390,104 +133,92 @@ Pointer lane (optional): with `CANTATA_POINTER=dexter` and `CANTATA_DEXTER_URL=w
 
 Details for other products as of December 2026.
 
-## Command grammar
-
-```
-move X Y            click X Y [left|right|middle] [xN]     double X Y
-drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
-press KEY[+KEY]     hold KEY | release KEY                  wait MS
-hold mouse [left|right|middle] | release mouse
-inspect X Y W H     say "short spoken reply"                done "summary"
-task add "..." | task activate ID | task done ID | note "..."
-point "Click the \"Apply\" button"   (pointer lane, when configured)
-press #N            type #N "text"      focus #N             (accessibility element N)
-open "Safari"       open "Downloads"                        (open an app or a folder)
-point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
-circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
-```
-
-**Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
-
-| Say or type | Runs |
-|---|---|
-| scroll up / down [N], scroll down a bit | `scroll` at the pointer (push to talk) or the screen centre |
-| next tab, previous tab | `press control+tab`, `press control+shift+tab` |
-| zoom in, zoom out | `press cmd+=`, `press cmd+-` |
-| press cmd+t, press return | `press ...` |
-| click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
-| type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
-| open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
-| again, a little more | repeats the last scroll (or half of it) within 15 seconds |
-
-Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
-
-For models that use a 0–1000 grid, Guide scales each point of a pen or marker stroke to the screenshot. It clips the bounds of boxes, highlights, ellipses and eraser marks to the frame. If both ends of a line or arrow land on one pixel, Guide rejects it.
-
 ## What leaves your computer
 
-While Cantata runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Cantata sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
+While Cantata runs, it streams your screen to the model you pick, like other screen agents. It tells you so, and you accept it, before the first picture is sent. The menu bar shows who is getting what.
 
-| What | Whole screen (default) | Private mode (one app) |
+| What | When | Who gets it |
 |---|---|---|
-| Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
-| Accessibility text | The app being acted on; never password fields | That app only; never password fields |
+| Your screen | While Cantata runs | The model you picked, and your Live model (Google by default) while Live is on |
+| Text in the app being used | While it works on a task | The model you picked |
+| Your voice | While you hold the talk shortcut, or always while Live is on | Your speech service (OpenAI by default) or your Live model |
+| The action and a picture of the screen, for a safety check | Per click or typed text, if you saved an OpenAI key | OpenAI |
 
-| Who gets it | What | How often |
-|---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek; with Auto, whichever it picks for the task) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI, including GPT-6.3 Astra through your ChatGPT plan) | Voice and screen | While Live is on: about 1 frame a second while you talk |
-| DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
-| OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
+- **Share less:** Private mode shows the model one app and blacks out the rest.
+- **Share nothing:** use a local model and a speech model on your Mac, leave Live off, and do not save an OpenAI key (it is used for the safety check).
+- **Never read or sent as text:** what is in password fields.
+- **No tracking:** Cantata has no telemetry. Your keys stay in your Mac's Keychain.
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+The full list, by company: [Privacy and safety](guides/privacy-and-safety.md).
+
+### Voice that stays on your Mac
+
+In Settings > Voice, download a speech model (we recommend Parakeet) and what you say with the talk shortcut is turned into text on your Mac. The text still goes to the model you picked. Live mode is separate: it asks before it sends your voice. To block that too, turn on **Voice stays on this Mac**.
+
+Other choices: [speech models](guides/models.md#speech-to-text) or [your own Whisper server](guides/voice.md).
 
 ## Safety
 
-Cantata acts for you and stays out of your way, and you can always stop it:
+- **It asks before things you cannot undo:** sending a message, deleting, paying, or entering a password. You can turn this off in Settings.
+- **Esc twice stops everything**, in every mode.
+- **You can take over.** In Drive mode, moving the mouse or typing stops Cantata.
 
-- **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
-- **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
-- **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
-- **Passwords stay out.** Password and secure field values are never read or sent.
-- **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
-- **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
+<p align="center">
+  <img src="assets/cantata-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Cantata companion waits on the Search button." width="600">
+</p>
 
-Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
-## FAQ
+## Live mode (preview)
 
-**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
+Live mode is an open conversation: Cantata hears you all the time, watches your screen and acts while you are still talking. Turn on **Live** in the menu-bar window. While it is on, your voice and screen stream to the Live model. The same safety checks apply. It is still a preview, so expect rough edges. [More about Live mode](guides/live.md).
 
-**Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
+## Questions
 
-**What leaves my Mac?** Your whole screen while Cantata runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**Is it free?** Yes. Cantata is free and open source. You pay only for the model you use, or nothing with a local model.
 
-**Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
+**Do I need an API key?** No. You can use your ChatGPT plan (through OpenAI's Codex CLI), a local model, or the Demo. Otherwise, one OpenRouter key gives you most models.
 
-**What does `network (cache write failed)` mean in `cantata models`?** The list is fresh, but Cantata could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
+**Will it take over my mouse?** Only in Drive mode, which you have to allow first.
 
-**Do I need Xcode?** No. The Command Line Tools build and test everything.
+**The app says it cannot find its brain.** The "brain" is the part of Cantata that talks to the model. If you built Cantata yourself, run `make app` in the Cantata folder, then click Retry. `make doctor` explains anything else that is missing.
 
-**The app says it cannot find its brain.** Run `make app` in the Cantata folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
+**Windows or Linux?** Not yet. [You can help](https://github.com/shishirmehto/cantata/issues/63).
 
-**Windows or Linux?** Not yet. Cantata is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/shishirmehto/cantata/issues/63).
+## Build from source
+
+You need Apple's Command Line Tools (`xcode-select --install`), not Xcode, and Python 3.11 or later or [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/shishirmehto/cantata && cd cantata
+make app                      # builds everything
+open app/build/Cantata.app
+```
+
+No app, just a look: `make demo` runs a scripted practice run in Terminal, and `make doctor` tells you what is missing and how to fix it.
+
+## Go deeper
+
+| Guide | What is in it |
+|---|---|
+| [The macOS app](guides/app.md) | Permissions, modes, shortcuts, building and signing |
+| [Models](guides/models.md) | Every supported model, Auto, plans, speech models, keys |
+| [Command line](guides/cli.md) | Using Cantata from Terminal, notes per app, all commands |
+| [Use it from other agents](guides/mcp.md) | MCP setup for Claude Code, Codex and Cursor |
+| [Live mode](guides/live.md) | How Live works and which models it supports |
+| [Privacy and safety](guides/privacy-and-safety.md) | Exactly what is sent, to whom and how often |
+| [How it works](guides/how-it-works.md) | Architecture and the full feature list |
+| [Benchmarks](guides/benchmarks.md) | Methods, results and limits |
 
 ## Roadmap
 
-- Signed and notarized app downloads, so you do not need to build the app yourself.
-- MCP server: more tools and remote brains.
-- More providers and decision backends.
-- Published latency benchmarks across models.
+- Signed app downloads, so macOS opens Cantata without a warning.
+- Voice-to-click speed across different models.
+- More models, and more tools for other agents.
 
 ## Contributing
 
-Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
-
-```bash
-make test                     # Python tests, then Swift tests (CI runs the same on macOS)
-```
+Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and the rules that keep Cantata safe to run. `make test` runs the tests, with no internet and no real clicks.
 
 ## License
 
