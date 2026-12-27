@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
 from ..redact import redact
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, PlanLimit, ProviderError, StreamTiming, ToolSpec
 from .chatgpt import _candidate_dirs, _path_dirs, _safe_owner, child_env, ownership_issue, trusted_executable
 
 SIGN_IN_HINT = "Open Terminal, run `claude`, and sign in with /login, then try again."
@@ -48,6 +48,7 @@ NOT_FOUND = (
     "or set claude_bin / CANTATA_CLAUDE_BIN to its absolute path."
 )
 _AUTH_WORDS = ("authenticat", "login", "log in", "oauth", "credential", "not signed in", "unauthorized", "401")
+_LIMIT_WORDS = ("hit your", "usage limit reached", "out of usage credits")  # the CLI's words, as of 2.1.358
 MAX_LINE = 16 * 1024 * 1024
 
 
@@ -123,6 +124,11 @@ def failure(text: str) -> ProviderError:
     low = text.lower()
     if any(w in low for w in _AUTH_WORDS):
         return ProviderError(f"Claude Code is not signed in. {SIGN_IN_HINT}")
+    if any(w in low for w in _LIMIT_WORDS):  # its words name the limit and when it resets
+        says = redact(text.strip())[:160].rstrip(".")
+        return PlanLimit(
+            f"Your Claude plan is at its usage limit. Claude Code says: {says}. Ask again after it resets."
+        )
     return ProviderError(f"Claude Code failed: {redact(text.strip())[:200] or 'no detail'}")
 
 
