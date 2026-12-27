@@ -616,6 +616,43 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
     assert history[1][1].startswith(f"done (status from Cantata: {QUOTED[2:]}): say: Booked")
 
 
+def test_what_the_user_says_mid_request_is_shown_where_it_was_heard_and_once():
+    provider = ScriptedProvider('act: type "marmalade"', 'act: click @"Docs tab"', "check: Is Docs open?", "done")
+    turns = opened(provider)
+    said = ["Next tab\nand then stop there"]
+
+    def answer(name, args):
+        return {"ok": True}, None, (said.pop() if said else "")
+
+    asyncio.run(drive(turns, "type marmalade", frame(1), answer))
+    last = provider.calls[-1][0][1].content
+    assert last.splitlines()[1:-2] == [
+        "",
+        "What the user said (transcribed on the Mac):",
+        "type marmalade",
+        "",
+        "Your lines so far for this request, with results:",
+        '1. act: type "marmalade" -> {"ok": true}',
+        "Said while you worked: Next tab",
+        "Said while you worked: and then stop there",
+        '2. act: click @"Docs tab" -> {"ok": true}',
+        '3. check: Is Docs open? -> {"ok": true}',
+    ]
+
+
+def test_what_the_user_says_mid_request_stays_when_the_oldest_lines_are_cut():
+    provider = ScriptedProvider("\n".join(f"check: Is row {n} there?" for n in range(5)))
+    turns = opened(provider, max_steps=7)
+    said = ["only the open ones"]
+    asyncio.run(
+        drive(turns, "check the rows", frame(1), lambda name, args: ({"ok": True}, None, said.pop() if said else ""))
+    )
+    lines = provider.calls[-1][0][1].content.splitlines()
+    first = lines.index("Your lines so far for this request, with results:") + 1
+    assert lines[first] == "Said while you worked: only the open ones"
+    assert lines[first + 1].startswith("7. check: ") and lines[first + 20].startswith("26. check: ")
+
+
 def test_provider_turns_keep_a_short_history():
     provider = ScriptedProvider("done")
     turns = opened(provider)
