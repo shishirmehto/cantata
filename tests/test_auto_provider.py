@@ -204,6 +204,12 @@ def test_with_nothing_connected_it_builds_and_a_task_says_what_to_do(monkeypatch
     p.route("open Safari")
     with pytest.raises(ProviderError, match=r"no model is connected.*claude, then /login.*codex login.*OPENAI_API_KEY"):
         collect(p)
+    # What the app shows is cut at 300 characters: the advice and every member must fit.
+    from cantata.server.session import failure_message
+
+    brain, _ = _brain(get_provider("auto:", Config()))
+    shown = failure_message(asyncio.run(brain.run("open Safari")))
+    assert shown.startswith("Task failed") and shown.endswith("gemini:gemini-3.1-flash-lite")
 
 
 def test_unknown_member_is_refused_by_name():

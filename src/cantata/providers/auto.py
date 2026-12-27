@@ -279,9 +279,8 @@ def create(model: str, config: Any) -> AutoProvider:
     return AutoProvider(
         {s: (lambda s=s: get_provider(s, config)) for s in usable},
         unavailable=(
-            "auto: no model is connected. Install the Claude Code CLI and sign in (claude, then /login) to use your "
-            "Claude plan, or the Codex CLI (codex login) to use your ChatGPT plan, or set OPENAI_API_KEY or "
-            "GEMINI_API_KEY. ANTHROPIC_API_KEY is used only when auto_members names an anthropic: model. "
-            "Members tried: " + ", ".join(specs or ["none"])
+            "auto: no model is connected. Sign in to Claude Code (claude, then /login) or Codex (codex login), "
+            "or set OPENAI_API_KEY or GEMINI_API_KEY. ANTHROPIC_API_KEY needs an anthropic: member. "
+            "Tried: " + ", ".join(specs or ["none"])
         ),
     )
