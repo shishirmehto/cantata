@@ -1,9 +1,11 @@
 """Auto provider: several planner models at once, each task routed to the best one.
 
 `auto:` holds every model in `config.auto_members` that is connected here: a
-key for API vendors, a trusted Codex CLI for `chatgpt:` (the user's ChatGPT
-plan). Each task is sorted into a kind by its words, and each kind prefers a
-vendor order:
+trusted Claude Code CLI for `claude-code:` (the user's Claude plan), a trusted
+Codex CLI for `chatgpt:` (the user's ChatGPT plan), a key for API vendors. By
+default Claude is `claude-code:haiku`: an Anthropic key is used only when the
+members name an `anthropic:` model. Each task is sorted into a kind by its
+words, and each kind prefers a vendor order:
 
 - quick: a short, single UI step ("open Safari", "scroll down"). Gemini first:
   the fastest and cheapest planner.
@@ -12,7 +14,7 @@ vendor order:
 - general: everything else. Claude first.
 
 Fallback: when a model fails before it writes anything (an HTTP error, a rate
-limit, Codex signed out), the same turn goes to the next model that writes
+limit, a CLI signed out), the same turn goes to the next model that writes
 coordinates in the same space, and the failed one sits out `COOLDOWN_S`. A
 plan that reached its usage limit (PlanLimit: the ChatGPT plan through Codex,
 the Claude plan through Claude Code) sits out `PLAN_LIMIT_COOLDOWN_S`, so the
@@ -277,7 +279,9 @@ def create(model: str, config: Any) -> AutoProvider:
     return AutoProvider(
         {s: (lambda s=s: get_provider(s, config)) for s in usable},
         unavailable=(
-            "auto: no model is connected. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or sign in "
-            "to the Codex CLI (codex login) to use your ChatGPT plan. Members tried: " + ", ".join(specs or ["none"])
+            "auto: no model is connected. Install the Claude Code CLI and sign in (claude, then /login) to use your "
+            "Claude plan, or the Codex CLI (codex login) to use your ChatGPT plan, or set OPENAI_API_KEY or "
+            "GEMINI_API_KEY. ANTHROPIC_API_KEY is used only when auto_members names an anthropic: model. "
+            "Members tried: " + ", ".join(specs or ["none"])
         ),
     )
