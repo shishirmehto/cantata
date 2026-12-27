@@ -10,7 +10,7 @@ You talk, and Cantata does it on your Mac. It sees the screen, hears you, and st
 4. **Start before the sentence ends.** Partial transcripts are checked while you speak. Each command runs as soon as the model has written its line. Requests such as "scroll down" skip the model.
 5. **Any model, your choice.** One `vendor:model` string picks the planner. Cantata uses no vendor SDK. A ChatGPT or Claude plan runs through the CLI that you installed and signed in to, and Cantata never touches that sign-in.
 6. **Say what leaves the Mac, before it leaves.** One screen names what is sent and to whom, and you accept it before the first frame goes. The menu bar shows it while Cantata runs. There is no telemetry.
-7. **Show it before you need a key.** The Demo model plans on your real screen with no key and no network, and clicks nothing.
+7. **Show it before you need a key.** The scripted Demo model plays a dry run on your real screen. It needs no key and no network, and it clicks nothing.
 8. **Plain words.** `cantata doctor` and the app say what is missing and how to fix it.
 
 ## Defaults
