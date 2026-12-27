@@ -25,8 +25,9 @@ from cantata.types import Frame, Message
 class MacClient:
     """The app's side of the socket: answers each computer.commands, failing the lines in `errors`."""
 
-    def __init__(self, errors: dict[str, str] | None = None):
+    def __init__(self, errors: dict[str, str] | None = None, hold: set[str] | None = None):
         self.errors = errors or {}  # verb -> client error
+        self.hold = hold or set()  # lines that never finish: the action is still running
         self.lines: list[str] = []
         self.session: Session | None = None
         self.responds = False  # each line turns the screen white, as an app would respond
@@ -39,6 +40,8 @@ class MacClient:
             return
         for item in ev["data"]["cmds"]:
             self.lines.append(item["line"])
+            if item["line"] in self.hold:
+                continue
             error = self.errors.get(item["line"].split()[0])
             reply = {"ok": False, "error": error} if error else {"ok": True}
             if self.responds:
@@ -52,9 +55,9 @@ def jpeg(color: str = "black", w: int = 1280, h: int = 800) -> bytes:
     return buf.getvalue()
 
 
-def mac_session(errors: dict[str, str] | None = None) -> tuple[Session, MacClient]:
+def mac_session(errors: dict[str, str] | None = None, hold: set[str] | None = None) -> tuple[Session, MacClient]:
     """A session with a connected app in dry-run mode, a screen frame and a pointer from an earlier push to talk."""
-    client = MacClient(errors)
+    client = MacClient(errors, hold)
     s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture"), client)
     client.session = s
     s.displays = {0: {"id": 0, "origin": [0, 0], "width_pt": 1280, "height_pt": 800}}
@@ -923,6 +926,101 @@ def test_an_instant_command_still_on_its_way_to_live_at_stop_never_runs():
         return turns.texts, client.lines
 
     assert asyncio.run(run()) == ([], ["scroll 640 400 0 360"])
+
+
+def test_a_spoken_stop_ends_the_running_turn_and_live_keeps_listening():
+    async def run():
+        turns = FakeTurns(["wait", ("act", {"lines": ["press tab"]})], [])
+        stt = ScriptedSTT("fill in the form", "press enter", "Stop, please.", "scroll down", "stop the music")
+        s, client, agent = await working(turns, stt)
+        await speak(agent.backend, CHUNKS)  # held for the running turn
+        await speak(agent.backend, CHUNKS)  # the stop
+        await until(lambda: s.status == "Paused")
+        turns.gate.set()  # the model would go on to press tab
+        await after_stop(s)
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: client.lines)
+        await speak(agent.backend, CHUNKS)  # a request that only starts with a stop word
+        await until(lambda: len(turns.texts) == 2)
+        await agent.close()
+        return turns.texts, client.lines, s.stopping
+
+    texts, lines, stopping = asyncio.run(run())
+    assert texts == ["fill in the form", "stop the music"]
+    assert lines == ["scroll 640 400 0 360"] and not stopping
+
+
+def test_a_spoken_stop_ends_the_delegated_job():
+    async def run():
+        s, client = mac_session()
+        turns = FakeTurns([])
+        agent = await live(s, turns, ScriptedSTT("Stop."))
+        s.job = job = asyncio.create_task(asyncio.Event().wait())
+        await speak(agent.backend, CHUNKS)
+        await until(job.done)
+        await until(lambda: s.status == "Paused")
+        await agent.close()
+        return job.cancelled(), turns.texts, client.lines, s.stopping
+
+    assert asyncio.run(run()) == (True, [], [], False)
+
+
+def test_a_spoken_stop_ends_an_instant_command_that_still_runs():
+    async def run():
+        s, client = mac_session(hold={"press control+tab"})
+        agent = await live(s, FakeTurns([]), ScriptedSTT("next tab", "stop", "scroll down"))
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: client.lines)
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: s.status == "Paused")
+        await after_stop(s)
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: len(client.lines) == 2)
+        await agent.close()
+        return client.lines
+
+    assert asyncio.run(run()) == ["press control+tab", "scroll 640 400 0 360"]
+
+
+def test_turning_live_off_during_a_spoken_stop_lets_the_stop_finish():
+    async def winding_down():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.1)
+
+    async def run():
+        s, _ = mac_session()
+        agent = await live(s, FakeTurns([]), ScriptedSTT("stop"))
+        s.job = asyncio.create_task(winding_down())
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: s.stopping)
+        await s.live_stop()
+        await until(lambda: not s.stopping)  # else every later act is refused as busy
+
+    asyncio.run(run())
+
+
+def test_a_model_cannot_press_stop():
+    class Stopping(FakeTurns):
+        async def turn(self, text, frame, notes=()):
+            yield LiveEvent("stop")
+            async for ev in super().turn(text, frame, notes):
+                yield ev
+
+    async def run():
+        s, _ = mac_session()
+        turns = Stopping([("stop", {}), ("say", {"text": "Still here"})])
+        agent = await live(s, turns, ScriptedSTT("fill in the form"))
+        s.job = job = asyncio.create_task(asyncio.Event().wait())
+        await speak(agent.backend, CHUNKS)
+        await until(lambda: len(turns.results) == 2)
+        stopped = job.done()
+        await agent.close()
+        job.cancel()
+        return [result for _, _, result, _, _ in turns.results], stopped
+
+    assert asyncio.run(run()) == ([{"ok": False, "error": "unknown tool stop"}, {"ok": True}], False)
 
 
 def test_act_and_draw_tell_the_model_which_lines_past_the_limit_did_not_run():
