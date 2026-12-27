@@ -393,6 +393,9 @@ class TranscriptLiveBackend:
         except PlanLimit as exc:
             log(f"turn {n}: the plan's usage limit was reached")
             self.q.put_nowait(LiveEvent("error", name="plan_limit", text=str(exc)))
+        except ProviderError as exc:  # its text is for the user: what is wrong and what to do
+            log(f"turn {n}: failed, {type(exc).__name__}")
+            self.q.put_nowait(LiveEvent("error", name="notice", text=str(exc)))
         except Exception as exc:
             log(f"turn {n}: failed, {type(exc).__name__}")
             self.q.put_nowait(LiveEvent("error", text=str(exc)[:300]))

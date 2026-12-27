@@ -453,6 +453,8 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            if ev.name in ("plan_limit", "notice"):  # nothing came of the request: the user is told why
+                await s.emit("say", text=ev.text[:300])
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:

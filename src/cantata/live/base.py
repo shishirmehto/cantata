@@ -63,6 +63,9 @@ class LiveEvent:
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model) |
           stop (a transcript backend heard the user say only "stop"; never from a model)
+
+    error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
+    failure the user should know about. Either text is shown to the user as Cantata's answer (say).
     """
 
     kind: str
