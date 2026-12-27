@@ -17,7 +17,7 @@ rounds alone give each warm child seconds of rest, which hides the CLI's own pos
 
 --reset-proof checks that the per-call reset empties the conversation: on one warm child, call 1 plants a word
 and an image, call 2 asks for the word and must answer NONE. It prints each call's input tokens (input + cache
-read + cache creation) next to a cold call of call 2's text, which should match call 2.
+read + cache creation) next to a cold call of call 2's text, which should match call 2. Exits 1 on FAIL.
 """
 
 from __future__ import annotations
@@ -200,7 +200,7 @@ async def bench(args: argparse.Namespace, claude: str) -> None:
     summary(rows)
 
 
-async def reset_proof(args: argparse.Namespace, claude: str) -> None:
+async def reset_proof(model: str, claude: str) -> bool:
     usage: list[tuple[int, dict]] = []
     read = cc._Child.event
 
@@ -215,7 +215,7 @@ async def reset_proof(args: argparse.Namespace, claude: str) -> None:
     system = Message("system", "Answer briefly.")
     plant = [system, Message("user", "Remember the word PELICAN. Reply ok.")]
     ask = [system, Message("user", "What word did I ask you to remember? Reply with the word, or NONE.")]
-    p = cc.ClaudeCodeProvider(args.model, claude_bin=claude)
+    p = cc.ClaudeCodeProvider(model, claude_bin=claude)
     calls = [("1 plant (warm child)", plant, (screenshot(),)), ("2 ask (same child)", ask, ())]
     calls.append(("2 ask (cold child)", ask, ()))
     replies = []
@@ -234,6 +234,7 @@ async def reset_proof(args: argparse.Namespace, claude: str) -> None:
     print(f"\nsame warm child for calls 1 and 2: {same_child}; call 2 answered NONE: {forgot}")
     print(f"call 2 input tokens warm {replies[1][2]} vs cold {replies[2][2]} (equal when nothing carried over)")
     print("PASS" if same_child and forgot else "FAIL")
+    return same_child and forgot
 
 
 def main() -> int:
@@ -249,7 +250,9 @@ def main() -> int:
     if not claude:
         print(cc.NOT_FOUND, file=sys.stderr)
         return 1
-    asyncio.run(reset_proof(args, claude) if args.reset_proof else bench(args, claude))
+    if args.reset_proof:
+        return 0 if asyncio.run(reset_proof(args.model, claude)) else 1
+    asyncio.run(bench(args, claude))
     return 0
 
 
