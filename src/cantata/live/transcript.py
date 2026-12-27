@@ -532,7 +532,7 @@ class ProviderTurns:
         self._requests += 1
         request = self._requests
         notes = list(notes)
-        said: list[str] = []  # what the user said meanwhile
+        said: dict[int, str] = {}  # what the user said meanwhile, by how many of `steps` came before it
         steps: list[str] = []  # this request's calls and results
         outcome = "not finished"
         try:
@@ -572,7 +572,7 @@ class ProviderTurns:
                     steps.append(f"{call_text(kind, args)} -> {result_text(result)}")
                     notes += noted
                     if more:
-                        said.append(more)
+                        said[len(steps)] = more
                     if more or noted:
                         heard = True
                     if result.get("error") == STOPPED:
@@ -592,7 +592,7 @@ class ProviderTurns:
             outcome = STOPPED  # the backend ends a turn early only for Stop or close
             raise
         finally:
-            self._remember(text, said, notes, steps, outcome)
+            self._remember(text, list(said.values()), notes, steps, outcome)
 
     async def tool_result(
         self,
@@ -612,7 +612,7 @@ class ProviderTurns:
             future.cancel()
 
     def _user_message(
-        self, request: int, step: int, text: str, said: list[str], notes: list[str], steps: list[str]
+        self, request: int, step: int, text: str, said: dict[int, str], notes: list[str], steps: list[str]
     ) -> str:
         out = [f"Cantata Live, request {request}, step {step}."]
         if self.history:
@@ -620,11 +620,14 @@ class ProviderTurns:
             out += [f"- {json.dumps(q, ensure_ascii=False)} -> {a}" for q, a in self.history]
         if text:
             out += ["", "What the user said (transcribed on the Mac):", text]
-        out += [f"Said while you worked: {words}" for words in said]
         out += status_lines(notes)
         if steps:
             out += ["", "Your lines so far for this request, with results:"]
-            out += [f"{i}. {s}" for i, s in enumerate(steps[-STEP_LINES:], max(1, len(steps) - STEP_LINES + 1))]
+            for i, line in enumerate(steps, 1):
+                if i > len(steps) - STEP_LINES:
+                    out.append(f"{i}. {line}")
+                # Where it was heard: above the lines, it reads as still to do on every step, or as done already.
+                out += [f"Said while you worked: {words}" for words in said.get(i, "").splitlines()]
         out += ["", "The image is the current screen. Write the next lines, or done."]
         return "\n".join(out)
 
