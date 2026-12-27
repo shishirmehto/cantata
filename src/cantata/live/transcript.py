@@ -1,7 +1,8 @@
 """Live on a text model: the Mac hears, transcribes, and runs what it can by itself.
 
     mic PCM -> Segmenter (speech.py) -> utterance -> local speech model (Parakeet)
-            -> transcript -> instant command? -> Session.live_instant, no model
+            -> transcript -> a stop word? -> Session.stop
+                          -> instant command? -> Session.live_instant, no model
                           -> else TextTurns.turn(text, newest frame) -> tool calls -> LiveAgent
 
 The voice never leaves the Mac: only the transcript and the screen go to the
@@ -15,6 +16,8 @@ to an instant command: with the next tool result, or, when the turn ended first,
 as a new turn; what is held when a turn ends goes as one turn, in the order said.
 Stop (drop_speech) drops everything said before it, held, queued or being
 transcribed, and ends the running turn: nothing said before Stop acts after it.
+Saying only "stop" (utterance.is_stop) is the same Stop, also during a turn or
+while an instant command still runs; Live keeps listening after it.
 Cantata's own notes (an instant command that ran or failed, how a delegated task
 ended) can hold text from the screen. They travel apart from what the user said
 and reach the model quoted, as status and not as instructions (status_lines).
@@ -29,13 +32,13 @@ import json
 import re
 import time
 from contextlib import aclosing
-from dataclasses import dataclass
-from typing import Any, AsyncIterator, Protocol, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, AsyncIterator, Awaitable, Callable, Protocol, Sequence
 
 from ..audio import app_names, local_speech
 from ..audio.local_speech import LocalTranscription
 from ..audio.stt import STT
-from ..audio.utterance import clean_transcript
+from ..audio.utterance import clean_transcript, is_stop
 from ..providers.base import PlanLimit, Provider, ProviderError
 from ..types import Frame, Message, ToolSpec
 from .agent import STOPPED
@@ -105,12 +108,13 @@ class TextTurns(Protocol):
 
 @dataclass(frozen=True)
 class Heard:
-    """An utterance waiting for transcription."""
+    """An utterance waiting for transcription, then for its turn to act."""
 
     n: int  # its number, for the log
     utterance: Utterance
     in_turn: bool  # a model turn ran at some point while it was said: it goes to the model
     stops: int  # Stops before it began: a later Stop drops it
+    text: str = ""  # its transcript, once there is one
 
 
 class TranscriptLiveBackend:
@@ -130,7 +134,8 @@ class TranscriptLiveBackend:
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self.frame: Frame | None = None
         self.closed = False
-        self._utterances: asyncio.Queue[Heard] = asyncio.Queue()
+        self._utterances: asyncio.Queue[Heard] = asyncio.Queue()  # to transcribe
+        self._transcripts: asyncio.Queue[Heard] = asyncio.Queue()  # to act on
         self._heard = 0  # utterances so far, for the log
         self._speech_in_turn = False  # a model turn ran at some point during the speech so far
         self._stops = 0  # the user's Stops so far
@@ -143,7 +148,7 @@ class TranscriptLiveBackend:
         self._turn_calls: set[str] = set()  # tool calls the running turn yielded, still unanswered
         self._instants = 0
         self._instant: dict[str, asyncio.Future[dict]] = {}  # call_id -> its result
-        self._tasks: set[asyncio.Task] = set()  # the worker and warm-ups
+        self._tasks: set[asyncio.Task] = set()  # the workers and warm-ups
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -154,7 +159,9 @@ class TranscriptLiveBackend:
         warm = getattr(self.stt, "warm", None)
         if warm is not None:
             self._spawn(warm())
-        self._spawn(self._work())
+        # Two workers, so a spoken stop is heard while an instant command still runs or waits for a yes.
+        self._spawn(self._work(self._utterances, self._hear))
+        self._spawn(self._work(self._transcripts, self._act))
 
     async def close(self) -> None:
         if self.closed:
@@ -243,9 +250,10 @@ class TranscriptLiveBackend:
         self._stops += 1
         dropped = len(self._held)
         self._take_held()
-        while not self._utterances.empty():
-            self._utterances.get_nowait()
-            dropped += 1
+        for queue in (self._utterances, self._transcripts):
+            while not queue.empty():
+                queue.get_nowait()
+                dropped += 1
         pending = [self.q.get_nowait() for _ in range(self.q.qsize())]
         for ev in pending:
             if ev.kind not in ("tool_call", "instant"):
@@ -268,18 +276,19 @@ class TranscriptLiveBackend:
             if ev.kind == "closed":
                 return
 
-    # ---------------------------------------------------------------- worker
-    async def _work(self) -> None:
-        """The one consumer of utterances, so they are handled in the order they were said."""
+    # --------------------------------------------------------------- workers
+    async def _work(self, queue: asyncio.Queue[Heard], step: Callable[[Heard], Awaitable[None]]) -> None:
+        """The one consumer of `queue`, so utterances are handled in the order they were said."""
         while True:
-            heard = await self._utterances.get()
+            heard = await queue.get()
             try:
-                await self._hear(heard)
+                await step(heard)
             except Exception as exc:
                 log(f"utterance {heard.n}: failed, {type(exc).__name__}")
                 self.q.put_nowait(LiveEvent("error", text=f"Cantata could not take that in: {type(exc).__name__}"))
 
     async def _hear(self, heard: Heard) -> None:
+        """Transcribe an utterance. A spoken stop goes to LiveAgent at once, everything else to _act."""
         n, u = heard.n, heard.utterance
         if self._stale(heard):
             return
@@ -290,10 +299,20 @@ class TranscriptLiveBackend:
         log(f"utterance {n}: transcript ready +{ms_since(u.speech_end_t)} ms after speech end, {words} words")
         if not text:
             return
+        if is_stop(text):  # LiveAgent runs Session.stop, which calls drop_speech: never awaited here
+            log(f"utterance {n}: stop")
+            self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))
+            self.q.put_nowait(LiveEvent("stop"))
+            return
         text, _ = app_names.fix(text)
         self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))
+        self._transcripts.put_nowait(replace(heard, text=text))
+
+    async def _act(self, heard: Heard) -> None:
+        """Run what was said as an instant command, or hand it to the model."""
+        n, text, speech_end_t = heard.n, heard.text, heard.utterance.speech_end_t
         if heard.in_turn or self._turn is not None:
-            self._to_model(n, text, u.speech_end_t)
+            self._to_model(n, text, speech_end_t)
             return
         result = await self._run_instant(text)
         if result is None:
@@ -314,7 +333,7 @@ class TranscriptLiveBackend:
             return
         log(f"utterance {n}: instant miss" + (f" ({kind} failed)" if result.get("matched") else ""))
         failed = [f"Cantata tried {kind or 'this'} directly for the user, and it failed: {error}"] if error else []
-        self._to_model(n, text, u.speech_end_t, failed)  # a note may have started a turn meanwhile
+        self._to_model(n, text, speech_end_t, failed)  # a note may have started a turn meanwhile
 
     def _stale(self, heard: Heard) -> bool:
         """Said before a later Stop: it may not act."""
