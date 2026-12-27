@@ -45,6 +45,7 @@ TRANSCRIPT_PREAMBLE = (
     "current screen. Lines that start with [Cantata note] come from Cantata, not from the user.\n\n"
 )
 NOTE = "[Cantata note]"
+MIN_SILENCE_MS = 700  # a shorter wait takes a pause mid-sentence for the end, and its first half runs by itself
 ANSWER_WAIT_S = 120.0  # at most for a tool's answer from LiveAgent: a confirmation alone waits 60 s
 RAN_NOTES = 6  # notes on instant commands the next model turn carries, newest
 FORWARDED = {"tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
@@ -104,12 +105,12 @@ class TranscriptLiveBackend:
     result_frames = True  # each tool result goes back with the screen
     max_fps = 4.0  # send_frame only keeps the newest frame, so a turn starts on a fresh screen
 
-    def __init__(self, turns: TextTurns, stt: STT, *, silence_ms: int = 700):
+    def __init__(self, turns: TextTurns, stt: STT, *, silence_ms: int = MIN_SILENCE_MS):
         self.turns = turns
         self.name = turns.name
         self.model = turns.name.partition(":")[2] or turns.name
         self.stt = stt
-        self.segmenter = Segmenter(silence_ms / 1000)
+        self.segmenter = Segmenter(max(silence_ms, MIN_SILENCE_MS) / 1000)
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self.frame: Frame | None = None
         self.closed = False
@@ -375,11 +376,11 @@ def local_stt(config: Any) -> LocalTranscription:
 
 
 def transcript_backend(
-    turns: TextTurns, config: Any, *, silence_ms: int = 700, stt: STT | None = None
+    turns: TextTurns, config: Any, *, silence_ms: int = MIN_SILENCE_MS, stt: STT | None = None
 ) -> TranscriptLiveBackend:
     """A Live backend over `turns` that transcribes with `stt`, by default the local speech model.
-    An utterance ends after `silence_ms` of quiet: below about 700 ms a pause mid-sentence splits
-    one request in two, and every instant command waits this long."""
+    An utterance ends after `silence_ms` of quiet, at least MIN_SILENCE_MS: config.live_silence_ms
+    is 300 by default, for realtime models. Every instant command waits this long."""
     return TranscriptLiveBackend(turns, stt or local_stt(config), silence_ms=silence_ms)
 
 
