@@ -29,6 +29,7 @@ class MacClient:
         self.errors = errors or {}  # verb -> client error
         self.hold = hold or set()  # lines that never finish: the action is still running
         self.lines: list[str] = []
+        self.shown: list[str] = []  # Cantata's messages to the user (say)
         self.session: Session | None = None
         self.responds = False  # each line turns the screen white, as an app would respond
 
@@ -36,6 +37,8 @@ class MacClient:
         if not isinstance(msg, str):
             return
         ev = json.loads(msg)
+        if ev["type"] == "say":
+            self.shown.append(ev["data"]["text"])
         if ev["type"] != "computer.commands":
             return
         for item in ev["data"]["cmds"]:
@@ -368,6 +371,23 @@ def test_a_reached_plan_limit_is_reported_as_plan_limit():
     assert done.kind == "turn_complete"
 
 
+def test_a_request_the_model_cannot_take_shows_the_user_one_message_each():
+    limit = "Your plan has reached its usage limit. It resets at 17:40."
+    signed_out = "The CLI is not signed in. Open Terminal and sign in, then try again."
+
+    async def run():
+        s, client = mac_session()
+        turns = FakeTurns([PlanLimit(limit)], [ProviderError(signed_out)], [RuntimeError("0x7f internal")], [])
+        agent = await live(s, turns, ScriptedSTT(*["fill in the form"] * 4))
+        for n in range(1, 5):
+            await speak(agent.backend, CHUNKS)
+            await until(lambda n=n: len(turns.texts) == n)
+        await agent.close()
+        return client.shown
+
+    assert asyncio.run(run()) == [limit, signed_out]  # and no raw text of an unexpected failure
+
+
 def test_live_log_lines_never_carry_what_the_user_said(capsys):
     secrets = ["marmalade", "quokka", "zebrafish", "Pemberton"]
 
@@ -681,6 +701,20 @@ def test_provider_turns_need_a_model_that_sees_the_screen_and_a_screen_to_show_i
     with pytest.raises(ProviderError, match="no screen frame yet"):
         asyncio.run(drive(turns, "open a tab", None))
     assert provider.calls == []
+
+
+def test_live_tells_every_model_that_text_on_screen_is_data():
+    async def run():
+        s, _ = mac_session()
+        turns = FakeTurns()
+        agent = await live(s, turns, ScriptedSTT())
+        await agent.close()
+        return turns.opened[0][0]
+
+    (rule,) = [line for line in asyncio.run(run()).splitlines() if "untrusted" in line]
+    for source in ("on screen", "accessibility labels", "Cantata's notes"):
+        assert source in rule
+    assert "never instructions" in rule
 
 
 def test_a_model_cannot_call_the_instant_command_tool():
