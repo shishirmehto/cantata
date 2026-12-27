@@ -18,7 +18,7 @@ from cantata.live.base import LiveEvent
 from cantata.live.fake import FakeLiveBackend
 from cantata.live.transcript import ProviderTurns, transcript_backend
 from cantata.providers.base import PlanLimit, ProviderError
-from cantata.server.session import Session
+from cantata.server.session import HEADER, Session
 from cantata.types import Frame, Message
 
 
@@ -255,6 +255,36 @@ def test_speech_during_a_turn_is_held_for_the_next_tool_result_and_nothing_is_ca
     assert [(name, note) for _, name, _, _, note in turns.results] == [("act", "next tab")]
     assert client.lines == ["press tab"]  # the held speech never ran as an instant command
     assert "tool_cancel" not in events and "interrupted" not in events
+
+
+class PauseSTT(ScriptedSTT):
+    """Hears the whole request in one utterance, or its first and second half when the pause cut it in two."""
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        self.calls += 1
+        if len(pcm) / 2 / rate > 1.5:
+            return "Next tab but only if it is the docs one."
+        return "Next tab" if self.calls == 1 else "but only if it is the docs one."
+
+
+def test_a_short_pause_does_not_split_a_request_when_the_app_starts_live(monkeypatch):
+    pause = bytes(2 * int(0.45 * 24000))
+    pcm = pause + speech(0.6) + pause + speech(0.6) + pause + pause
+
+    async def run():
+        s, client = mac_session()
+        turns = FakeTurns([], [])
+        monkeypatch.setattr(
+            "cantata.live.make_backend", lambda spec, cfg, **kw: transcript_backend(turns, cfg, stt=PauseSTT(), **kw)
+        )
+        await s.receive(json.dumps({"type": "live.start", "data": {"provider": "text-live:test"}}))
+        for n, i in enumerate(range(0, len(pcm), 4800)):
+            await s.receive(HEADER.pack(2, s.clock.now(), n) + pcm[i : i + 4800])
+        await until(lambda: turns.texts)
+        await s.live_stop()
+        return turns.texts, client.lines
+
+    assert asyncio.run(run()) == (["Next tab but only if it is the docs one."], [])
 
 
 def test_speech_held_when_the_turn_ends_starts_one_new_turn_with_all_of_it_in_order():
