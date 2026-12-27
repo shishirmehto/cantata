@@ -22,6 +22,19 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+## How we plan
+
+All planning is in GitHub, in small steps:
+
+- **Backlog:** open [issues](https://github.com/shishirmehto/cantata/issues) with no milestone. Each says why it matters and when it is done.
+- **Sprints:** one-week [milestones](https://github.com/shishirmehto/cantata/milestones), Monday to Sunday. The description holds the sprint's goal.
+- **Epics:** issues labelled `epic`. Each lists its issues and pull requests in merge order.
+- **Priority:** `P1` is for this sprint, `P2` is next, `P3` is someday. `needs decision` waits for the maintainer, and `blocked` waits for other work.
+
+A pull request for planned work goes in the sprint's milestone and has `Closes #N` in its description when it finishes an issue. Small fixes need no issue.
+
+On Monday, close the last sprint's milestone, move what is unfinished to the next one or back to the backlog, and write the new goal.
+
 ## Before merging: drive the app
 
 `make ci` proves the parts. Before a pull request merges, also prove the running app:

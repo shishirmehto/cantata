@@ -22,7 +22,7 @@ Cantata is a voice and screen agent for macOS that works with any model: OpenAI,
 
 ## Install
 
-macOS 14 or later. Linux and Windows builds are planned ([help wanted](https://github.com/shishirmehto/cantata/issues/63)).
+macOS 14 or later. Linux and Windows builds are planned ([help wanted](https://github.com/shishirmehto/cantata/issues/42)).
 
 <p>
   <a href="https://github.com/shishirmehto/cantata/releases/latest/download/Cantata-macOS.dmg"><img src="https://img.shields.io/badge/Download-Cantata%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Cantata for macOS (DMG)"></a>
@@ -472,7 +472,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Cantata folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Cantata is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/shishirmehto/cantata/issues/63).
+**Windows or Linux?** Not yet. Cantata is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #42](https://github.com/shishirmehto/cantata/issues/42).
 
 ## Roadmap
 

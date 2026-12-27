@@ -2,7 +2,7 @@
 
 Windows: the brain's tests below do not pass on Windows yet. Each one is
 skipped there by name, with the reason, so the Windows job stays required and
-blocks every other test (never the whole job). Tracked in issue #63 (Windows
+blocks every other test (never the whole job). Tracked in issue #42 (Windows
 and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
 """
 
@@ -12,7 +12,7 @@ import sys
 
 import pytest
 
-ISSUE = "issue #63"
+ISSUE = "issue #42"
 
 POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"
 POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses ACLs"

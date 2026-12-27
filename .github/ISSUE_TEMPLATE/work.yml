@@ -1,0 +1,25 @@
+name: Feature or task
+description: Something to add, change or decide.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Who needs this, and what is hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: What a person can check to know it is finished.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: Related
+      description: Issues and pull requests this needs or replaces.
