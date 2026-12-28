@@ -969,7 +969,7 @@ def test_a_spoken_stop_ends_the_running_turn_and_live_keeps_listening():
         s, client, agent = await working(turns, stt)
         await speak(agent.backend, CHUNKS)  # held for the running turn
         await speak(agent.backend, CHUNKS)  # the stop
-        await until(lambda: s.fresh_after)  # Session.stop ran
+        await until(lambda: s.fresh_after is not None)  # Session.stop ran
         turns.gate.set()  # the model would go on to press tab
         await after_stop(s)
         await speak(agent.backend, CHUNKS)
@@ -992,7 +992,7 @@ def test_a_spoken_stop_ends_the_delegated_job():
         s.job = job = asyncio.create_task(asyncio.Event().wait())
         await speak(agent.backend, CHUNKS)
         await until(job.done)
-        await until(lambda: s.fresh_after)  # Session.stop ran
+        await until(lambda: s.fresh_after is not None)  # Session.stop ran
         await agent.close()
         return job.cancelled(), turns.texts, client.lines, s.stopping
 
@@ -1006,7 +1006,7 @@ def test_a_spoken_stop_ends_an_instant_command_that_still_runs():
         await speak(agent.backend, CHUNKS)
         await until(lambda: client.lines)
         await speak(agent.backend, CHUNKS)
-        await until(lambda: s.fresh_after)  # Session.stop ran
+        await until(lambda: s.fresh_after is not None)  # Session.stop ran
         await after_stop(s)
         await speak(agent.backend, CHUNKS)
         await until(lambda: len(client.lines) == 2)
