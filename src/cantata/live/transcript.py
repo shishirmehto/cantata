@@ -219,14 +219,13 @@ class TranscriptLiveBackend:
         return False  # kept for the next turn or tool result, not sent on its own
 
     async def send_text(self, text: str) -> None:
-        """A note from Cantata (a delegated task ended): a turn of its own, or held for the running one."""
+        """A note from Cantata (a delegated task ended): a turn of its own, or held for the running
+        one. An instant command never runs during a turn, so a note waits for a pending one too."""
         if self.closed:
             return
         note = text.removeprefix(NOTE).strip()
-        if self._turn is not None:
-            self._held_notes.append(note)
-        else:
-            self._start_turn("", [note], None)
+        self._held_notes.append(note)
+        self._next_turn()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         if (future := self._instant.get(call_id)) is not None:
@@ -292,6 +291,7 @@ class TranscriptLiveBackend:
             except Exception as exc:
                 log(f"utterance {heard.n}: failed, {type(exc).__name__}")
                 self.q.put_nowait(LiveEvent("error", text=f"Cantata could not take that in: {type(exc).__name__}"))
+            self._next_turn()  # with the notes that came while an instant command ran
 
     async def _hear(self, heard: Heard) -> None:
         """Transcribe an utterance. A spoken stop goes to LiveAgent at once, everything else to _act."""
@@ -320,7 +320,8 @@ class TranscriptLiveBackend:
         n, text, speech_end_t = heard.n, heard.text, heard.utterance.speech_end_t
         if self._turn is not None:
             if instant.match(text) is None:
-                self._to_model(n, text, speech_end_t)
+                self._held.append(text)
+                log(f"utterance {n}: held for turn {self._turns}")
                 return
             log(f"utterance {n}: a command, waits for turn {self._turns} to end")
             while self._turn is not None:
@@ -346,7 +347,7 @@ class TranscriptLiveBackend:
             return
         log(f"utterance {n}: instant miss" + (f" ({kind} failed)" if result.get("matched") else ""))
         failed = [f"Cantata tried {kind or 'this'} directly for the user, and it failed: {error}"] if error else []
-        self._to_model(n, text, speech_end_t, failed)  # a note may have started a turn meanwhile
+        self._start_turn(text, failed, speech_end_t)
 
     def _stale(self, heard: Heard) -> bool:
         """Said before a later Stop: it may not act."""
@@ -354,15 +355,6 @@ class TranscriptLiveBackend:
             return False
         log(f"utterance {heard.n}: dropped, said before Stop")
         return True
-
-    def _to_model(self, n: int, said: str, speech_end_t: float, notes: Sequence[str] = ()) -> None:
-        """Hold what utterance n said for the running turn's next tool result, or start a turn with it."""
-        if self._turn is not None:
-            self._held.append(said)
-            self._held_notes += notes
-            log(f"utterance {n}: held for turn {self._turns}")
-        else:
-            self._start_turn(said, notes, speech_end_t)
 
     async def _run_instant(self, text: str) -> dict | None:
         """Ask LiveAgent to run `text` as an instant command; its result comes back through
@@ -380,6 +372,11 @@ class TranscriptLiveBackend:
             self._instant.pop(call_id, None)
 
     # ----------------------------------------------------------------- turns
+    def _next_turn(self) -> None:
+        """Start one turn with everything held, unless a turn or an instant command still runs."""
+        if (self._held or self._held_notes) and self._turn is None and not self._instant and not self.closed:
+            self._start_turn(*self._take_held(), None)
+
     def _start_turn(self, said: str, notes: Sequence[str], speech_end_t: float | None) -> None:
         notes = [*self._ran, *notes]
         self._ran = []
@@ -418,8 +415,7 @@ class TranscriptLiveBackend:
                 self._no_turn.set()
                 self._turn_calls.clear()
             self.q.put_nowait(LiveEvent("turn_complete"))
-        if (self._held or self._held_notes) and not self.closed:  # one turn carries everything said meanwhile
-            self._start_turn(*self._take_held(), None)
+        self._next_turn()
 
 
 def ms_since(t: float) -> int:
