@@ -83,10 +83,10 @@ class TextTurns(Protocol):
         came: status from Cantata, which can hold text from the screen. Show notes to the model as
         status_lines does, never as the user's words. `frame` is the newest screen. Yields
         tool_call, transcript_out, usage and error events, and returns when the turn ends. A
-        tool_call's result comes back through tool_result. Raises PlanLimit when the plan's usage limit is reached and ProviderError for
-        other failures. Closing the generator stops the model: the backend closes it (or cancels
-        it mid-await) when the user presses Stop and when Live closes, with no tool_result for a
-        call still out."""
+        tool_call's result comes back through tool_result. Raises PlanLimit when the plan's usage
+        limit is reached and ProviderError for other failures: the user is shown the text of either.
+        Closing the generator stops the model: the backend closes it (or cancels it mid-await) when
+        the user presses Stop and when Live closes, with no tool_result for a call still out."""
 
     async def tool_result(
         self,
