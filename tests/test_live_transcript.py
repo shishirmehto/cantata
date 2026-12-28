@@ -1053,6 +1053,34 @@ def test_a_command_during_which_a_turn_started_and_ended_runs_once():
     assert asyncio.run(run()) == ([""], [["the delegated task finished"]], ["press return"])
 
 
+def test_a_note_that_comes_while_an_instant_command_runs_waits_for_it():
+    async def run():
+        s, client = mac_session()
+        turns = FakeTurns([])
+        agent = await live(s, turns, ScriptedSTT("next tab"))
+        handle, picked_up, go = agent._on_event, asyncio.Event(), asyncio.Event()
+
+        async def on_event(ev):
+            if ev.kind == "instant":
+                picked_up.set()
+                await go.wait()
+            await handle(ev)
+
+        agent._on_event = on_event
+        await speak(agent.backend, CHUNKS)
+        await picked_up.wait()
+        await agent.backend.send_text("[Cantata note] the delegated task finished")
+        await asyncio.sleep(0.05)
+        while_it_ran = list(turns.texts)
+        go.set()
+        await until(lambda: turns.texts)
+        await agent.close()
+        return while_it_ran, client.lines, turns.notes
+
+    ran = "Cantata ran press directly for the user: press control+tab (ok)"
+    assert asyncio.run(run()) == ([], ["press control+tab"], [[ran, "the delegated task finished"]])
+
+
 # ------------------------------------------------------------------ Stop
 
 
