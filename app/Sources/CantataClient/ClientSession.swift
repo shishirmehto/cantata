@@ -429,10 +429,14 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+    /// While Live runs, this only changes whose voice it acts on, so input the
+    /// user stopped stays stopped.
+    public func startLive(provider: String? = nil, onlyMyVoice: Bool? = nil) {
+        if live == nil {
+            stopped = false
+            tap?.resetKillSwitch()
+        }
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive, onlyMyVoice: onlyMyVoice))
     }
 
     public func stopLive() {
@@ -680,6 +684,7 @@ public final class ClientSession {
             if let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true { voice.flush() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.ignored == true { overlay?.model.hint("Ignored: that didn't sound like you") }
                 events.liveActivity(a)
             }
         case EventType.clockReport:

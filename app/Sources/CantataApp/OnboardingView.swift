@@ -450,7 +450,7 @@ struct OnboardingView: View {
                 } else {
                     TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)
-                        .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
+                        .modifier(AppliesModel(state: state))  // as in Settings: a running brain picks it up
                 }
             }
             .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")

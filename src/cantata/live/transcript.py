@@ -53,6 +53,7 @@ from ..types import Frame, Message, ToolSpec
 from .agent import REF, STOPPED
 from .base import LiveEvent, Usage, log
 from .speech import RATE, Dropped, Segmenter, Started, Utterance
+from .voiceprint import VoiceGate
 
 TRANSCRIPT_PREAMBLE = (
     "You are running inside Cantata as its Live mode. Each user message carries what the user said, "
@@ -142,6 +143,7 @@ class TranscriptLiveBackend:
         self.result_frames = not self.looks  # each tool result goes back with the screen, unless a look fetches it
         self.stt = stt
         self.segmenter = Segmenter(max(silence_ms, MIN_SILENCE_MS) / 1000)
+        self.voice_gate: VoiceGate | None = None  # Only my voice: set while it is on
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self.frame: Frame | None = None
         self.closed = False
@@ -332,6 +334,7 @@ class TranscriptLiveBackend:
         n, u = heard.n, heard.utterance
         if self._stale(heard):
             return
+        mine = self.voice_gate.check(u.pcm16) if self.voice_gate else None  # runs beside the transcription
         text = clean_transcript(await self.stt.transcribe(u.pcm16, RATE))
         if self._stale(heard):
             return
@@ -343,6 +346,11 @@ class TranscriptLiveBackend:
             log(f"utterance {n}: stop")
             self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))
             self.q.put_nowait(LiveEvent("stop"))
+            return
+        if mine is not None and not await mine:  # after stop, which works for everyone
+            self.q.put_nowait(LiveEvent("activity", name="ignored"))
+            return
+        if self._stale(heard):
             return
         text, _ = app_names.fix(text)
         self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))

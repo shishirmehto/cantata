@@ -1,6 +1,7 @@
 import CoreGraphics
 import Testing
 @testable import CantataClient
+@testable import CantataCore
 
 /// What the Cue shows when the brain's label changes. The brain calls its rest
 /// state "Listening" even while the microphone is closed (docs/statecharts/cue).
@@ -158,5 +159,96 @@ import Testing
         m.microphoneOpen = false
         m.showBrainLabel()  // endLive
         #expect(m.state == .error)
+    }
+
+    // Only my voice: what Live heard did not sound like the user.
+
+    func activity(_ data: JSONValue) -> Envelope { Envelope(type: EventType.liveActivity, ts: 0, data: data) }
+
+    @Test func ignoredSpeechShowsAQuietHintWhereYourWordsAppear() throws {
+        let overlay = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: overlay)
+        let m = overlay.model
+        m.microphoneOpen = true
+        m.setLabel("Listening")
+        m.transcript("scroll down")
+        s.handle(activity(["who": "user", "active": false, "ignored": true]))
+        let hint = try #require(m.bubble)
+        #expect(hint.text == "Ignored: that didn't sound like you")
+        #expect(m.state == .listening)  // never the red error
+        #expect(hint.opacity(at: hint.start + 2.9) == 1)
+        m.advance(pointer: .zero, now: hint.start + 4)
+        #expect(m.bubble == nil)
+    }
+
+    @Test func ordinaryActivityShowsNoHint() {
+        let overlay = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: overlay)
+        s.handle(activity(["who": "user", "active": false]))
+        s.handle(activity(["who": "user", "active": false, "ignored": false]))
+        #expect(overlay.model.bubble == nil)
+    }
+
+    @Test func aHintNeverCoversAnAnswer() {
+        let m = BuddyModel()
+        m.say("Found Jev. One result.")
+        m.hint("Ignored: that didn't sound like you")
+        #expect(m.bubble?.text == "Found Jev. One result.")
+    }
+
+    @Test func voiceOverHearsARunOfRejectionsOnce() {
+        let m = BuddyModel()
+        var said: [String] = []
+        m.announcer = Announcer()
+        m.announcer.post = { text, _ in said.append(text) }
+        m.hint("Ignored: that didn't sound like you")
+        m.hint("Ignored: that didn't sound like you")
+        m.announcer.last = 0  // past the throttle: still the same run
+        m.hint("Ignored: that didn't sound like you")
+        #expect(said == ["Ignored: that didn't sound like you"])
+        m.saidHint?.last -= 11  // quiet for a while, then someone talks again
+        m.hint("Ignored: that didn't sound like you")
+        #expect(said.count == 2)
+    }
+
+    /// The throttle dropped it, so the next one of the run is still said.
+    @Test func aThrottledHintIsSaidNextTime() {
+        let m = BuddyModel()
+        var said: [String] = []
+        m.announcer = Announcer()
+        m.announcer.post = { text, _ in said.append(text) }
+        m.announcer.announce("Cantata is Listening")
+        m.hint("Ignored")
+        #expect(said == ["Cantata is Listening"])
+        m.announcer.last = 0
+        m.hint("Ignored")
+        #expect(said == ["Cantata is Listening", "Ignored"])
+    }
+}
+
+/// live.start again while Live runs only changes whose voice counts.
+@Suite struct LiveStartTests {
+    @Test func changingTheVoiceKeepsAStopStopped() throws {
+        let s = ClientSession(config: SessionConfig())
+        var sent: [Envelope] = []
+        s.connection.sentTap = { sent.append($0) }
+        s.userStop()
+        s.startLive(provider: "claude-code-live", onlyMyVoice: false)
+        #expect(!s.stopped)  // turning Live on resumes input
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "claude-code-live:x"]))
+        s.userStop()
+        s.startLive(provider: "claude-code-live", onlyMyVoice: true)
+        #expect(s.stopped)
+        let starts = sent.filter { $0.type == EventType.liveStart }
+        #expect(starts.map { $0.data["only_my_voice"]?.bool } == [false, true])
+        #expect(starts.map { $0.data["provider"]?.string } == ["claude-code-live", "claude-code-live"])
+    }
+
+    @Test func aClientThatDoesNotKnowTheSettingLeavesItOut() throws {
+        let s = ClientSession(config: SessionConfig())
+        var sent: [Envelope] = []
+        s.connection.sentTap = { sent.append($0) }
+        s.startLive()
+        #expect(try #require(sent.first).data["only_my_voice"] == nil)
     }
 }

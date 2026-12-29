@@ -154,6 +154,19 @@ public enum LiveProviders {
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
     }
+
+    /// The Live model's name, and whether "Only my voice" can work with it:
+    /// only where the speech is transcribed on this Mac, before the model gets
+    /// it. Any other model gets the microphone itself and hears everyone.
+    public static func model(_ spec: String) -> (name: String, canTellVoices: Bool) {
+        switch spec.split(separator: ":").first?.lowercased() {
+        case "claude-code-live", "claude-live": return ("Claude on your plan", true)
+        case "gemini-live", "gemini": return ("Gemini", false)
+        case "openai-realtime", "realtime", "openai": return ("OpenAI Realtime", false)
+        case "chatgpt-live", "astra": return ("Astra on your ChatGPT plan", false)
+        default: return ("this model", false)
+        }
+    }
 }
 
 /// A speech model the brain can run on this Mac (src/cantata/audio/local_speech.py).
@@ -211,9 +224,13 @@ public struct LiveStart: Codable, Equatable, Sendable {
     /// Play the live model's voice. Spoken replies are opt-in: the brain sends
     /// no voice unless this is true.
     public var speak: Bool?
-    public init(provider: String? = nil, speak: Bool? = nil) {
+    /// Act only on speech that sounds like the voiceprint on this Mac. Sent
+    /// again while Live runs, live.start changes only this.
+    public var only_my_voice: Bool?
+    public init(provider: String? = nil, speak: Bool? = nil, onlyMyVoice: Bool? = nil) {
         self.provider = provider
         self.speak = speak
+        only_my_voice = onlyMyVoice
     }
 }
 
@@ -221,6 +238,9 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var on: Bool
     public var provider: String?
     public var fps: Double?
+    /// What is in force. Anything but true (absent from older brains): Live
+    /// acts on everyone's speech, whatever the client asked for.
+    public var only_my_voice: Bool?
     public var error: String?
 }
 
@@ -234,6 +254,8 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
+    /// What was just said did not sound like the enrolled voice: nothing was done.
+    public var ignored: Bool?
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {

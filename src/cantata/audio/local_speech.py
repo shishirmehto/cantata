@@ -215,10 +215,14 @@ def problem(spec: str) -> str | None:
 
 
 def installed(spec: str) -> bool:
+    return has_files(MODELS[spec])
+
+
+def has_files(model: LocalModel) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
-    folder = model_dir(spec)
+    folder = models_root() / model.folder
     return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in model.files.items()
     )
 
 
@@ -229,10 +233,19 @@ def install(
     copies: Iterable[Path] | None = None,
     http: httpx.Client | None = None,
 ) -> Path:
+    return fetch(MODELS[spec], progress, copies=copies, http=http)
+
+
+def fetch(
+    model: LocalModel,
+    progress: Callable[[float], None] = lambda _: None,
+    *,
+    copies: Iterable[Path] | None = None,
+    http: httpx.Client | None = None,
+) -> Path:
     """Copy or download the model. A file appears under its name only after
     its hash matched, so a stopped download never looks installed."""
-    model = MODELS[spec]
-    folder = model_dir(spec)
+    folder = models_root() / model.folder
     folder.mkdir(parents=True, exist_ok=True)
     total = sum(size for _, size, _ in model.files.values())
     done = 0
