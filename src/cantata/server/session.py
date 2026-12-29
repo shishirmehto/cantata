@@ -1051,6 +1051,29 @@ class Session:
         finally:
             self.acting = False
 
+    async def live_instant(self, text):
+        """Live heard `text`: run it as an instant command (instant.py), or None when it is not one.
+
+        The lines go through live_act, like a Live `act`. The pointer is never used: in Live,
+        request_pointer belongs to an earlier push to talk or typed request, so a spoken "click"
+        fails here and goes to the model instead of landing on an old point."""
+        from ..live.agent import act_failed
+
+        intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform)
+        if intent is None:
+            return None
+        done = []
+        try:
+            frame = self.ring.newest()
+            if frame is None:
+                raise instant.InstantError("No screen frame yet: Cantata needs Screen Recording to act.")
+            lines = instant.plan(intent, frame.width, frame.height, None)
+            done = await self.live_act(lines)
+            error = next((s for s in done if act_failed(s)), "" if done else "no result")
+        except ValueError as exc:  # InstantError, or a mode live_act refuses
+            error = str(exc)
+        return {"matched": True, "ok": not error, "kind": intent.kind, "done": done, "error": error}
+
     async def insert_answer(self, text):
         """Type an answer Cantata gave into the focused field: one `type`
         line through the same path as MCP act (safety gate, current mode,
@@ -1093,7 +1116,7 @@ class Session:
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:
-            self.live.cancel_tools()
+            self.live.stop()
         self.fresh_after = self.clock.now()
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
