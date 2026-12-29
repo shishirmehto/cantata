@@ -144,7 +144,9 @@ class App:
         self.setup()
 
     # What each app fills in.
-    def setup(self) -> None: ...
+    def setup(self) -> None:
+        """Its state at the start."""
+
     def items(self) -> list[Item]:
         raise NotImplementedError
 

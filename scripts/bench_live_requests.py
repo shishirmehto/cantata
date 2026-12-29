@@ -352,9 +352,9 @@ async def start(name: str, src: Path, args, folder: Path) -> asyncio.subprocess.
     env["PYTHONPATH"] = f"{src}{os.pathsep}{Path(__file__).resolve().parent}"
     argv = [sys.executable, __file__, "--side", "--folder", str(folder), "--model", args.model, "--stt", args.stt]
     argv += ["--ax-ms", str(args.ax_ms), "--timeout", str(args.timeout)] + (["--oracle"] if args.oracle else [])
-    log = open(folder / f"{name}.log".replace("/", "-"), "w")  # noqa: SIM115 - the child holds it
     pipe = asyncio.subprocess.PIPE
-    proc = await asyncio.create_subprocess_exec(*argv, stdin=pipe, stdout=pipe, stderr=log, env=env, limit=1 << 26)
+    with open(folder / f"{name}.log".replace("/", "-"), "w") as log:  # the child has its own handle
+        proc = await asyncio.create_subprocess_exec(*argv, stdin=pipe, stdout=pipe, stderr=log, env=env, limit=1 << 26)
     line = await proc.stdout.readline()
     if not line:
         raise SystemExit(f"{name} did not start: see {log.name}")

@@ -24,16 +24,21 @@ from test_live_transcript import ScriptedProvider, ScriptedSTT
 from cantata.live.transcript import ProviderTurns, TranscriptLiveBackend
 
 
-class Looks(base.Text):
+class Looks(TranscriptLiveBackend):
     """The transcript core with its own turns. The test is the model: each `act` call is one of its replies."""
 
+    hears, starts_to_speak, coughs, ends = (
+        base.Text.hears,
+        base.Text.starts_to_speak,
+        base.Text.coughs,
+        base.Text.ends,
+    )
+
     def __init__(self):
-        self.inbox, self.results = asyncio.Queue(), []
+        self.inbox, self.results, self.writing = asyncio.Queue(), [], False
         self.provider = ScriptedProvider("")
         self.provider.stream = self.reply
-        self.name = "claude-code-live:sonnet"
-        TranscriptLiveBackend.__init__(self, ProviderTurns(self.provider, name=self.name), ScriptedSTT())
-        self.writing = False
+        super().__init__(ProviderTurns(self.provider, name="claude-code-live:sonnet"), ScriptedSTT())
 
     async def reply(self, messages, **kw):
         if self.writing:

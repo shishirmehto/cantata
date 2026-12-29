@@ -704,7 +704,7 @@ class LiveAgent:
                 async with asyncio.timeout(CHECK_WAIT_S):
                     now = await self.resolver.table(frame)
             except TimeoutError:
-                pass
+                pass  # no answer: stale, as below
         listed = list(now.elements.values()) if now is not None else []
         if not listed or (el := found_again(el, then, listed)) is None:
             log("a target changed since it was found: looking again")
