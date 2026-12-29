@@ -57,7 +57,7 @@ public enum BrainLaunch {
         Provider(name: "Claude Code", vendor: "claude-code", keyAccount: nil, defaultModel: "default",
                  keyHint: "Opt-in: uses the Claude Code CLI you installed and signed in to yourself (claude, then /login), no API key"),
         Provider(name: autoName, vendor: "auto", keyAccount: nil, defaultModel: autoMembers,
-                 keyHint: "Uses every model you connected (Claude, OpenAI or your ChatGPT plan, Gemini) and picks one per task"),
+                 keyHint: "Picks one connected model per task: Claude through your own signed-in Claude Code CLI, your ChatGPT plan, OpenAI or Gemini"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -65,11 +65,21 @@ public enum BrainLaunch {
     /// "Auto": the brain routes each task among the connected models (providers/auto.py).
     public static let autoName = "Auto"
     /// The keys Auto can use. Saved ones are handed to the brain; it skips models without one.
-    public static let autoKeyAccounts = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+    /// Never the Anthropic key: Auto reaches Claude through the user's Claude Code, so it cannot bill that key.
+    public static let autoKeyAccounts = ["OPENAI_API_KEY", "GEMINI_API_KEY"]
     /// Auto's members, named in the spec so the brain routes only among the
     /// companies the disclosure names (Disclosure.autoCompanies), whatever
     /// a config file lists.
-    public static let autoMembers = "anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
+    public static let autoMembers = "claude-code:haiku,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
+    /// Auto's members before Claude Code replaced the Anthropic key.
+    static let formerAutoMembers = "anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
+
+    /// The model to use for one saved in the settings. Picking Auto saves its
+    /// members, so a Mac that picked it earlier moves to the current ones; a
+    /// list the user edited is kept.
+    public static func savedModel(_ model: String) -> String {
+        model == formerAutoMembers ? autoMembers : model
+    }
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }

@@ -7,6 +7,7 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
+from test_live_transcript import SAID, PauseSTT, ScriptedSTT, mac_session, speech, until
 
 from cantata.config import Config
 from cantata.live import make_backend
@@ -14,6 +15,7 @@ from cantata.live.agent import TOOLS
 from cantata.live.transcript import TranscriptLiveBackend
 from cantata.providers.base import ProviderError
 from cantata.providers.claude_code import ClaudeCodeProvider
+from cantata.server.session import HEADER
 from cantata.types import Frame
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Claude Code CLI is trusted on Windows yet")
@@ -52,6 +54,9 @@ while line := sys.stdin.readline():
     record(kind="task", text=text, images=images)
     reply = CFG["replies"][min(n, len(CFG["replies"]) - 1)]
     out(INIT)
+    if isinstance(reply, dict):  # a result the CLI refused, as it prints one
+        out({"type": "result", "subtype": "success", "is_error": True, **reply})
+        continue
     start = {"model": "claude-fake-1", "usage": {"input_tokens": 7}}
     out({"type": "stream_event", "event": {"type": "message_start", "message": start}})
     delta = {"type": "text_delta", "text": reply}
@@ -106,6 +111,54 @@ def test_both_names_build_a_transcript_backend_on_the_claude_code_planner(tmp_pa
     provider = backend.turns.provider
     assert isinstance(provider, ClaudeCodeProvider)
     assert (provider.model, provider.claude_bin) == ("claude-haiku-5-5", str(fake.path))
+
+
+async def in_the_app(fake: Fake, stt, pcm: bytes, tasks: int) -> tuple[list[str], list[str]]:
+    """Live as the app runs it: it starts Live by name with the default config and streams the microphone,
+    until the CLI got `tasks` requests. The lines the app was sent, and Cantata's messages to the user."""
+    s, client = mac_session()
+    s.cfg.claude_bin = str(fake.path)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("cantata.live.transcript.local_stt", lambda config: stt)
+        await s.receive(json.dumps({"type": "live.start", "data": {"provider": "claude-code-live:claude-haiku-5-5"}}))
+    for n, i in enumerate(range(0, len(pcm), 4800)):
+        await s.receive(HEADER.pack(2, s.clock.now(), n) + pcm[i : i + 4800])
+    await until(lambda: len(fake.records("task")) == tasks and s.live.backend._turn is None, 20)
+    await until(lambda: s.live.backend.q.empty())
+    await s.live_stop()
+    return client.lines, client.shown
+
+
+@posix_only
+def test_a_short_pause_does_not_split_a_request_in_the_app(tmp_path):
+    fake = Fake(tmp_path, "done")
+    pause = bytes(2 * int(0.45 * 24000))
+    pcm = pause + speech(0.6) + pause + speech(0.6) + pause + pause
+    lines, _ = asyncio.run(in_the_app(fake, PauseSTT(), pcm, 1))
+    assert lines == []  # not even the first half, "Next tab"
+    [task] = fake.records("task")
+    assert "Next tab but only if it is the docs one." in task["text"].splitlines()
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "result, shown",
+    [
+        (
+            "Not logged in · Please run /login",
+            "Claude Code is not signed in. Open Terminal, run `claude`, and sign in with /login, then try again.",
+        ),
+        (
+            "You've hit your session limit · resets 3pm (Europe/Paris)",
+            "Your Claude plan is at its usage limit. Claude Code says: You've hit your session limit · resets 3pm "
+            "(Europe/Paris). Ask again after it resets.",
+        ),
+    ],
+)
+def test_when_claude_code_refuses_the_app_shows_one_message_for_each_request(tmp_path, result, shown):
+    fake = Fake(tmp_path, {"result": result})
+    stt = ScriptedSTT("fill in the form", "fill in the form")
+    assert asyncio.run(in_the_app(fake, stt, SAID + SAID, 2))[1] == [shown] * 2
 
 
 def test_without_a_trusted_claude_live_does_not_start_and_says_how_to_install_it(monkeypatch):

@@ -354,7 +354,7 @@ struct OnboardingView: View {
                 .disabled(kind != .chatgpt && !state.chatgptSignIn.usable)
             OBChoiceCard(icon: "key.fill", title: "OpenAI key", line: "Your own API key, kept in the Keychain.",
                          footnote: dataLine("OpenAI"), selected: kind == .openai) { pick("OpenAI") }
-            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "Claude (Anthropic API key), OpenRouter or Gemini with your key, or Auto to use them all.",
+            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "Claude (Claude Code or an Anthropic key), OpenRouter, Gemini, or Auto to pick one per task.",
                          footnote: dataLine(otherName), selected: kind == .other) { pick(otherName) }
             OBChoiceCard(icon: "desktopcomputer", title: "Fully local", line: "Ollama on this Mac. No key, no cloud.",
                          footnote: dataLine("Local"), selected: kind == .local) { pick("Local") }
@@ -384,7 +384,7 @@ struct OnboardingView: View {
                         .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 if chosen.vendor == "auto" {
-                    Text(chosen.keyHint + ". Paste your Anthropic, OpenAI and Gemini keys in Settings > Models.")
+                    Text(chosen.keyHint + ". Paste OpenAI and Gemini keys in Settings > Models. Auto never uses an Anthropic key.")
                         .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 keyRow

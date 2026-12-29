@@ -1,10 +1,11 @@
-"""Claude via the user's own Claude Code (opt-in): plans through their `claude` CLI.
+"""Claude via the user's own Claude Code: plans through their `claude` CLI.
 
 `claude-code:` runs the Claude Code CLI the user installed and signed in to
 themselves, in headless print mode, so a Claude Pro or Max plan can plan for
-Cantata without an API key. It is off unless picked, and the API key stays
-the default: put both in `auto_members` (`claude-code:` first) and Auto
-falls back to the key whenever Claude Code fails before it writes.
+Cantata without an API key. It runs only when the user picks it or picks
+Auto, whose default Claude member is `claude-code:haiku`. `anthropic:` with an
+API key stays a separate provider; name both in `auto_members` and Auto falls
+back to the key whenever Claude Code fails before it writes.
 
 Terms. Anthropic's Claude Code legal page bars apps from offering Claude.ai
 login or routing requests through plan credentials on behalf of their users,
@@ -69,6 +70,7 @@ NOT_FOUND = (
     "or set claude_bin / CANTATA_CLAUDE_BIN to its absolute path."
 )
 _AUTH_WORDS = ("authenticat", "login", "log in", "oauth", "credential", "not signed in", "unauthorized", "401")
+_LIMIT_WORDS = ("hit your", "usage limit reached", "out of usage credits")  # the CLI's words, as of 2.1.358
 MAX_LINE = 16 * 1024 * 1024
 IDLE_S = 300.0  # an idle child is stopped after this long
 MAX_IDLE = 2  # idle children kept; the least recently used beyond this is stopped
@@ -155,6 +157,11 @@ def failure(text: str) -> ProviderError:
     low = text.lower()
     if any(w in low for w in _AUTH_WORDS):
         return ProviderError(f"Claude Code is not signed in. {SIGN_IN_HINT}")
+    if any(w in low for w in _LIMIT_WORDS):  # its words name the limit and when it resets
+        says = redact(text.strip())[:160].rstrip(".")
+        return PlanLimit(
+            f"Your Claude plan is at its usage limit. Claude Code says: {says}. Ask again after it resets."
+        )
     return ProviderError(f"Claude Code failed: {redact(text.strip())[:200] or 'no detail'}")
 
 
