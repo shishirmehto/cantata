@@ -437,6 +437,8 @@ class LiveAgent:
         elif ev.kind == "audio_out":
             if self.speak:
                 await s.emit_media(3, ev.audio)
+        elif ev.kind == "activity" and ev.name == "ignored":
+            await s.emit("live.activity", who="user", active=False, ignored=True)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})

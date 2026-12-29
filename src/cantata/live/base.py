@@ -64,6 +64,8 @@ class LiveEvent:
           instant command; answered through send_tool_result, never from a model) |
           stop (a transcript backend heard the user say only "stop"; never from a model)
 
+    activity: name "ignored" when Only my voice is on and what was said did not sound like the enrolled voice.
+
     error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
     failure the user should know about. Either text is shown to the user as Cantata's answer (say).
     """
@@ -97,6 +99,8 @@ class LiveBackend(Protocol):
 
     # Optional: drop_speech() -> None. The user pressed Stop: drop what was heard before it and
     # not yet acted on (transcript.py). LiveAgent.stop calls it when a backend has it.
+    # Optional: voice_gate, a voiceprint.VoiceGate or None. A backend that has it can act only on the enrolled voice.
+    # Without it the model hears the microphone itself, so Only my voice cannot apply (Session.live_listen).
 
 
 def log(msg: str) -> None:
