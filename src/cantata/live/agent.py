@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import ElementTable
+from ..elements import ElementTable, names_at, pressed, unchanged
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage, log
 from .resolve import Found, Resolver, describe
@@ -182,14 +182,6 @@ class Seen:
     # and the mode and command it was at then.
     brain: Any = None
     ran_at: tuple[str, int] | None = None
-
-
-def points(p: Command) -> list[tuple[int, int]]:
-    """Where a pointer line acts."""
-    if p.verb not in POINTER:
-        return []
-    a = p.args
-    return [(a["x1"], a["y1"]), (a["x2"], a["y2"])] if p.verb == "drag" else [(a["x"], a["y"])]
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -647,10 +639,13 @@ class LiveAgent:
             return self.refs.get(ref), f"unknown ref {ref}"
         if number:
             table = self.seen.elements if self.seen is not None else None
-            el = table.pressed(int(number[1:])) if table is not None else None
+            el = table.get(int(number[1:])) if table is not None else None
             if el is None:
                 return None, f"{number} is not in the list of this screen"
-            f = Found(el["x"] + el["w"] // 2, el["y"] + el["h"] // 2, describe(el), "list", 0.0, element=el)
+            if self._ran_t is not None and not await self._still_there(el, table):
+                return None, f"stale_target: {number} moved or changed since the screenshot"
+            at = pressed(el, table.elements.values())
+            f = Found(at["x"], at["y"], describe(el), "list", 0.0, element=at)
         elif self.seen is None:
             f = await self.resolver.find(desc)
         elif self.seen.elements is None or self.seen.elements.truncated:
@@ -661,16 +656,25 @@ class LiveAgent:
             self._ref(f)
         return f, f"could not find {desc!r} on screen"
 
-    def _at(self, x: int, y: int) -> Found | None:
-        """The target that was found at this point."""
-        near = [f for f in self.refs.values() if max(abs(f.x - x), abs(f.y - y)) <= RAW_TOLERANCE_PX]
-        return min(near, key=lambda f: abs(f.x - x) + abs(f.y - y), default=None)
+    async def _still_there(self, el: dict, table: ElementTable) -> bool:
+        """After a line of this screen ran: is `el` still what the model picked? No answer counts as no. The
+        first line does without: the executor compares the place with the screenshot, for every line."""
+        try:
+            async with asyncio.timeout(LIST_WAIT_S):
+                now = await self.resolver.table(self.seen.frame)
+        except TimeoutError:
+            now = None
+        same = now is not None and unchanged(el, table.elements.values(), now.elements.values())
+        if not same:
+            log("a target of the list changed after a line ran: looking again")
+        return same
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
-        """Replace @"target" / @tN / #N with coordinates. Returns (line, error)."""
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, list[dict]]:
+        """Replace @"target" / @tN / #N with coordinates. Returns (line, error, what a pointer line lands on)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
+        used: list[Found] = []
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -681,7 +685,8 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 f, why = await self._locate(m)
                 if f is None:
-                    return None, why
+                    return None, why, []
+                used.append(f)
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -689,22 +694,28 @@ class LiveAgent:
         frame = self.s.ring.newest()
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
-            return None, f"bad line {line!r}: {p.reason}"
+            return None, f"bad line {line!r}: {p.reason}", []
         if p is None:
-            return None, f"not a command: {line!r}"
-        if any(self._at(x, y) is None for x, y in points(p)):
-            return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
-        return resolved, None
-
-    async def _run_line(self, line: str) -> tuple[str, str | None]:
-        """Run one act line. Returns (its result, error when it could not even be tried)."""
-        resolved, err = await self._resolve_line(line)
-        if err:
-            return "", err
-        landed = [f.element for x, y in points(parse_line(resolved)) if (f := self._at(x, y)) and f.element]
-        known = {k: v for k, v in (("seen", self.seen), ("elements", landed)) if v}
-        out = await self.s.live_act([resolved], **known)
-        return (out[-1] if out else "no result"), None
+            return None, f"not a command: {line!r}", []
+        landed = []
+        if p.verb in POINTER:
+            pts = (
+                [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
+                if p.verb == "drag"
+                else [(p.args["x"], p.args["y"])]
+            )
+            for x, y in pts:
+                # A raw point is taken as the refs it is near, whichever of them it hits.
+                at = [f for f in used if (f.x, f.y) == (x, y)] or [
+                    f
+                    for f in self.refs.values()
+                    if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                ]
+                if not at:
+                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
+                if named := [f.element for f in at if f.element is not None]:
+                    landed.append(names_at(x, y, *named))
+        return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
@@ -714,9 +725,11 @@ class LiveAgent:
         done: list[str] = []
         async with self.act_lock:
             for line in lines[:MAX_LINES]:
-                status, err = await self._run_line(line.strip())
+                resolved, err, landed = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}
+                out = await self.s.live_act([resolved], landed, *([self.seen] if self.seen else []))
+                status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
                 if act_failed(status):

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, by_its_text, parse_element
+from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed
 from ..providers.base import Message
 from ..types import Frame
 
@@ -117,7 +117,7 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
-    element: dict | None = None  # as the safety gate reads it, when accessibility lists it
+    element: dict | None = None  # what accessibility lists there (elements.pressed); None: a grounding model found it
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -287,11 +287,11 @@ class Resolver:
         if not on_frame:
             return None
         on_frame.sort(key=lambda el: el["role"] not in ACTIONABLE)
-        elements = dict(enumerate(on_frame[:MAX_ELEMENTS], 1))
-        cut = len(on_frame) > len(elements)
+        elements = dict(enumerate(on_frame, 1))  # all of them: the model sees the first, a press may land on any
+        cut = len(on_frame) > MAX_ELEMENTS
         return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements, truncated=cut)
 
-    def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+    def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict]) -> Found:
         return Found(
             int(c["x"] + c["w"] / 2),
             int(c["y"] + c["h"] / 2),
@@ -300,7 +300,7 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
-            by_its_text(el) if (el := listed(c)) else None,
+            pressed(listed(c) or c, [el for e in cands if (el := listed(e))]),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -364,7 +364,7 @@ class Resolver:
             if m:
                 c, s = m
                 self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
+                return self._found(c, "ax", t0, s, cands)
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
@@ -373,7 +373,7 @@ class Resolver:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(c, "ax+choice", t0, 0.8, cands)
         return await self.ground(target)
 
     async def ground(self, target: str) -> Found | None:

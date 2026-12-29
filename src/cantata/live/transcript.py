@@ -47,7 +47,7 @@ from ..audio.stt import STT
 from ..audio.utterance import clean_transcript, is_stop
 from ..commands import VERBS, Command, coordinate_space, element_describe, parse_line
 from ..draw import DRAW_VERBS
-from ..elements import ElementTable, by_its_text
+from ..elements import ElementTable, names_at
 from ..providers.base import PlanLimit, Provider, ProviderError
 from ..types import Frame, Message, ToolSpec
 from .agent import REF, STOPPED
@@ -616,7 +616,7 @@ def by_name(call: str, elements: ElementTable | None) -> str:
 
     def named(m: re.Match) -> str:
         el = elements.get(int(m.group(4)[1:])) if elements is not None and m.group(4) else None
-        return f"{m.group(0)} ({element_describe(by_its_text(el))})" if el else m.group(0)
+        return f"{m.group(0)} ({element_describe(names_at(0, 0, el))})" if el else m.group(0)
 
     return REF.sub(named, call)
 

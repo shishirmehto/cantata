@@ -212,12 +212,70 @@ def test_a_press_is_judged_by_every_name_it_has(button, text, pick):
     assert len(client.asked) == 1 and client.lines == []
 
 
+ROW = {"role": "AXRow", "title": "Blue Rail", "x": 300, "y": 200, "w": 600, "h": 40}
+IN_ROW = {"role": "AXButton", "title": "Send", "x": 570, "y": 205, "w": 60, "h": 30}
+
+
 def test_opening_a_row_is_not_judged_by_the_text_in_it():
-    row = {"role": "AXRow", "title": "Blue Rail", "x": 300, "y": 200, "w": 600, "h": 40}
-    text = {"role": "AXStaticText", "value": "How we post your tickets", "x": 400, "y": 210, "w": 400, "h": 20}
-    client = Desktop([row, text])
+    text = {"role": "AXStaticText", "value": "How we send your tickets", "x": 400, "y": 210, "w": 400, "h": 20}
+    client = Desktop([ROW, text])
     asyncio.run(request(client, Writer("act: click #1\ndone")))
     assert client.asked == [] and client.lines == ["click 600 220"]
+
+
+@pytest.mark.parametrize(
+    "picked",
+    [ROW, {**ROW, "role": "AXCell"}, {**ROW, "role": "AXTextField"}, {**ROW, "role": "AXButton"}],
+    ids=["row", "cell", "field", "button"],
+)
+@pytest.mark.parametrize("line", ["click #1", 'click @"Blue Rail"'], ids=["number", "description"])
+def test_a_control_under_the_point_is_judged_whatever_was_picked(picked, line):
+    truncated = [{**MUTE, "x": 900, "y": 700}] * 150 if "@" in line else []  # then a description is looked up
+    client = Desktop([picked, IN_ROW, *truncated])
+    asyncio.run(request(client, Writer(f"act: {line}\ndone")))
+    assert len(client.asked) == 1 and client.lines == []
+
+
+MENU = {"role": "AXPopUpButton", "title": "Country", "x": 100, "y": 300, "w": 200, "h": 30}
+SAVE = {"role": "AXButton", "title": "Save", "x": 100, "y": 400, "w": 80, "h": 30}
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        [MENU],  # gone
+        [MENU, {**SAVE, "y": 440}],  # moved
+        [MENU, {**SAVE, "title": "Discard"}],  # another control, same place
+        [MENU, {**SAVE, "role": "AXLink"}],
+        [MENU, SAVE, {**SAVE, "title": "Close", "x": 90, "w": 100}],  # covered
+        None,  # the app does not answer
+    ],
+    ids=["gone", "moved", "renamed", "another role", "covered", "no answer"],
+)
+def test_a_later_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, after):
+    monkeypatch.setattr("cantata.live.agent.LIST_WAIT_S", 0.05)
+    client = Desktop([MENU, SAVE])
+
+    async def changes():
+        await until(lambda: client.lines == ["click 200 315"])
+        client.elements, client.names_s = after or [], 0 if after else 5
+
+    provider = Writer(["act: click #1\n", changes, "act: click #2\nact: press tab\ndone"], "done")
+    _, asked = asyncio.run(request(client, provider))
+    assert client.lines == ["click 200 315"]  # and nothing after it
+    assert "stale_target: #2 moved or changed" in asked[1]
+
+
+def test_a_later_pick_runs_when_only_a_value_changed_or_a_rounding():
+    client = Desktop([SEARCH, SAVE])
+
+    async def typed():
+        await until(lambda: len(client.lines) == 2)
+        client.elements = [SAVE, {**SEARCH, "value": "tea", "x": SEARCH["x"] + 1}]
+
+    provider = Writer(['act: click #1\nact: type "tea"\n', typed, "act: click #2\nact: click #1\ndone"])
+    asyncio.run(request(client, provider))
+    assert client.lines == ["click 1000 54", 'type "tea"', "click 140 415", "click 1000 54"]
 
 
 def test_one_malformed_element_does_not_hide_the_others():

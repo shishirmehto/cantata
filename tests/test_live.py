@@ -652,7 +652,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
         agent.last_act_t = None
         seen = []
 
-        async def live_act(lines):
+        async def live_act(lines, landed=()):
             seen.append(lines[0])
             if len(seen) == 1:
                 return [f"{lines[0]} (denied: risky element {name} (not confirmed))"]
@@ -678,7 +678,7 @@ def test_tool_act_does_not_stop_after_typing_those_words():
         agent.last_act_t = None
         seen = []
 
-        async def live_act(lines):
+        async def live_act(lines, landed=()):
             seen.append(lines[0])
             if lines[0].startswith("press"):
                 return [f"{lines[0]} (denied: risk 1.00 (not confirmed))"]

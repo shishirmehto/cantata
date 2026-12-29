@@ -303,7 +303,8 @@ def user_languages() -> list[str]:
         except ImportError:
             pass
     wanted.append(os.environ.get("LANG", ""))
-    return [code for tag in wanted if (code := tag.replace("_", "-").split("-")[0].split(".")[0].lower())]
+    codes = [tag.replace("_", "-").split("-")[0].split(".")[0].lower() for tag in wanted]
+    return [code for code in codes if code not in ("", "c", "posix")]  # LANG=C.UTF-8 names no language
 
 
 def language(supported: tuple[str, ...]) -> str:

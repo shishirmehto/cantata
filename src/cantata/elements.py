@@ -19,9 +19,9 @@ import asyncio
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
-from .commands import element_name, element_names, element_role, quote
+from .commands import element_dialog, element_name, element_names, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -84,25 +84,6 @@ class ElementTable:
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
-
-    def pressed(self, n: int) -> dict | None:
-        """Element n by every name that a press on its centre has: a control also goes by the text shown
-        there, and a text or picture by the control it is part of."""
-        el = self.elements.get(n)
-        if el is None or el["role"] in SURFACES:
-            return el
-        x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
-        there = [
-            e
-            for e in self.elements.values()
-            if e is not el and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]
-        ]
-        around = [e for e in there if e["role"] in ACTIONABLE - SURFACES]
-        parts = [e for e in there if e["role"] in ("AXStaticText", "AXImage")]
-        if around and el["role"] not in ACTIONABLE:
-            parts.append(min(around, key=lambda e: e["w"] * e["h"]))
-        names = [name for e in (el, *parts) for name in (e.get("label"), *element_names(by_its_text(e))) if name]
-        return {**el, "label": " ".join(dict.fromkeys(names))} if names else el
 
     def __len__(self) -> int:
         return len(self.elements)
@@ -169,10 +150,47 @@ def parse_element(e: Any, width: int, height: int) -> dict | None:
     return el
 
 
-def by_its_text(el: dict) -> dict:
-    """A piece of text goes by what it says."""
-    text = el.get("value") if el["role"] == "AXStaticText" and not el.get("title") else None
-    return {**el, "title": text} if text else el
+def names_at(x: int, y: int, *found: dict) -> dict:
+    """What a line at x y lands on, for the safety gate: the role of the first element and every name that
+    any of them goes by. A piece of text goes by what it says. Only the point counts, so an element with a
+    malformed box keeps its name."""
+    clean = [{k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))} for e in found]
+    for el in clean:
+        if el.get("role") == "AXStaticText" and "value" in el:
+            el.setdefault("title", el["value"])
+    first, *rest = clean
+    if more := [name for el in rest for name in element_names(el)]:
+        first["label"] = " ".join(dict.fromkeys(filter(None, [first.get("label"), *more])))
+    if dialog := next(filter(None, map(element_dialog, clean)), ""):
+        first["dialog"] = dialog
+    return {"role": "", **first, "x": x, "y": y, "w": 1, "h": 1}
+
+
+def pressed(el: dict, listed: Iterable[dict]) -> dict:
+    """What a press on the centre of `el` lands on, by every name the app lists there: each control under
+    the point, whatever was picked, and the text shown there. The text in a row or a field does not count:
+    a mail about sending is not a Send button."""
+    x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+    under = [e for e in listed if e != el and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]]
+    parts = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
+    if el.get("role") not in SURFACES:
+        parts += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
+    return names_at(x, y, el, *parts)
+
+
+def unchanged(el: dict, then: Iterable[dict], now: Iterable[dict]) -> bool:
+    """Is `el`, listed among `then`, still there `now`, with the same role, names and frame (within a pixel,
+    as the client's ElementCheck), and does a press on it land on the same things?"""
+
+    def lands(listed: Iterable[dict]) -> dict:
+        return {k: v for k, v in pressed(el, listed).items() if k != "value"}  # typing changes a value
+
+    def same(e: dict) -> bool:
+        kept = (k for k in {*e, *el} - {"x", "y", "w", "h", "enabled"} if k != "value" or el["role"] == "AXStaticText")
+        return all(e.get(k) == el.get(k) for k in kept) and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))
+
+    twin = next((e for e in now if same(e)), None)
+    return twin is not None and lands(then) == lands(e for e in now if e is not twin)
 
 
 def parse_table(data: dict) -> ElementTable:

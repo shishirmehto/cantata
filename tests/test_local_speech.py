@@ -214,3 +214,12 @@ def test_live_listens_with_a_fast_model_whatever_the_talk_keys_use(
     model, why = local_speech.for_live(talk_keys, language)
     assert model == live
     assert slow in why and bool(why) == bool(slow)
+
+
+@pytest.mark.parametrize("lang", ["C.UTF-8", "C", "POSIX", ""])
+def test_a_machine_without_a_language_listens_in_english(monkeypatch, lang):
+    monkeypatch.setattr(local_speech.sys, "platform", "linux")
+    monkeypatch.delenv("CANTATA_SPEECH_LANGUAGE", raising=False)
+    monkeypatch.setenv("LANG", lang)
+    monkeypatch.setattr(local_speech, "problem", lambda m: None)
+    assert local_speech.for_live("whisper:turbo") == ("parakeet:v3", "")
