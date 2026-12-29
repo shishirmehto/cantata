@@ -550,13 +550,21 @@ def test_a_job_handed_to_the_planner_is_over(monkeypatch, backend):
     [
         ((Says("Which Lena?"), ENDS), (Says("The first one or the second?"), ENDS)),
         ((Says("Which Lena?"), ENDS), (ENDS,)),  # it lets the user think
+        ((Says("Which Lena?"), ENDS), (Says(" "), ENDS)),
+        ((OPEN_NOTE, Says("Which Lena?"), ENDS), (OPEN_NOTE, Says("And what should I write?"), ENDS)),
         ((Says("Which Lena?"), Says(" There are two."), ENDS), (Says("レナさんはどちらですか？"), ENDS)),
         ((CUT,), (CUT,)),
     ],
-    ids=["asks", "says nothing more", "asks, then says more", "cut short"],
+    ids=["asks", "says nothing more", "says a blank", "acts and asks", "asks, then says more", "cut short"],
 )
 def test_until_the_model_answers_or_acts_the_user_still_talks_about_the_same_request(first, second, backend):
     steps = ["send it to Lena", *first, "hm, let me see", *second, "the second one", RETURN]
+    assert len(live(*steps, backend=backend, focus=NOTE).asked) == 1
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_send_with_a_yes_is_finished_even_when_the_model_asks_what_is_next(backend):
+    steps = ["send it to Lena", RETURN, Says("Sent. Anything else?"), ENDS, "start a new line", RETURN]
     assert len(live(*steps, backend=backend, focus=NOTE).asked) == 1
 
 
