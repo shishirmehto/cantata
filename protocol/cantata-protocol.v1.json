@@ -275,9 +275,10 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "provider": {"type": ["string", "null"]},
-        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."}
+        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."},
+        "only_my_voice": {"type": ["boolean", "null"], "description": "Act only on speech that sounds like the voiceprint on this Mac (cantata voiceprint enroll). Anything but true: act on everyone's. Without a voiceprint the brain refuses Live. A live.start while Live runs changes only this, and live.state answers it."}
       },
-      "examples": [{}, {"provider": "gemini-live", "speak": true}]
+      "examples": [{}, {"provider": "gemini-live", "speak": true}, {"provider": "claude-code-live", "only_my_voice": true}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
@@ -455,9 +456,10 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
+        "only_my_voice": {"type": "boolean", "description": "Whether Live acts only on the enrolled voice now. False although the client asked for it: this Live model gets the microphone itself, so it hears everyone. Absent (an older brain): everyone."},
         "error": {"type": "string"}
       },
-      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
+      "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}, {"on": true, "provider": "claude-code-live:default", "fps": 4, "audio_rate": 24000, "only_my_voice": true}]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
@@ -468,8 +470,9 @@
     "LiveActivity": {
       "x-events": ["live.activity"], "x-direction": "brain-to-client", "x-swift": "LiveActivity",
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
-      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
-      "examples": [{"who": "agent", "active": false, "interrupted": true}]
+      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"},
+        "ignored": {"type": "boolean", "description": "Only my voice is on, and what was just said did not sound like the enrolled voice, so Cantata did nothing about it. Its words are not sent. Show a short hint. A spoken stop is never ignored."}},
+      "examples": [{"who": "agent", "active": false, "interrupted": true}, {"who": "user", "active": false, "ignored": true}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
