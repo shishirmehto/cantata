@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed
+from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed, smallest_control
 from ..providers.base import Message
 from ..types import Frame
 
@@ -308,7 +308,7 @@ class Resolver:
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
-            pressed(el or {**c, "x": x, "y": y, "w": 1, "h": 1}, then),
+            pressed(el or c, then, x, y),
             score,
             c.get("role", ""),
             (el, then),
@@ -398,14 +398,24 @@ class Resolver:
             except Exception:
                 pt = None
             if pt:
+                if cands:  # the model may have taken seconds
+                    cands = await self.ax_query() or cands
                 self.stats["grounder"] += 1
-                spot = {"role": "", "title": target, "x": pt[0], "y": pt[1], "w": 1, "h": 1}
+                there = self._listed(cands)
+                spot = smallest_control(*pt, there) or {
+                    "role": "",
+                    "title": target,
+                    "x": pt[0],
+                    "y": pt[1],
+                    "w": 1,
+                    "h": 1,
+                }
                 return Found(
                     *pt,
                     target,
                     f"grounder:{self.grounder.name}",
                     (time.perf_counter() - t0) * 1000,
-                    pressed(spot, self._listed(cands)),
+                    pressed(spot, there, *pt, words=target),
                     0.7,
                 )
         self.stats["miss"] += 1

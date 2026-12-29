@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import ElementTable, pressed, unchanged
+from ..elements import ElementTable, centre, pressed, unchanged
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage, log
 from .resolve import Found, Resolver, describe
@@ -648,7 +648,7 @@ class LiveAgent:
                 return None, f"{number} is not in the list of this screen"
             if self._ran_t is not None and not await self._still_there(el, list(table.elements.values()), LIST_WAIT_S):
                 return None, f"stale_target: {number} moved or changed"
-            at = pressed(el, table.elements.values())
+            at = pressed(el, table.elements.values(), *centre(el))
             f = Found(at["x"], at["y"], describe(el), "list", 0.0, at, then=(el, list(table.elements.values())))
         elif self.seen is None:
             f = await self.resolver.find(desc)
