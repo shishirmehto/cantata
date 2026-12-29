@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
-from .commands import element_dialog, element_name, element_names, element_role, quote
+from .commands import element_name, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -125,20 +125,13 @@ class ElementTable:
         return "; ".join(parts)
 
 
-def names_at(x: int, y: int, *found: dict) -> dict:
-    """What a line at x y lands on, for the safety gate: the role of the first element and every name that
-    any of them goes by. A piece of text goes by what it says. Only the point counts, so an element with a
-    malformed box keeps its name."""
-    clean = [{k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))} for e in found]
-    for el in clean:
-        if el.get("role") == "AXStaticText" and "value" in el:
-            el.setdefault("title", el["value"])
-    first, *rest = clean
-    if more := [name for el in rest for name in element_names(el)]:
-        first["label"] = " ".join(dict.fromkeys(filter(None, [first.get("label"), *more])))
-    if dialog := next(filter(None, map(element_dialog, clean)), ""):
-        first["dialog"] = dialog
-    return {"role": "", **first, "x": x, "y": y, "w": 1, "h": 1}
+def names_at(x: int, y: int, e: dict) -> dict:
+    """The element a line at x y lands on, for the safety gate: its role and every text it goes by. A piece of
+    text goes by what it says. Only the point counts, so an element with a malformed box keeps its name."""
+    el = {k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))}
+    if el.get("role") == "AXStaticText" and "value" in el:
+        el.setdefault("title", el["value"])
+    return {"role": "", **el, "x": x, "y": y, "w": 1, "h": 1}
 
 
 def parse_table(data: dict) -> ElementTable:

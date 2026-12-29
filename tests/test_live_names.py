@@ -105,7 +105,16 @@ class Astra(AstraLiveBackend):
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra}
 
 
-def live(*calls, backend="gemini", approve=False):
+class Grounder:
+    """A model that finds on the screenshot what accessibility does not list."""
+
+    name = "eyes"
+
+    async def locate(self, target, frame):
+        return 640, 700
+
+
+def live(*calls, backend="gemini", approve=False, listed=True):
     """The model makes these tool calls, one after the other: (their results, the app)."""
 
     async def run():
@@ -114,7 +123,8 @@ def live(*calls, backend="gemini", approve=False):
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
-        s.live = agent = LiveAgent(s, model, Resolver(s.ax_query, None, s.ring.newest), None)
+        resolver = Resolver(s.ax_query, None, s.ring.newest) if listed else Resolver(None, Grounder(), s.ring.newest)
+        s.live = agent = LiveAgent(s, model, resolver, None)
         await agent.start()
         for n, (name, args) in enumerate(calls, 1):
             await model.calls(name, args)
@@ -148,6 +158,24 @@ def test_a_click_on_a_find_ref_asks_by_the_name_that_was_found(backend):
     [found, result], client = live(("find", {"target": "Send button"}), act("click @t1"), backend=backend)
     assert found["ref"] == "t1" and not result["ok"]
     assert len(client.asked) == 1 and client.lines == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name, asked", [("Send", 1), ("Delete button", 1), ("speaker button", 0)])
+def test_what_only_the_grounding_model_finds_goes_by_what_was_asked_for(name, asked, backend):
+    described = [act(f'click @"{name}"')]
+    by_ref = [("find", {"target": name}), act("click @t1")]
+    for calls in (described, by_ref):
+        results, client = live(*calls, backend=backend, listed=False)
+        assert len(client.asked) == asked and results[-1]["ok"] == (not asked)
+        assert client.lines == ([] if asked else ["click 640 700"])
+
+
+def test_a_raw_point_between_two_refs_is_refused():
+    finds = [("find", {"target": "Send"}), ("find", {"target": "Underline"})]
+    [*_, result], client = live(*finds, act("click 230 120"))
+    assert not result["ok"] and 'use @"description"' in result["error"]
+    assert client.asked == [] and client.lines == []
 
 
 def test_a_text_models_click_asks_by_name_too():

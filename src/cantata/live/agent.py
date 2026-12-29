@@ -596,16 +596,16 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                # A raw point is taken as the refs it is near, whichever of them it hits.
                 at = [f for f in used if (f.x, f.y) == (x, y)] or [
                     f
                     for f in self.refs.values()
                     if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
                 ]
-                if not at:
+                # What only the grounding model found goes by what it was asked for.
+                named = [names_at(x, y, f.element or {"title": f.label}) for f in at]
+                if not named or any(el != named[0] for el in named):  # a raw point near none, or between two
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
-                if named := [f.element for f in at if f.element is not None]:
-                    landed.append(names_at(x, y, *named))
+                landed.append(named[0])
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
