@@ -1,7 +1,7 @@
 """Return in Live, for a model that picks from the list of the screen and writes several lines in one reply.
 
-The app reports keyboard focus over a second after a click, so a quick Return goes by the field that was clicked. It
-must still ask wherever it asks when each line waits for that report (test_live_return.py)."""
+The app reports keyboard focus over a second after a click. A Return in a search field that was just clicked does not
+wait for that. Every other one does, and asks wherever it asks when each line waits (test_live_return.py)."""
 
 import asyncio
 import re
@@ -12,6 +12,7 @@ from test_live_return import (
     COUGHS,
     ENDS,
     HARMLESS,
+    MESSAGE,
     NOTE,
     SCREEN,
     SEARCH,
@@ -82,15 +83,33 @@ def test_a_search_in_one_reply_runs_before_the_app_reports_focus(no_report, said
     assert app.asked == [] and app.lines == ["click 250 25", 'type "Lisbon trams"', "press enter"]
 
 
-def test_send_it_to_lena_in_one_reply_asks_once(no_report):
+@pytest.mark.parametrize("said", ["send it to Lena", "start a new line"])
+def test_a_quick_return_in_any_other_field_waits_for_the_report_and_asks_without_one(no_report, said):
+    app = live(said, SEND, backend="looks", approve=False)
+    assert app.asked == [UNKNOWN] and app.lines == ["click 400 620", 'type "See you at five"']
+
+
+def test_send_it_to_lena_in_one_reply_asks_once():
     app = live("send it to Lena", SEND, backend="looks")
     assert app.asked == ['press enter (textarea "Note", to send, delete, pay or sign in)']
     assert app.lines == ["click 400 620", 'type "See you at five"', "press enter"]
 
 
-def test_a_quick_return_in_a_message_field_asks_whatever_was_said(no_report):
-    app = live("tell her hi", acts('click @"Message"', 'type "hi"', "press enter"), backend="looks", approve=False)
-    assert app.asked == ['press enter (textarea "Message")'] and app.lines == ["click 400 720", 'type "hi"']
+class Stuck(base.Mac):
+    """A click does not move keyboard focus."""
+
+    async def send(self, msg):
+        focus = self.focus
+        await super().send(msg)
+        self.focus = focus
+
+
+@pytest.mark.parametrize("backend", ["looks", "text"])
+@pytest.mark.parametrize("lines", [SEND, LOOK_UP], ids=["a note", "a search"])
+def test_a_quick_return_asks_when_the_click_left_focus_in_a_message_field(monkeypatch, lines, backend):
+    monkeypatch.setattr(base, "Mac", Stuck)
+    app = live("look up Lisbon trams", lines, backend=backend, focus=MESSAGE, approve=False)
+    assert app.asked == ['press enter (textarea "Message")'] and len(app.lines) == 2
 
 
 def at_the_centre_of(e, **names):

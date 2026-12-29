@@ -63,12 +63,6 @@ def returns(cmd: Command) -> bool:
     return "return" in cmd.args.get("keys", ()) or cmd.args.get("key") == "return"
 
 
-def as_reported(field: dict) -> dict:
-    """A field from the app's list, named as the app reports the focused one: by one name."""
-    name = next((field[k] for k in (*OWN_NAMES, "help", "ancestor") if field.get(k)), "")
-    return {"role": field["role"], "title": name, "dialog": field.get("dialog", "")}
-
-
 def why(cmd: Command, focus: dict, asked: Asked) -> str:
     """Why `cmd`, which types or presses Return or Space, asks before it reaches `focus`, or ""."""
     if not returns(cmd) and focus["role"] in TEXT_ROLES:

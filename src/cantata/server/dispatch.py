@@ -11,9 +11,18 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain, moves_focus
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    element_name,
+    parse_line,
+)
 from ..elements import CONTENT, ElementTable, _clean_text
-from ..live.asked import as_reported, is_search, returns, why
+from ..live.asked import is_search, returns, why
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, is_focus_key, presses_focus
 
 
@@ -347,7 +356,7 @@ class SessionBrain(Brain):
 
     FOCUS_WAIT_S = FOCUS_REPORT_LAG_S + 1.5  # the client resends its state at least once a second
 
-    def client_focus(self):
+    def client_focus(self, fresh=True):
         """The focused element of the target app (the frontmost app without
         one) from the client's last client.state `ax_focus`: {role, title,
         context?}, where context is the title and text of the dialog around
@@ -359,15 +368,15 @@ class SessionBrain(Brain):
         stale however recently it arrived (a slow read reports old focus).
         A report without `after_cmd` counts only before any line moved focus.
         Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-        that line ran."""
+        that line ran. `fresh` False: the last report, whatever ran since."""
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
+        if fresh and getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
             return None
         f = s.state.get("ax_focus")
         if not isinstance(f, dict):
             return None
         after = _cmd_serial(f.get("after_cmd"))
-        if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
+        if fresh and (after < getattr(s, "focus_moved_serial", 0) or after > s.serial):
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
             return None
@@ -483,23 +492,29 @@ class SessionBrain(Brain):
         there = [e for e in self.landed if e["role"] not in PASSIVE]
         return len(there) == 1 and cmd.args.get("button", "left") == "left"
 
+    async def _searches(self, focus):
+        """Whether `focus` is a field for searches on the current screen."""
+        s = self.executor.s
+        listed = await s.ax_query() if "ax.query" in s.capabilities else None
+        return is_search({**focus, "title": element_name(focus) or None}, listed or ())
+
+    async def _returns_to_search(self, cmd, asked):
+        """Whether a Return may run before the app reports focus, which takes over a second: an earlier line clicked
+        a search field. Should the click not have moved focus, it is where the app last saw it: no question there."""
+        last = self.client_focus(fresh=False)
+        if last and why(cmd, last, asked) and not await self._searches(last):
+            return False
+        return await self._searches(self._focus)
+
     async def _live_reason(self, cmd, asked):
-        """Why a Live line that commits asks (live/asked.py), or "". It goes by the focus the app reports and, as
-        `_focused` does, by the field an earlier line clicked: a report comes over a second after the click."""
+        """Why a Live line that commits asks (live/asked.py), or ""."""
         if not presses_focus(cmd):
             return ""
-        focused = [f for f in (self.client_focus(), self.field and as_reported(self.field)) if f]
-        if not focused:
+        focus = self.client_focus() or self.field
+        if focus is None:
             return UNKNOWN_FOCUS
-        s, listed = self.executor.s, None
-        for focus in focused:
-            if not (reason := why(cmd, focus, asked)):
-                continue
-            if listed is None:
-                listed = (await s.ax_query() if "ax.query" in s.capabilities else None) or ()
-            if not is_search(focus, listed):
-                return reason
-        return ""
+        reason = why(cmd, focus, asked)
+        return "" if reason and await self._searches(focus) else reason
 
     async def raw(self, lines, landed=(), asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
@@ -523,6 +538,8 @@ class SessionBrain(Brain):
             self.gate.live_reason = lambda cmd: self._live_reason(cmd, asked)
         try:
             for i, cmd in enumerate(commands, 1):
+                if asked is not None and self._focus and returns(cmd) and not await self._returns_to_search(cmd, asked):
+                    self._focus = None  # wait for the app's report
                 t = self.clock.now()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
