@@ -18,8 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from ..commands import POINTER, Command, parse_line
-from ..elements import ElementStore, ElementTable
+from ..commands import POINTER, Command, element_dialog, element_names, parse_line
+from ..elements import ACTIONABLE, ElementStore, ElementTable, names_at
 from ..providers.base import Message
 from ..types import Frame
 
@@ -115,9 +115,9 @@ class Found:
     label: str
     via: str  # "ax" | "grounder:<name>"
     ms: float
+    element: dict  # what is there, for the safety gate (elements.names_at)
     score: float = 1.0
     role: str = ""
-    element: dict | None = None  # what accessibility lists there; None when a grounding model found it
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -125,6 +125,23 @@ class Found:
 
 def candidate_text(c: dict) -> str:
     return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
+
+
+def grounded(target: str, x: int, y: int, cands: list[dict]) -> dict:
+    """What a grounding model's point lands on, for the safety gate: it goes by the words the model was given
+    and by the names of every control that accessibility lists there."""
+    el = names_at(x, y, {"title": target})
+    names = []
+    for c in cands:
+        box = [c.get(k) for k in ("x", "y", "w", "h")]
+        if c.get("role") not in ACTIONABLE or not all(isinstance(v, (int, float)) for v in box):
+            continue
+        if box[0] <= x < box[0] + box[2] and box[1] <= y < box[1] + box[3]:
+            under = names_at(x, y, c)
+            names += element_names(under)
+            if dialog := element_dialog(under):
+                el["dialog"] = dialog
+    return {**el, "label": " ".join(names)}
 
 
 def describe(c: dict) -> str:
@@ -272,15 +289,16 @@ class Resolver:
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+        x, y = int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            x,
+            y,
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
+            names_at(x, y, c),
             score,
             c.get("role", ""),
-            c,
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -363,7 +381,12 @@ class Resolver:
             if pt:
                 self.stats["grounder"] += 1
                 return Found(
-                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                    *pt,
+                    target,
+                    f"grounder:{self.grounder.name}",
+                    (time.perf_counter() - t0) * 1000,
+                    grounded(target, *pt, cands or []),
+                    0.7,
                 )
         self.stats["miss"] += 1
         return None

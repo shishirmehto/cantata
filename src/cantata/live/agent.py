@@ -28,7 +28,6 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import names_at
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -114,7 +113,6 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Guide's `point` (it shows a place, never acts), whose target is only the
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
-RAW_TOLERANCE_PX = 16
 STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
 MAX_LINES = 12  # an act or draw call runs at most this many lines; the result names the rest
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
@@ -596,16 +594,10 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                at = [f for f in used if (f.x, f.y) == (x, y)] or [
-                    f
-                    for f in self.refs.values()
-                    if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
-                ]
-                # What only the grounding model found goes by what it was asked for.
-                named = [names_at(x, y, f.element or {"title": f.label}) for f in at]
-                if not named or any(el != named[0] for el in named):  # a raw point near none, or between two
+                at = next((f for f in used if (f.x, f.y) == (x, y)), None)
+                if at is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
-                landed.append(named[0])
+                landed.append(at.element)
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:

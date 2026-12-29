@@ -442,7 +442,7 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
         ref = await a.tool_act(["click @t9"])
         found = await a.tool_find("Search button")
         by_ref = await a.tool_act([f"click @{found['ref']}"])
-        near = await a.tool_act(["click 1200 567"])  # within 16 px of a find result
+        near = await a.tool_act(["click 1200 568"])  # the very point of a find result
         await s.live_stop()
         return raw, ref, found, by_ref, near
 
@@ -450,7 +450,8 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
     assert not raw["ok"] and "raw coordinates" in raw["error"]
     assert not ref["ok"] and "unknown ref" in ref["error"]
     assert found["found"] and found["via"] == "ax"
-    assert by_ref["ok"] and near["ok"]
+    assert by_ref["ok"]
+    assert not near["ok"] and "raw coordinates" in near["error"]
 
 
 def test_draw_tool_draws_at_found_targets_and_never_acts():

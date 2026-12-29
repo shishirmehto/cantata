@@ -110,12 +110,16 @@ class Grounder:
 
     name = "eyes"
 
+    def __init__(self, *point):
+        self.point = point
+
     async def locate(self, target, frame):
-        return 640, 700
+        return self.point
 
 
-def live(*calls, backend="gemini", approve=False, listed=True):
-    """The model makes these tool calls, one after the other: (their results, the app)."""
+def live(*calls, backend="gemini", approve=False, listed=True, eyes=()):
+    """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
+    grounding model finds any target."""
 
     async def run():
         s, _ = mac_session()
@@ -123,8 +127,8 @@ def live(*calls, backend="gemini", approve=False, listed=True):
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
-        resolver = Resolver(s.ax_query, None, s.ring.newest) if listed else Resolver(None, Grounder(), s.ring.newest)
-        s.live = agent = LiveAgent(s, model, resolver, None)
+        ax, grounder = s.ax_query if listed else None, Grounder(*eyes) if eyes else None
+        s.live = agent = LiveAgent(s, model, Resolver(ax, grounder, s.ring.newest), None)
         await agent.start()
         for n, (name, args) in enumerate(calls, 1):
             await model.calls(name, args)
@@ -166,15 +170,26 @@ def test_what_only_the_grounding_model_finds_goes_by_what_was_asked_for(name, as
     described = [act(f'click @"{name}"')]
     by_ref = [("find", {"target": name}), act("click @t1")]
     for calls in (described, by_ref):
-        results, client = live(*calls, backend=backend, listed=False)
+        results, client = live(*calls, backend=backend, listed=False, eyes=(640, 700))
         assert len(client.asked) == asked and results[-1]["ok"] == (not asked)
         assert client.lines == ([] if asked else ["click 640 700"])
 
 
-def test_a_raw_point_between_two_refs_is_refused():
-    finds = [("find", {"target": "Send"}), ("find", {"target": "Underline"})]
-    [*_, result], client = live(*finds, act("click 230 120"))
-    assert not result["ok"] and 'use @"description"' in result["error"]
+@pytest.mark.parametrize(
+    "point, asked",
+    [((230, 115), 1), ((640, 515), 1), ((130, 115), 0), ((640, 700), 0)],
+    ids=["on Send", 'on OK under "Delete Report 12?"', "on Bold", "on nothing listed"],
+)
+def test_a_harmless_description_is_judged_by_the_control_it_lands_on_too(point, asked):
+    [result], client = live(act('click @"paper plane icon"'), eyes=point)
+    assert len(client.asked) == asked and result["ok"] == (not asked)
+    assert client.lines == ([] if asked else ["click {} {}".format(*point)])
+
+
+@pytest.mark.parametrize("line", ["click 230 115", "click 100 100", "drag @t1 100 100", "scroll 230 115 0 300"])
+def test_raw_coordinates_are_refused_even_at_a_ref(line):
+    [_, result], client = live(("find", {"target": "Send"}), act(line))
+    assert not result["ok"] and "not raw coordinates" in result["error"]
     assert client.asked == [] and client.lines == []
 
 
@@ -208,7 +223,6 @@ def test_a_text_models_click_asks_by_name_too():
         'drag @"Bold" @"Bin"',
         'click @"OK"',  # under "Delete Report 12?"
         'click @"Submit order"',  # a text goes by what it says
-        "click 240 120",  # a point beside the ref: judged as the ref that allows it
     ],
 )
 def test_every_pointer_line_is_judged_by_its_target(line):
