@@ -31,10 +31,15 @@ extension LiveFollowsModelTests {
         #expect(asked == 1)
         #expect(!s.live && s.wantsLive)
         #expect(s.session == nil && s.status == .off)
+        #expect(brain.liveStarts.isEmpty)
+        await expectNoMoreFrames(brain)
+    }
+
+    func expectNoMoreFrames(_ brain: FakeBrain) async {
+        try? await Task.sleep(nanoseconds: 100_000_000)  // what was already on its way
         let media = brain.media
         try? await Task.sleep(nanoseconds: 700_000_000)  // a session sends a frame every 0.5 s
         #expect(brain.media == media)
-        #expect(brain.liveStarts.isEmpty)
     }
 
     @Test func aProviderPickedBeforeTheBrainAnswersIsAskedForBeforeLiveStarts() async throws {
@@ -105,6 +110,7 @@ extension LiveFollowsModelTests {
         await eventually { s.status == .off }
         await expectAskedAndNothingSent(s, brain, asked: asked)
         #expect(brain.sessions == 0)
+        #expect(s.brainNote == nil)  // not "Starting the brain": it waits for the answer
     }
 
     @Test func aChangeWhileTheBrainStartsConnectsOnceWithTheNewModelWhenAccepted() async throws {

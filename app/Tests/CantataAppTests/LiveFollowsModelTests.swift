@@ -140,6 +140,8 @@ import Testing
         #expect(!s.live)
         #expect(s.wantsLive)  // accepting turns Live on again, on the new model
         #expect(s.shownConsent.contains("OpenAI") && s.shownConsent.contains(Disclosure.liveVoice("OpenAI")))
+        #expect(brain.media > 0)
+        await expectNoMoreFrames(brain)
         #expect(brain.sessions == 1 && brain.liveStarts == ["claude-code-live:sonnet"])
     }
 

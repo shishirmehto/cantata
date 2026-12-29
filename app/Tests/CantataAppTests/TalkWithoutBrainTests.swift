@@ -60,6 +60,7 @@ import Testing
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
+    state.consent.accept(state.shownConsent)  // no session opens without it
     state.openSession(at: try #require(URL(string: "ws://127.0.0.1:1/v1/session")))
     state.overlay.model.setLabel("Working", detail: "Typing in Search")
     try #require(state.session).events.disconnected("connection lost")
