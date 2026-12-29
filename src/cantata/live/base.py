@@ -66,6 +66,9 @@ class LiveEvent:
 
     error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
     failure the user should know about. Either text is shown to the user as Cantata's answer (say).
+
+    transcript_in: name "audio" when the text only describes what was heard: the backend has no transcript.
+    turn_complete: active when the model goes on once its tool calls are answered (OpenAI: one response per step).
     """
 
     kind: str

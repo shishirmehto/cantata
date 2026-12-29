@@ -29,6 +29,7 @@ from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
+from .asked import Asked
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
@@ -278,6 +279,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.asked = Asked()  # what the user asked for, for the safety gate
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -427,6 +429,8 @@ class LiveAgent:
         elif ev.kind == "stop":  # the user said it; finished even when Live is turned off meanwhile
             await asyncio.shield(self._keep(s.stop()))
         elif ev.kind == "transcript_in":
+            if ev.name != "audio":  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
+                self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
@@ -441,11 +445,14 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.asked.hear("\n")
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            if not ev.active:
+                self.asked.turn_ended()
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -626,6 +633,8 @@ class LiveAgent:
         A transcript backend asks this before it calls its model."""
         async with self.act_lock:
             result = await self.s.live_instant(text)
+        if result is not None:
+            self.asked.turn_ended()  # no model turn follows
         return {"ok": True, "matched": False} if result is None else result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:

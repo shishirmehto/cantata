@@ -12,7 +12,8 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import ElementTable, _clean_text
-from ..safety.gate import MODIFIER_KEYS, SafetyGate
+from ..live.asked import is_search, why
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, presses_focus
 
 
 def target(cmd, frame):
@@ -103,6 +104,8 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.live_reason = None  # Live: async (cmd) -> why a line that no rule here stops asks, or ""
+        self.said_yes = False  # the user confirmed the last line
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -149,6 +152,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
+        if v.action == "allow" and self.confirmations and self.live_reason and (reason := await self.live_reason(cmd)):
+            v = Verdict("confirm", reason, v.risk, v.decision_ms, v.backend)
         v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(
@@ -158,7 +163,10 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        asks = v.action == "confirm"
+        v = await super().finalize(cmd, v)
+        self.said_yes = asks and v.action != "deny"
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -438,9 +446,24 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines, landed=()):
+    async def _live_reason(self, cmd, asked):
+        """Why a Live line that commits asks (live/asked.py), or ""."""
+        if not presses_focus(cmd):
+            return ""
+        focus = self.client_focus()
+        if focus is None:
+            return UNKNOWN_FOCUS
+        reason = why(cmd, focus, asked)
+        if not reason:
+            return ""
+        s = self.executor.s
+        listed = await s.ax_query() if "ax.query" in s.capabilities else None
+        return "" if is_search(focus, listed or ()) else reason
+
+    async def raw(self, lines, landed=(), asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
-        when the caller knows: the gate judges a click by its name, as it does for the planner."""
+        when the caller knows: the gate judges a click by its name, as it does for the planner. `asked`: Live only,
+        what the user asked for: a line that commits is judged by it too."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -449,6 +472,8 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        if asked is not None:
+            self.gate.live_reason = lambda cmd: self._live_reason(cmd, asked)
         if landed:
             names = dict(enumerate(landed, 1))
             self.table = ElementTable("live", frame.seq, frame.width, frame.height, names)
@@ -457,7 +482,10 @@ class SessionBrain(Brain):
                 t = self.clock.now()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
-                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                failed = self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft")
+                if asked is not None and cmd.verb in MUTATING:
+                    asked.line(cmd, not failed, self.gate.said_yes)
+                if failed:
                     break
         finally:
             # MCP act, Live act and Insert end here, and the caller then goes

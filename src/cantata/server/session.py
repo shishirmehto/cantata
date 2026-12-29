@@ -34,6 +34,7 @@ from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
+from ..live.asked import Asked
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
@@ -1030,7 +1031,8 @@ class Session:
 
     async def live_act(self, lines, landed=()):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
-        lists where the lines act (elements.names_at), so the gate can judge a click by its name.
+        lists where the lines act (elements.names_at), so the gate can judge a click by its name. It judges
+        a line that commits by what the user asked for as well (live/asked.py).
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1046,7 +1048,7 @@ class Session:
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:
-                return await self.brain().raw(lines, landed)
+                return await self.brain().raw(lines, landed, self.live.asked if self.live is not None else Asked())
             finally:
                 await self.label("Listening")
         finally:

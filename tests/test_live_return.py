@@ -7,7 +7,7 @@ import pytest
 import test_live_names as names
 from test_live_transcript import SAID, MacClient, ScriptedSTT, mac_session, until
 
-from cantata.config import Config
+from cantata import instant
 from cantata.live.agent import LiveAgent
 from cantata.live.base import LiveEvent
 from cantata.live.resolve import Resolver
@@ -15,9 +15,9 @@ from cantata.live.transcript import TranscriptLiveBackend
 
 MESSAGE = {"role": "AXTextArea", "label": "Message", "x": 100, "y": 700, "w": 600, "h": 40}
 NOTE = {"role": "AXTextArea", "label": "Note", "x": 100, "y": 600, "w": 600, "h": 40}
-SEARCH = {"role": "AXTextField", "label": "Search", "x": 100, "y": 100, "w": 300, "h": 30}
-ADDRESS = {"role": "AXTextField", "label": "Address and search bar", "x": 500, "y": 10, "w": 500, "h": 30}
-FIND = {"role": "AXTextField", "label": "Find", "x": 900, "y": 60, "w": 200, "h": 30}
+SEARCH = {"role": "AXTextField", "label": "Search", "x": 100, "y": 10, "w": 300, "h": 30}
+ADDRESS = {"role": "AXTextField", "label": "Address and search bar", "x": 500, "y": 60, "w": 500, "h": 30}
+FIND = {"role": "AXTextField", "label": "Find", "x": 900, "y": 110, "w": 200, "h": 30}
 RESULT = {"role": "AXLink", "title": "Lisbon trams", "x": 100, "y": 200, "w": 300, "h": 30}
 LENA = {"role": "AXButton", "title": "Lena Ortiz", "x": 100, "y": 300, "w": 300, "h": 30}
 SCREEN = [MESSAGE, NOTE, SEARCH, ADDRESS, FIND, RESULT, LENA]
@@ -47,9 +47,7 @@ class Mac(MacClient):
             verb, *at = item["line"].split()
             if verb == "click":
                 x, y = map(int, at[:2])
-                self.focus = next(
-                    e for e in self.screen if 0 <= x - e["x"] < e["w"] and 0 <= y - e["y"] < e["h"]
-                )
+                self.focus = next(e for e in self.screen if 0 <= x - e["x"] < e["w"] and 0 <= y - e["y"] < e["h"])
             self.focus = SHORTCUTS.get(item["line"], self.focus)
 
     async def report(self):
@@ -64,11 +62,16 @@ class Mac(MacClient):
             await asyncio.sleep(0.02)
 
 
+def halves(text):
+    """A transcript in two pieces, cut anywhere, with whether each is the last."""
+    n = len(text) // 2
+    return (text[:n], False), (text[n:], True)
+
+
 class Gemini(names.Gemini):
     async def hears(self, text):
-        half = len(text) // 2  # its transcript comes in pieces, cut anywhere
-        for piece in (text[:half], text[half:]):
-            await self.inbox.put({"serverContent": {"inputTranscription": {"text": piece}}})
+        for piece, last in halves(text):
+            await self.inbox.put({"serverContent": {"inputTranscription": {"text": piece, "finished": last}}})
         return 2
 
     async def ends(self):
@@ -77,10 +80,19 @@ class Gemini(names.Gemini):
 
 class OpenAI(names.OpenAI):
     async def hears(self, text):
+        await self.starts_to_speak()
+        kind = "conversation.item.input_audio_transcription"
+        for piece, _ in halves(text):
+            await self.inbox.put(json.dumps({"type": f"{kind}.delta", "delta": piece}))
+        await self.inbox.put(json.dumps({"type": f"{kind}.completed", "transcript": text}))
+        return 3
+
+    async def starts_to_speak(self):
         await self.inbox.put(json.dumps({"type": "input_audio_buffer.speech_started"}))
-        done = {"type": "conversation.item.input_audio_transcription.completed", "transcript": text}
-        await self.inbox.put(json.dumps(done))
-        return 1
+
+    async def calls(self, name, args):
+        await super().calls(name, args)
+        await self.ends()  # one response per step: the result of a call starts the next
 
     async def ends(self):
         await self.inbox.put(json.dumps({"type": "response.done", "response": {"status": "completed"}}))
@@ -143,6 +155,7 @@ class Text(TranscriptLiveBackend):
 
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra, "text": Text}
 ENDS = object()  # the model's turn ends
+SPEAKS = object()  # the user starts to speak: the words come later
 
 
 def acts(*lines):
@@ -169,10 +182,15 @@ def live(*steps, backend="gemini", screen=SCREEN, focus=None, approve=True, capa
                 n = seen.count("turn_complete") + 1
                 await model.ends()
                 await until(lambda: seen.count("turn_complete") >= n)  # noqa: B023 - awaited here
+            elif step is SPEAKS:
+                await model.starts_to_speak()
+                await until(lambda: seen[-1] == "activity")
             elif isinstance(step, str):
-                n = seen.count("transcript_in")
+                n, ran = seen.count("transcript_in"), len(agent.metrics.tool_calls)
                 n += await model.hears(step)
                 await until(lambda: seen.count("transcript_in") >= n)  # noqa: B023 - awaited here
+                if backend == "text" and instant.match(step):
+                    await until(lambda: len(agent.metrics.tool_calls) > ran)  # noqa: B023 - awaited here
             else:
                 n = len(model.results) + 1
                 await model.calls("act", {"lines": step})
@@ -194,17 +212,20 @@ def quick(monkeypatch):
 HEARD = [b for b in BACKENDS if b != "astra"]  # the backends that give Cantata the user's words
 
 
+# ------------------------------------------------------------------ each backend
 @pytest.mark.parametrize("backend", HEARD)
-def test_return_asks_when_the_user_asked_to_send(backend):
-    app = live("send it to Lena", acts('click @"Note"', 'type "See you at five"', "press enter"), backend=backend)
-    assert len(app.asked) == 1 and app.lines == ["click 400 620", 'type "See you at five"', "press enter"]
+@pytest.mark.parametrize("said", ["send it to Lena", "send"])
+def test_return_asks_when_the_user_asked_to_send(said, backend):
+    app = live(said, acts('click @"Note"', 'type "See you at five"', "press enter"), backend=backend)
+    assert app.asked == ['press enter (textarea "Note", to send, delete, pay or sign in)']
+    assert app.lines == ["click 400 620", 'type "See you at five"', "press enter"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("line", ["press enter", 'type "See you at five\\n"'])
 def test_return_in_a_message_field_asks_whatever_was_said(backend, line):
     app = live("tell her I am on my way", acts('click @"Message"', line), backend=backend, approve=False)
-    assert len(app.asked) == 1 and app.lines == ["click 400 720"]
+    assert app.asked == [f'{line} (textarea "Message")'] and app.lines == ["click 400 720"]
 
 
 @pytest.mark.parametrize("backend", HEARD)
@@ -213,3 +234,237 @@ def test_an_answer_to_the_models_question_still_counts_as_the_request_to_send(ba
         "send it to Lena", ENDS, "yes, that one", acts('click @"Note"', 'type "hi"', "press enter"), backend=backend
     )
     assert len(app.asked) == 1
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_finished_send_does_not_make_later_requests_ask(backend):
+    send = ["send it to Lena", acts('click @"Note"', "press enter"), ENDS]
+    app = live(
+        *send, "start a new line", acts("press enter"), ENDS, "and one more", acts("press enter"), backend=backend
+    )
+    assert len(app.asked) == 1 and app.lines.count("press enter") == 3
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_search_and_return_run_with_no_question(backend):
+    app = live("look up Lisbon trams", acts('click @"Search"', 'type "Lisbon trams"', "press enter"), backend=backend)
+    assert app.asked == [] and app.lines == ["click 250 25", 'type "Lisbon trams"', "press enter"]
+
+
+def test_astra_runs_return_by_what_has_focus_alone():
+    """Astra hears the audio itself, so Cantata has no words to judge by."""
+    app = live("send it to Lena", acts('click @"Note"', "press enter"), backend="astra")
+    assert app.asked == []
+
+
+# ------------------------------------------------------------------ what runs with no question
+HARMLESS = {
+    "search": ("look up Lisbon trams", ['click @"Search"', 'type "Lisbon trams"', "press enter"]),
+    "search, one line": ("look up Lisbon trams", ['click @"Search"', 'type "Lisbon trams\\n"']),
+    "address bar": ("go to example.org", ["press cmd+l", 'type "example.org"', "press enter"]),
+    "new tab": ("open example.org in a new tab", ["press cmd+t", 'type "example.org"', "press enter"]),
+    "find in page": ("where does it say tram", ["press cmd+f", 'type "tram"', "press enter"]),
+    "open a result": ("open the first result", ['click @"Lisbon trams"']),
+    "shortcuts": ("a new tab, please", ["press cmd+t", "press cmd+l", "press cmd+f"]),
+    "copy and paste": ("copy all of that into my note", ["press cmd+a", "press cmd+c", 'click @"Note"', "press cmd+v"]),
+    "new line": ("start a new line in my note", ['click @"Note"', "press enter", 'type "Milk and eggs"']),
+    "search for risky words": (
+        "look up how to send a parcel",
+        ['click @"Search"', 'type "parcels to Norway"', "press enter"],
+    ),
+    "risky words in the address bar": (
+        "open the post office site",
+        ["press cmd+l", 'type "example.org"', "press enter"],
+    ),
+    "all but the commit": (
+        "send it to Lena",
+        ['click @"Message"', 'type "See you at five, Lena"', "press space", 'move @"Note"', 'scroll @"Note" 0 5'],
+    ),
+}
+
+
+@pytest.mark.parametrize("said, lines", HARMLESS.values(), ids=HARMLESS)
+def test_ordinary_use_runs_with_no_question(said, lines):
+    app = live(said, acts(*lines))
+    assert app.asked == [] and len(app.lines) == len(lines)
+
+
+def field(role="AXTextArea", **names):
+    """A field the user already works in, listed as the app lists it: with text in it."""
+    return {"role": role, "value": "See you at five", "x": 100, "y": 500, "w": 600, "h": 40, **names}
+
+
+@pytest.mark.parametrize(
+    "focus",
+    [
+        field("AXSearchField", title="Pages"),
+        field(title="Search mail"),
+        field(label="Search or start a new chat"),
+        field(title="Pages", placeholder="Search"),
+        field(label="Nach Themen suchen", placeholder="Suche"),
+        field(label="検索"),
+    ],
+    ids=lambda f: " ".join(filter(None, (f.get(k) for k in ("role", "title", "label", "placeholder")))),
+)
+def test_a_search_field_runs_return_with_no_question(focus):
+    app = live("look up how to send a parcel", acts("press enter"), focus=focus, screen=[focus, NOTE])
+    assert app.asked == [] and app.lines == ["press enter"]
+
+
+# ------------------------------------------------------------------ what asks
+@pytest.mark.parametrize(
+    "said, line, focus",
+    [
+        ("send it", "press cmd+enter", MESSAGE),
+        ("send it", "press shift+enter", NOTE),
+        ("send it", "press control+enter", NOTE),
+        ("send it", "hold enter", NOTE),
+        ("send it", 'type "See you at five\\n"', NOTE),
+        ("delete the draft", "press space", LENA),
+        ("pay the bill", "press enter", LENA),
+        ("log in", "press enter", field("AXTextField", title="Name")),
+        ("schick es an Lena", "press enter", NOTE),
+        ("take the note about the trams, " * 40 + "and send it to Lena", "press enter", NOTE),
+        ("carry on", "press enter", field("AXSecureTextField", title="PIN")),
+        ("carry on", "press enter", field("AXTextField", title="Name", dialog="Delete Report 12?")),
+    ],
+)
+def test_a_line_that_commits_asks_once(said, line, focus):
+    app = live(said, acts(line), focus=focus, screen=[focus, *SCREEN])
+    assert len(app.asked) == 1 and app.lines == [line]
+
+
+@pytest.mark.parametrize(
+    "focus",
+    [
+        field(title="Message"),
+        field(label="Type a message"),
+        field(placeholder="iMessage"),
+        field(label="Message #search"),
+        field(label="Message to job-search"),
+        field(label="Add a comment"),
+        field(label="Chat"),
+        field(label="Nachricht an Lena"),
+        field(label="Écrire un message"),
+        field(label="Mensaje"),
+        field(label="Сообщение"),
+        field(label="メッセージを入力"),
+        field(ancestor="Messages with Lena"),
+        field(ancestor="Search messages"),
+    ],
+    ids=lambda f: next(f[k] for k in ("title", "label", "placeholder", "ancestor") if k in f),
+)
+def test_a_message_field_asks(focus):
+    app = live("say I am on my way", acts('type "On my way"', "press enter"), focus=focus, screen=[focus, SEARCH])
+    assert len(app.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "focus, listed",
+    [
+        (field(ancestor="Search"), True),  # the field has no name: something around it is called Search
+        (field(help="Search"), True),
+        (field(title="Research notes"), True),
+        (field(title="Search"), False),  # the app does not list it, so whose name it is cannot be known
+    ],
+)
+def test_only_the_fields_own_name_makes_it_a_search_field(focus, listed):
+    screen = [{**SEARCH, "role": focus["role"]}] if focus.get("ancestor") else []
+    app = live("send it to Lena", acts("press enter"), focus=focus, screen=[*screen, *([focus] if listed else [])])
+    assert len(app.asked) == 1
+
+
+def test_an_app_that_lists_nothing_has_no_search_fields():
+    app = live("send it to Lena", acts("press enter"), focus=SEARCH, capabilities=())
+    assert len(app.asked) == 1
+
+
+@pytest.mark.parametrize("said", ["send it to Lena", "look up Lisbon trams"])
+def test_return_with_unknown_focus_asks_as_before(monkeypatch, said):
+    monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", 0.2)
+    app = live(said, acts("press enter"))
+    assert app.asked == ["press enter (the focused element is unknown)"]
+
+
+# ------------------------------------------------------------------ which request counts
+OPEN_NOTE, RETURN = acts('click @"Note"'), acts("press enter")
+
+
+@pytest.mark.parametrize(
+    "steps, asked",
+    [
+        # Two people, two messages: a yes to the first is no yes to the second.
+        (["send it to Lena and Sam", RETURN, RETURN], 2),
+        # The model asks more than once, and the user says something to nobody.
+        (["send it to Lena", ENDS, "hm, let me see", ENDS, "the second one", RETURN], 1),
+        # The model opens the chat before it asks what to write.
+        (["send it to Lena", OPEN_NOTE, ENDS, "say hi", RETURN], 1),
+        # A yes to what is typed is no yes to sending it.
+        (["send it to Lena", acts('type "please pay by Friday"'), ENDS, "yes", RETURN], 2),
+        # What comes on top of a request during its turn belongs to it.
+        (["send it to Lena", RETURN, "and forward it to Sam", ENDS, "yes, Sam Reed", RETURN], 2),
+        # A request that ran and committed nothing risky is over, and so is the send two requests back.
+        (["send it to Lena", ENDS, "open my note", OPEN_NOTE, ENDS, "a new line", RETURN], 1),
+        (["open my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
+    ],
+)
+def test_the_request_that_counts(steps, asked):
+    assert len(live(*steps, focus=NOTE).asked) == asked
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        ["send it to Lena", RETURN, ENDS, "no, the other one", RETURN],
+        ["send it to Lena", OPEN_NOTE, ENDS, "yes, that one", OPEN_NOTE, RETURN, ENDS, "no, the other one", RETURN],
+    ],
+)
+def test_after_a_no_the_next_request_still_counts_as_the_send(steps):
+    app = live(*steps, focus=NOTE, approve=False)
+    assert len(app.asked) == 2 and "press enter" not in app.lines
+
+
+def test_a_request_whose_words_are_not_here_yet_is_not_the_finished_send_before_it():
+    app = live("send it to Lena", RETURN, ENDS, SPEAKS, RETURN, backend="openai", focus=NOTE)
+    assert len(app.asked) == 1 and app.lines == ["press enter", "press enter"]
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_voices_in_the_room_during_a_long_turn_do_not_end_the_request(backend):
+    steps = [step for _ in range(4) for step in (OPEN_NOTE, "mm")] + [RETURN]
+    assert len(live("send it to Lena", *steps, backend=backend).asked) == 1
+
+
+def test_an_instant_command_between_the_request_and_the_answer_changes_nothing():
+    app = live("send it to Lena", ENDS, "scroll down", "yes, that one", acts("press enter"), backend="text", focus=NOTE)
+    assert len(app.asked) == 1
+
+
+def test_return_said_as_an_instant_command_is_judged_too():
+    assert live("press enter", backend="text", focus=NOTE).asked == []
+    assert live("press enter", backend="text", focus=MESSAGE).asked == ['press return (textarea "Message")']
+
+
+def test_each_instant_command_is_a_request_of_its_own():
+    app = live("type reply later", "press enter", "next tab", "press enter", backend="text", focus=NOTE)
+    first, second = 'type "reply later"', 'press return (textarea "Note", to send, delete, pay or sign in)'
+    assert app.asked == [first, second]  # the gate itself asks for the first
+
+
+# ------------------------------------------------------------------ everything else keeps its rules
+def test_a_line_from_an_mcp_client_is_judged_as_before():
+    async def run():
+        s, _ = mac_session()
+        app = Mac(SCREEN, MESSAGE, True)
+        s.ws, app.session = app, s
+        s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
+        s.live = LiveAgent(s, Gemini(), Resolver(s.ax_query, None, s.ring.newest), None)
+        s.live.asked.hear("send it to Lena")
+        reports = asyncio.create_task(app.report())
+        await asyncio.sleep(0.05)
+        await s.call("act", lines=['type "hi"', "press enter"])
+        reports.cancel()
+        return app
+
+    app = asyncio.run(run())
+    assert app.asked == [] and app.lines == ['type "hi"', "press enter"]
