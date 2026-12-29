@@ -17,12 +17,17 @@ import Testing
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState(store: store, voiceprint: fake.enrolment)
         state.quietSessions = true
+        // A failed #expect prints the whole state: no shell secrets or task history in a test log.
+        state.brain.baseEnvironment = [:]
+        state.tasks = []
         try await test(state, store)
         state.session?.close()
     }
 
-    /// A session that is up, with no brain behind it. Returns what it sends.
+    /// A session that is up, with no brain behind it, and everyone it sends to
+    /// accepted. Returns what it sends.
     func connect(_ state: AppState) throws -> Box {
+        state.consent.accept(state.consentItems(includeLive: true))
         state.openSession(at: try #require(URL(string: "ws://127.0.0.1:1/v1/session")))
         let s = try #require(state.session)
         s.connection.onClose = nil  // nothing answers there
