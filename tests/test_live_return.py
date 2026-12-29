@@ -5,7 +5,7 @@ import json
 
 import pytest
 import test_live_names as names
-from test_live_transcript import SAID, MacClient, ScriptedSTT, mac_session, until
+from test_live_transcript import SAID, MacClient, ScriptedSTT, mac_session, speech, until
 
 from cantata import instant
 from cantata.live.agent import LiveAgent
@@ -62,6 +62,18 @@ class Mac(MacClient):
             await asyncio.sleep(0.02)
 
 
+def quiet(seconds):
+    return bytes(2 * int(seconds * 24000))
+
+
+VOICE, COUGH = quiet(0.3) + speech(0.4), quiet(0.3) + speech(0.05) + quiet(0.9)
+
+
+async def listen(backend, pcm):
+    for i in range(0, len(pcm), 4800):  # 100 ms chunks, as the app sends them
+        await backend.send_audio(pcm[i : i + 4800], 24000)
+
+
 def halves(text):
     """A transcript in two pieces, cut anywhere, with whether each is the last."""
     n = len(text) // 2
@@ -70,9 +82,17 @@ def halves(text):
 
 class Gemini(names.Gemini):
     async def hears(self, text):
+        await self.starts_to_speak()
         for piece, last in halves(text):
             await self.inbox.put({"serverContent": {"inputTranscription": {"text": piece, "finished": last}}})
         return 2
+
+    async def starts_to_speak(self):
+        await self.inbox.put({"voiceActivity": {"type": "ACTIVITY_START"}})
+
+    async def coughs(self):
+        await self.starts_to_speak()
+        await self.inbox.put({"voiceActivity": {"type": "ACTIVITY_END"}})
 
     async def ends(self):
         await self.inbox.put({"serverContent": {"turnComplete": True}})
@@ -90,6 +110,12 @@ class OpenAI(names.OpenAI):
     async def starts_to_speak(self):
         await self.inbox.put(json.dumps({"type": "input_audio_buffer.speech_started"}))
 
+    async def coughs(self):
+        await self.starts_to_speak()
+        await self.inbox.put(json.dumps({"type": "input_audio_buffer.speech_stopped"}))
+        done = {"type": "conversation.item.input_audio_transcription.completed", "transcript": ""}
+        await self.inbox.put(json.dumps(done))
+
     async def calls(self, name, args):
         await super().calls(name, args)
         await self.ends()  # one response per step: the result of a call starts the next
@@ -102,8 +128,7 @@ class Astra(names.Astra):
     """Astra gets the audio itself: Cantata never has the user's words."""
 
     async def hears(self, text):
-        for i in range(0, len(SAID), 4800):
-            await self.send_audio(SAID[i : i + 4800], 24000)
+        await listen(self, SAID)
         await until(lambda: self.turn_id)
         return 1
 
@@ -142,9 +167,14 @@ class Text(TranscriptLiveBackend):
 
     async def hears(self, text):
         self.stt.texts.append(text)
-        for i in range(0, len(SAID), 4800):
-            await self.send_audio(SAID[i : i + 4800], 24000)
+        await listen(self, SAID)
         return 1
+
+    async def starts_to_speak(self):
+        await listen(self, VOICE)
+
+    async def coughs(self):
+        await listen(self, COUGH)
 
     async def calls(self, name, args):
         await self.inbox.put((name, args))
@@ -156,6 +186,7 @@ class Text(TranscriptLiveBackend):
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra, "text": Text}
 ENDS = object()  # the model's turn ends
 SPEAKS = object()  # the user starts to speak: the words come later
+COUGHS = object()  # a sound that is no speech
 
 
 def acts(*lines):
@@ -183,8 +214,13 @@ def live(*steps, backend="gemini", screen=SCREEN, focus=None, approve=True, capa
                 await model.ends()
                 await until(lambda: seen.count("turn_complete") >= n)  # noqa: B023 - awaited here
             elif step is SPEAKS:
+                n = seen.count("activity") + 1
                 await model.starts_to_speak()
-                await until(lambda: seen[-1] == "activity")
+                await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
+            elif step is COUGHS:
+                n = seen.count("activity") + 2
+                await model.coughs()
+                await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
             elif isinstance(step, str):
                 n, ran = seen.count("transcript_in"), len(agent.metrics.tool_calls)
                 n += await model.hears(step)
@@ -198,6 +234,7 @@ def live(*steps, backend="gemini", screen=SCREEN, focus=None, approve=True, capa
         reports.cancel()
         s.live = None
         await agent.close()
+        app.events = seen
         return app
 
     return asyncio.run(run())
@@ -251,12 +288,6 @@ def test_search_and_return_run_with_no_question(backend):
     assert app.asked == [] and app.lines == ["click 250 25", 'type "Lisbon trams"', "press enter"]
 
 
-def test_astra_runs_return_by_what_has_focus_alone():
-    """Astra hears the audio itself, so Cantata has no words to judge by."""
-    app = live("send it to Lena", acts('click @"Note"', "press enter"), backend="astra")
-    assert app.asked == []
-
-
 # ------------------------------------------------------------------ what runs with no question
 HARMLESS = {
     "search": ("look up Lisbon trams", ['click @"Search"', 'type "Lisbon trams"', "press enter"]),
@@ -301,8 +332,8 @@ def field(role="AXTextArea", **names):
         field(title="Search mail"),
         field(label="Search or start a new chat"),
         field(title="Pages", placeholder="Search"),
-        field(label="Nach Themen suchen", placeholder="Suche"),
-        field(label="検索"),
+        *(field(label=name) for name in ("Buscar", "Rechercher", "Suche", "Pesquisar", "Поиск")),
+        *(field(label=name) for name in ("بحث", "खोजें", "搜索", "搜尋", "検索", "검색")),
     ],
     ids=lambda f: " ".join(filter(None, (f.get(k) for k in ("role", "title", "label", "placeholder")))),
 )
@@ -344,11 +375,11 @@ def test_a_line_that_commits_asks_once(said, line, focus):
         field(label="Message to job-search"),
         field(label="Add a comment"),
         field(label="Chat"),
-        field(label="Nachricht an Lena"),
-        field(label="Écrire un message"),
-        field(label="Mensaje"),
-        field(label="Сообщение"),
-        field(label="メッセージを入力"),
+        *(field(label=name) for name in ("Mensaje", "Écrire un message", "Nachricht an Lena", "Mensagem", "Сообщение")),
+        *(
+            field(label=name)
+            for name in ("اكتب رسالة", "संदेश लिखें", "输入消息", "輸入訊息", "メッセージを入力", "메시지 입력")
+        ),
         field(ancestor="Messages with Lena"),
         field(ancestor="Search messages"),
     ],
@@ -424,11 +455,6 @@ def test_after_a_no_the_next_request_still_counts_as_the_send(steps):
     assert len(app.asked) == 2 and "press enter" not in app.lines
 
 
-def test_a_request_whose_words_are_not_here_yet_is_not_the_finished_send_before_it():
-    app = live("send it to Lena", RETURN, ENDS, SPEAKS, RETURN, backend="openai", focus=NOTE)
-    assert len(app.asked) == 1 and app.lines == ["press enter", "press enter"]
-
-
 @pytest.mark.parametrize("backend", HEARD)
 def test_voices_in_the_room_during_a_long_turn_do_not_end_the_request(backend):
     steps = [step for _ in range(4) for step in (OPEN_NOTE, "mm")] + [RETURN]
@@ -449,6 +475,49 @@ def test_each_instant_command_is_a_request_of_its_own():
     app = live("type reply later", "press enter", "next tab", "press enter", backend="text", focus=NOTE)
     first, second = 'type "reply later"', 'press return (textarea "Note", to send, delete, pay or sign in)'
     assert app.asked == [first, second]  # the gate itself asks for the first
+
+
+# ------------------------------------------------------------------ words that are not here
+EARLY = ["gemini", "openai"]  # their model can act before the transcript comes
+
+
+@pytest.mark.parametrize("backend", EARLY)
+@pytest.mark.parametrize("line", ["press enter", 'type "See you at five\\n"'])
+def test_return_asks_while_the_words_of_the_request_are_on_their_way(line, backend):
+    before = ["start a new line", RETURN, ENDS]
+    app = live(*before, SPEAKS, acts(line), backend=backend, focus=NOTE)
+    assert app.asked == [f'{line} (textarea "Note", your words are not known)']
+
+
+def test_return_asks_when_there_are_never_any_words():
+    app = live("start a new line", OPEN_NOTE, RETURN, backend="astra")
+    assert app.asked == ['press enter (textarea "Note", your words are not known)']
+
+
+@pytest.mark.parametrize("backend", EARLY)
+def test_without_the_words_only_a_commit_outside_a_search_asks(backend):
+    lines = ['click @"Note"', 'type "Milk and eggs"', "press space", 'click @"Search"', 'type "trams"', "press enter"]
+    app = live(SPEAKS, acts(*lines), backend=backend)
+    assert app.asked == [] and len(app.lines) == len(lines)
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_cough_does_not_leave_the_words_unknown(backend):
+    app = live("start a new line", RETURN, ENDS, COUGHS, "and one more", RETURN, backend=backend, focus=NOTE)
+    assert app.asked == []
+
+
+@pytest.mark.parametrize("backend, asked", [("gemini", 1), ("openai", 0), ("text", 0)])
+def test_a_cough_during_the_turn(backend, asked):
+    """OpenAI sends an empty transcript for it. Gemini says nothing more, so it can still be speech."""
+    assert len(live("start a new line", COUGHS, RETURN, backend=backend, focus=NOTE).asked) == asked
+
+
+def test_with_a_transcript_core_the_words_always_come_before_the_line():
+    """Claude on the user's plan: the model gets the transcript, so what is said meanwhile is never its request."""
+    app = live("start a new line", RETURN, SPEAKS, RETURN, backend="text", focus=NOTE)
+    assert app.asked == [] and app.lines == ["press enter", "press enter"]
+    assert app.events.index("transcript_in") < app.events.index("tool_call")
 
 
 # ------------------------------------------------------------------ everything else keeps its rules
