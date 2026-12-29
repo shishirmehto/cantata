@@ -22,6 +22,7 @@ BUTTONS = [
 ]
 ICON = {"role": "AXButton", "title": "Bin", "help": "Move to Trash", "x": 700, "y": 100, "w": 30, "h": 30}
 OK = {"role": "AXButton", "title": "OK", "dialog": "Delete Report 12?", "x": 600, "y": 500, "w": 80, "h": 30}
+CANCEL = {**OK, "title": "Cancel", "x": 500}
 TEXT = {"role": "AXStaticText", "value": "Submit order", "x": 900, "y": 100, "w": 90, "h": 20}
 CLOSE_BY = {"role": "AXButton", "title": "Underline", "x": 205, "y": 95, "w": 60, "h": 30}
 BOX = {"role": "AXTextField", "label": "Search", "x": 100, "y": 300, "w": 300, "h": 30}
@@ -33,12 +34,13 @@ class Desktop(MacClient):
     def __init__(self, approve=False):
         super().__init__()
         self.approve = approve
+        self.elements = [*BUTTONS, ICON, OK, CANCEL, TEXT, CLOSE_BY, BOX]
         self.asked: list[str] = []
 
     async def send(self, msg):
         ev = json.loads(msg)
         if ev["type"] == "ax.query":
-            found = {"elements": [*BUTTONS, ICON, OK, TEXT, CLOSE_BY, BOX], "frame": [1280, 800]}
+            found = {"elements": self.elements, "frame": [1280, 800]}
             self.session.resolve(ev["data"]["query_id"], found)
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
@@ -110,16 +112,17 @@ class Grounder:
 
     name = "eyes"
 
-    def __init__(self, *point):
-        self.point = point
+    def __init__(self, *point, meanwhile=lambda: None):
+        self.point, self.meanwhile = point, meanwhile
 
     async def locate(self, target, frame):
+        self.meanwhile()
         return self.point
 
 
-def live(*calls, backend="gemini", approve=False, listed=True, eyes=()):
+def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None):
     """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
-    grounding model finds any target."""
+    grounding model finds any target. `then`: what accessibility lists after it looked."""
 
     async def run():
         s, _ = mac_session()
@@ -127,7 +130,9 @@ def live(*calls, backend="gemini", approve=False, listed=True, eyes=()):
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
-        ax, grounder = s.ax_query if listed else None, Grounder(*eyes) if eyes else None
+        ax, grounder = s.ax_query if listed else None, None
+        if eyes:
+            grounder = Grounder(*eyes, meanwhile=lambda: client.__dict__.update({} if then is None else then))
         s.live = agent = LiveAgent(s, model, Resolver(ax, grounder, s.ring.newest), None)
         await agent.start()
         for n, (name, args) in enumerate(calls, 1):
@@ -184,6 +189,39 @@ def test_a_harmless_description_is_judged_by_the_control_it_lands_on_too(point, 
     [result], client = live(act('click @"paper plane icon"'), eyes=point)
     assert len(client.asked) == asked and result["ok"] == (not asked)
     assert client.lines == ([] if asked else ["click {} {}".format(*point)])
+
+
+def controls(*elements):
+    return {"elements": list(elements)}
+
+
+@pytest.mark.parametrize(
+    "button, asked",
+    [
+        (OK, 1),
+        ({**OK, "title": ""}, 1),
+        ({**OK, "title": "", "label": "OK"}, 1),
+        ({**OK, "title": "", "dialog": "", "ancestor": "Delete Report 12?"}, 1),
+        (CANCEL, 0),
+        ({**CANCEL, "title": "", "label": "Cancel"}, 0),
+    ],
+    ids=["OK", "unnamed", "OK as label", "unnamed in a named group", "Cancel", "Cancel as label"],
+)
+def test_the_models_words_never_excuse_the_control_they_land_on(monkeypatch, button, asked):
+    async def no_risk(*a, **kw):  # the local score reads the dialog text and asks for Cancel too: only the names here
+        return 0.0, 0.0, "none"
+
+    monkeypatch.setattr("cantata.safety.gate.SafetyGate.risk", no_risk)
+    spot = {**button, "x": 600}
+    [result], client = live(act('click @"Close"'), eyes=(640, 515), then=controls(spot))
+    assert len(client.asked) == asked and result["ok"] == (not asked)
+
+
+def test_a_grounded_point_is_judged_by_what_is_listed_after_the_model_looked():
+    bold, send = BUTTONS[0], {**BUTTONS[0], "title": "Send"}
+    for then, asked in ((controls(send), 1), (controls(bold), 0), (controls(), 0)):
+        _, client = live(act('click @"paper plane icon"'), eyes=(130, 115), then=then)
+        assert len(client.asked) == asked
 
 
 @pytest.mark.parametrize("line", ["click 230 115", "click 100 100", "drag @t1 100 100", "scroll 230 115 0 300"])
