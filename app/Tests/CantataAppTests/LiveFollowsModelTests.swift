@@ -47,6 +47,30 @@ import Testing
         await eventually { s.liveDetail?.contains("fps") == true }
     }
 
+    /// An executable stand-in for the brain's Python.
+    func script(_ body: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cantata-stub-brain-\(UUID().uuidString)")
+        try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url
+    }
+
+    /// The app owns a brain process (the stub), and FakeBrain answers on its port.
+    func startStub(_ s: AppState, port: Int) throws -> URL {
+        let stub = try script("exec sleep 60")
+        s.brain.bundlePath = "/nonexistent/Cantata.app"
+        s.brain.install = BrainLaunch.Install(python: stub.path)
+        #expect(s.brain.start(host: "127.0.0.1", port: port, providerSpec: s.providerSpec, keys: [:]) == .started)
+        return stub
+    }
+
+    /// Keeps the brain busy, as while it starts, until the returned closure is called.
+    func hold(_ brain: BrainProcess) -> () -> Void {
+        let gate = DispatchSemaphore(value: 0)
+        brain.queue.async { gate.wait() }
+        return { gate.signal() }
+    }
+
     @Test func liveRunsThePickedModelWhateverWasOnceSavedForLive() async throws {
         let s = try state(provider: "Claude Code", model: "sonnet", savedLive: "claude-code-live:haiku")
         #expect(s.liveProvider == "claude-code-live:sonnet")
@@ -79,17 +103,11 @@ import Testing
     @Test func liveStaysOnWhileTheAppsOwnBrainRestarts() async throws {
         let s = try state(provider: "Claude Code", model: "sonnet")
         let brain = try await FakeBrain()
-        let stub = FileManager.default.temporaryDirectory.appendingPathComponent("cantata-stub-brain-\(UUID().uuidString)")
-        try "#!/bin/sh\nexec sleep 60\n".write(to: stub, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+        let stub = try startStub(s, port: brain.port)
         defer {
             end(s, brain)
             try? FileManager.default.removeItem(at: stub)
         }
-        // The stub is the process the app owns; FakeBrain answers on its port.
-        s.brain.bundlePath = "/nonexistent/Cantata.app"
-        s.brain.install = BrainLaunch.Install(python: stub.path)
-        #expect(s.brain.start(host: "127.0.0.1", port: brain.port, providerSpec: s.providerSpec, keys: [:]) == .started)
         s.autoStartBrain = true
         await turnLiveOn(s, with: brain)
         #expect(s.brain.running)

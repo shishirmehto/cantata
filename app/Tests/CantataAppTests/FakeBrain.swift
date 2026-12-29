@@ -3,11 +3,13 @@ import Network
 @testable import CantataCore
 
 /// A brain on a loopback port that answers `session.create` and `live.start`
-/// as the real one does, and records which Live model each session asked for.
+/// as the real one does. It records which Live model each session asked for
+/// and counts the media (screen frames and voice) it gets.
 @MainActor
 final class FakeBrain {
     private(set) var liveStarts: [String] = []
     private(set) var sessions = 0
+    private(set) var media = 0
     private(set) var port = 0
     private let listener: NWListener
     private var connections: [NWConnection] = []
@@ -40,7 +42,7 @@ final class FakeBrain {
         c.receiveMessage { [weak self] data, _, _, error in
             MainActor.assumeIsolated {
                 guard let self, error == nil, let data else { return }
-                if let e = try? Envelope.decode(String(decoding: data, as: UTF8.self)) { self.answer(e, on: c) }
+                if let e = try? Envelope.decode(String(decoding: data, as: UTF8.self)) { self.answer(e, on: c) } else { self.media += 1 }
                 self.receive(c)
             }
         }
