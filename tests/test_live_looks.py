@@ -278,6 +278,7 @@ ROWS = {  # what the app lists for one mail at height y
     "rows of one name": lambda mail, y: [row(y, id="mail"), text(y, mail)],
     "rows with a number": lambda mail, y: [row(y, id=f"mail-{y}"), text(y, mail)],
     "a button in each row": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, mail)],
+    "amounts": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, f"{sum(map(ord, mail))}.50")],
 }
 
 
@@ -315,12 +316,29 @@ def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, p
     assert client.lines == [] and f"stale_target: #{n}" in asked[1]
 
 
-def test_a_running_clock_beside_a_button_does_not_stop_a_pick():
-    clock = {"role": "AXStaticText", "value": "0:41 / 3:20", "x": 200, "y": 542, "w": 80, "h": 20}
+@pytest.mark.parametrize("after", [[ZOE, BOB], [ANN, ZOE], [ZOE, ANN]], ids=["replaced", "the other", "pushed down"])
+@pytest.mark.parametrize("n, mail", [(1, ANN), (2, BOB)])
+def test_a_reply_button_under_the_name_on_a_card_never_answers_another_mail(n, mail, after):
+    def cards(mails):
+        reply = {**SAVE, "title": "Reply"}
+        return [e for i, m in enumerate(mails) for e in (text(100 + 200 * i, m), {**reply, "y": 240 + 200 * i})]
+
+    client = Desktop(cards([ANN, BOB]))
+
+    async def new_mail():
+        client.elements = cards(after)
+
+    _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{n}\ndone"], "done")))
+    assert client.lines == [] and f"stale_target: #{n}" in asked[1]
+
+
+@pytest.mark.parametrize("then, later", [("0:41", "0:42"), ("1:02:03", "1:02:04"), ("0:41 / 3:20", "0:42 / 3:20")])
+def test_a_running_clock_beside_a_button_does_not_stop_a_pick(then, later):
+    clock = {"role": "AXStaticText", "value": then, "x": 200, "y": 542, "w": 80, "h": 20}
     client = Desktop([MUTE, clock])
 
     async def ticks():
-        client.elements = [MUTE, {**clock, "value": "0:42 / 3:20"}]
+        client.elements = [MUTE, {**clock, "value": later}]
 
     asyncio.run(request(client, Writer([ticks, "act: click #1\ndone"])))
     assert client.lines == ["click 152 552"]

@@ -16,6 +16,7 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -52,6 +53,8 @@ ACTIONABLE = {
     "AXColorWell",
 }
 
+_TIME = r"\d+(?::\d\d){1,2}"
+CLOCK = re.compile(rf"{_TIME}(?:\s*/\s*{_TIME})?")  # a time that runs, such as 0:41 / 3:20 beside a video's buttons
 CONTENT = {"AXStaticText", "AXRow", "AXCell"}  # their value is what they show, not what was typed or chosen
 # What a press on goes to the thing itself, whatever text is shown there.
 SURFACES = {"AXCell", "AXRow", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
@@ -198,8 +201,11 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
 
 def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | None:
     """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
-    the client's ElementCheck), the same words on its line, and nothing new where a press on it lands. Else None:
-    a new row on top puts another row, or the button of another row, in the same place under the same name."""
+    the client's ElementCheck), the same texts around it, and nothing new where a press on it lands. Else None:
+    a new row on top puts another row, or the button of another row, in the same place under the same name.
+
+    The texts around it are those on its line. With another control of its kind and name, they are all on the
+    screen: in a card, the name can stand above the button."""
 
     def named(e: dict) -> dict:
         names = names_at(0, 0, e)
@@ -207,15 +213,19 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
             names.pop("value", None)  # typing or a choice changes it
         return names
 
-    def words(listed: list[dict]) -> list[dict]:
-        y, reach = centre(el)[1], min(el["h"] // 2, 20)
-        line = [e for e in listed if e["role"] in CONTENT and e["y"] < y + reach and y - reach < e["y"] + e["h"]]
-        # Without a letter it is a clock or a counter, such as the time beside the buttons of a video.
-        return [named(e) for e in line if any(c.isalpha() for c in element_name(names_at(0, 0, e)))]
-
     then, now, me = list(then), list(now), named(el)
-    same = (e for e in now if named(e) == me and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h")))
-    if (again := next(same, None)) is None or words(then) != words(now):
+    alike = [e for e in now if named(e) == me]
+    again = next((e for e in alike if all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))), None)
+    one_of_its_kind = len(alike) == 1 and sum(named(e) == me for e in then) == 1
+    y, reach = centre(el)[1], min(el["h"] // 2, 20)
+
+    def texts(listed: list[dict]) -> list[dict]:
+        around = [e for e in listed if e["role"] in CONTENT]
+        if one_of_its_kind:
+            around = [e for e in around if e["y"] < y + reach and y - reach < e["y"] + e["h"]]
+        return [names for e in around if not CLOCK.fullmatch(element_name(names := named(e)))]
+
+    if again is None or texts(then) != texts(now):
         return None
     parts = [named(e) for e in parts_at(el, then, *centre(el))]
     return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
