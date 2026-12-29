@@ -88,6 +88,7 @@ class LiveBackend(Protocol):
     max_fps: float  # frames per second the provider accepts
     audio_rate: int  # PCM16 sample rate the provider wants (we resample if needed)
     prefers_crops: bool  # each image is a separate, costly item: send changed regions
+    words_first: bool  # optional, False: the model gets the transcript, so no line comes before the words it is for
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None: ...

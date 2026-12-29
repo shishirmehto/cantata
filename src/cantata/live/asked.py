@@ -17,7 +17,7 @@ from ..decide.local import readings, risky
 from ..elements import names_at
 from ..safety.gate import TEXT_VERBS, has_line_break
 
-# What fields for messages and for searches are called, in the languages of the gate's word lists.
+# What fields for messages and for searches are called, in the languages of the gate's risk words (decide/local.py).
 MESSAGE = re.compile(
     r"messag|mensa[gj]|nachricht|comment|comentari|kommentar|\bchats?\b|сообщени|комментари|\bчат|رسال|تعليق|دردشة|"
     r"संदेश|मैसेज|टिप्पणी|चैट|消息|訊息|短信|簡訊|私信|留言|评论|評論|聊天|メッセージ|コメント|チャット|메시지|댓글|채팅"
@@ -36,19 +36,21 @@ class Asked:
     left: str = ""  # what the user said since confirming a line that commits: the yes completes what came before it
     acted: bool = False  # a line ran for it
     ended: bool = False  # its turn ended too: the next words are a new request
+    known: bool = False  # the words of what was said last are here
 
-    def hear(self, words: str) -> None:
+    def hear(self, words: str, known: bool = True) -> None:
         if self.ended:
             self.said, self.left, self.acted, self.ended = self.left + "\n", "", False, False
         self.said += words
         self.left += words
+        self.known = known
 
     def line(self, cmd: Command, ran: bool, confirmed: bool) -> None:
         self.acted = self.acted or ran
         if not ran:
             self.left = self.said  # refused or failed: the next request may still be about it
         elif confirmed and (cmd.verb not in TEXT_VERBS or has_line_break(cmd.args["text"])):
-            self.left = ""
+            self.left = ""  # a confirmed click on Send finishes a send as Return does
 
     def turn_ended(self) -> None:
         self.ended = self.acted
@@ -65,7 +67,9 @@ def why(cmd: Command, focus: dict, asked: Asked) -> str:
     what = element_describe(focus)
     if returns and ("Secure" in focus["role"] or any(MESSAGE.search(r) for r in readings(element_name(focus)))):
         return f"target is {what}"
-    return f"target is {what}, to send, delete, pay or sign in" if risky(asked.said) else ""
+    if risky(asked.said):
+        return f"target is {what}, to send, delete, pay or sign in"
+    return f"target is {what}, your words are not known" if returns and not asked.known else ""
 
 
 def is_search(focus: dict, elements: Iterable[dict]) -> bool:

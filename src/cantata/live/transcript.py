@@ -128,6 +128,7 @@ class TranscriptLiveBackend:
 
     audio_rate = 24_000
     prefers_crops = False
+    words_first = True
     result_frames = True  # each tool result goes back with the screen
     max_fps = 4.0  # send_frame only keeps the newest frame, so a turn starts on a fresh screen
 
