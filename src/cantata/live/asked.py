@@ -69,7 +69,7 @@ def why(cmd: Command, focus: dict, asked: Asked) -> str:
         return f"target is {what}"
     if risky(asked.said):
         return f"target is {what}, to send, delete, pay or sign in"
-    return f"target is {what}, your words are not known" if returns and not asked.known else ""
+    return "" if asked.known else f"target is {what}, your words are not known"
 
 
 def is_search(focus: dict, elements: Iterable[dict]) -> bool:

@@ -147,9 +147,11 @@ class Text(TranscriptLiveBackend):
         self.name = "claude-code-live:sonnet"
         super().__init__(self, ScriptedSTT())
 
-    async def open(self, system, tools): ...
+    async def open(self, system, tools):
+        return None
 
-    async def warm(self): ...
+    async def warm(self):
+        return None
 
     async def turn(self, text, frame, notes=()):
         while (call := await self.inbox.get()) is not None:
@@ -494,6 +496,18 @@ def test_return_asks_when_there_are_never_any_words():
     assert app.asked == ['press enter (textarea "Note", your words are not known)']
 
 
+@pytest.mark.parametrize("said, backend", [(SPEAKS, "gemini"), (SPEAKS, "openai"), ("tick the box", "astra")])
+def test_space_on_a_control_asks_without_the_words(said, backend):
+    app = live(said, acts("press space"), backend=backend, focus=LENA)
+    assert app.asked == ['press space (button "Lena Ortiz", your words are not known)']
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_space_on_a_control_runs_once_the_words_are_here_and_harmless(backend):
+    app = live("tick the box", acts("press space"), backend=backend, focus=LENA)
+    assert app.asked == [] and app.lines == ["press space"]
+
+
 @pytest.mark.parametrize("backend", EARLY)
 def test_without_the_words_only_a_commit_outside_a_search_asks(backend):
     lines = ['click @"Note"', 'type "Milk and eggs"', "press space", 'click @"Search"', 'type "trams"', "press enter"]
@@ -513,10 +527,11 @@ def test_a_cough_during_the_turn(backend, asked):
     assert len(live("start a new line", COUGHS, RETURN, backend=backend, focus=NOTE).asked) == asked
 
 
-def test_with_a_transcript_core_the_words_always_come_before_the_line():
+@pytest.mark.parametrize("line, focus", [("press enter", NOTE), ("press space", LENA)])
+def test_with_a_transcript_core_the_words_always_come_before_the_line(line, focus):
     """Claude on the user's plan: the model gets the transcript, so what is said meanwhile is never its request."""
-    app = live("start a new line", RETURN, SPEAKS, RETURN, backend="text", focus=NOTE)
-    assert app.asked == [] and app.lines == ["press enter", "press enter"]
+    app = live("go on", acts(line), SPEAKS, acts(line), backend="text", focus=focus)
+    assert app.asked == [] and app.lines == [line, line]
     assert app.events.index("transcript_in") < app.events.index("tool_call")
 
 
