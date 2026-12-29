@@ -1,0 +1,206 @@
+"""A click in Live asks by the name of what it lands on, as the planner's clicks do, on every Live backend."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+from test_live_astra import FakeCodex
+from test_live_transcript import MacClient, ScriptedProvider, ScriptedSTT, mac_session, say, until
+
+from cantata.config import Config
+from cantata.live.agent import LiveAgent
+from cantata.live.astra import AstraLiveBackend
+from cantata.live.gemini import GeminiLiveBackend
+from cantata.live.openai import OpenAIRealtimeBackend
+from cantata.live.resolve import Resolver
+from cantata.live.transcript import ProviderTurns, transcript_backend
+
+BUTTONS = [
+    {"role": "AXButton", "title": title, "x": 100 * n, "y": 100, "w": 60, "h": 30}
+    for n, title in enumerate(("Bold", "Send", "Delete", "Pay", "Italic"), 1)
+]
+ICON = {"role": "AXButton", "title": "Bin", "help": "Move to Trash", "x": 700, "y": 100, "w": 30, "h": 30}
+OK = {"role": "AXButton", "title": "OK", "dialog": "Delete Report 12?", "x": 600, "y": 500, "w": 80, "h": 30}
+TEXT = {"role": "AXStaticText", "value": "Submit order", "x": 900, "y": 100, "w": 90, "h": 20}
+CLOSE_BY = {"role": "AXButton", "title": "Underline", "x": 205, "y": 95, "w": 60, "h": 30}
+BOX = {"role": "AXTextField", "label": "Search", "x": 100, "y": 300, "w": 300, "h": 30}
+
+
+class Desktop(MacClient):
+    """The app in Background mode: it says what accessibility lists, and what the user answers."""
+
+    def __init__(self, approve=False):
+        super().__init__()
+        self.approve = approve
+        self.asked: list[str] = []
+
+    async def send(self, msg):
+        ev = json.loads(msg)
+        if ev["type"] == "ax.query":
+            found = {"elements": [*BUTTONS, ICON, OK, TEXT, CLOSE_BY, BOX], "frame": [1280, 800]}
+            self.session.resolve(ev["data"]["query_id"], found)
+        elif ev["type"] == "confirm.request":
+            self.asked.append(ev["data"]["summary"])
+            self.session.resolve(ev["data"]["confirm_id"], self.approve)
+        await super().send(msg)
+
+
+class Gemini(GeminiLiveBackend):
+    """The real adapter on a scripted connection."""
+
+    def __init__(self):
+        super().__init__(api_key="k")
+        self.inbox, self.results = asyncio.Queue(), []
+
+    async def connect(self, system, tools):
+        async def answered(responses):
+            self.results += [r["response"] for r in responses]
+
+        async def nothing(*a, **kw):
+            return True
+
+        self.session = SimpleNamespace(
+            recv_message=self.inbox.get, send_tool_response=answered, send_frame=nothing, close=nothing
+        )
+
+    async def calls(self, name, args):
+        await self.inbox.put({"toolCall": {"functionCalls": [{"id": "c", "name": name, "args": args}]}})
+
+
+class OpenAI(OpenAIRealtimeBackend):
+    def __init__(self):
+        super().__init__(api_key="k")
+        self.inbox, self.results = asyncio.Queue(), []
+
+    async def connect(self, system, tools):
+        async def sent(payload):
+            item = json.loads(payload).get("item") or {}
+            if item.get("type") == "function_call_output":
+                self.results.append(json.loads(item["output"]))
+
+        self._ws = SimpleNamespace(recv=self.inbox.get, send=sent)
+
+    async def calls(self, name, args):
+        done = {"type": "response.function_call_arguments.done", "call_id": "c", "name": name}
+        await self.inbox.put(json.dumps({**done, "arguments": json.dumps(args)}))
+
+
+class Astra(AstraLiveBackend):
+    def __init__(self):
+        self.codex = FakeCodex()
+        super().__init__(client=self.codex)
+
+    @property
+    def results(self):
+        return [json.loads(result["contentItems"][0]["text"]) for _, result in self.codex.replies]
+
+    async def calls(self, name, args):
+        if not self.turn_id:
+            await self.send_text("do it")
+        params = {"threadId": "th_1", "turnId": self.turn_id, "tool": name, "arguments": args}
+        await self.codex.queue.put({"id": 7, "method": "item/tool/call", "params": params})
+
+
+BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra}
+
+
+def live(*calls, backend="gemini", approve=False):
+    """The model makes these tool calls, one after the other: (their results, the app)."""
+
+    async def run():
+        s, _ = mac_session()
+        client = Desktop(approve)
+        s.ws, client.session = client, s
+        s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
+        model = BACKENDS[backend]()
+        s.live = agent = LiveAgent(s, model, Resolver(s.ax_query, None, s.ring.newest), None)
+        await agent.start()
+        for n, (name, args) in enumerate(calls, 1):
+            await model.calls(name, args)
+            await until(lambda: len(model.results) == n)  # noqa: B023 - awaited here
+        s.live = None
+        await agent.close()
+        return model.results, client
+
+    return asyncio.run(run())
+
+
+def act(*lines):
+    return "act", {"lines": list(lines)}
+
+
+@pytest.fixture(autouse=True)
+def quick_results(monkeypatch):
+    monkeypatch.setattr("cantata.live.agent.POST_ACTION_WAIT_S", 0.01)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", ["Send", "Delete", "Pay"])
+def test_a_click_on_a_named_risky_control_asks_and_does_not_run_unconfirmed(name, backend):
+    [result], client = live(act(f'click @"{name}"'), backend=backend)
+    assert len(client.asked) == 1 and client.lines == []
+    assert not result["ok"] and "not confirmed" in result["error"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_click_on_a_find_ref_asks_by_the_name_that_was_found(backend):
+    [found, result], client = live(("find", {"target": "Send button"}), act("click @t1"), backend=backend)
+    assert found["ref"] == "t1" and not result["ok"]
+    assert len(client.asked) == 1 and client.lines == []
+
+
+def test_a_text_models_click_asks_by_name_too():
+    async def run():
+        s, _ = mac_session()
+        client = Desktop()
+        s.ws, client.session = client, s
+        s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
+        turns = ProviderTurns(ScriptedProvider('act: click @"Send"', "done"), name="claude-code-live:sonnet")
+        backend = transcript_backend(turns, Config(), stt=ScriptedSTT("press the button"))
+        s.live = agent = LiveAgent(s, backend, Resolver(s.ax_query, None, s.ring.newest), None)
+        await agent.start()
+        await until(lambda: backend.frame is not None)
+        await say(agent)
+        await until(lambda: turns.history)
+        s.live = None
+        await agent.close()
+        return client
+
+    client = asyncio.run(run())
+    assert len(client.asked) == 1 and client.lines == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'double @"Send"',
+        'click @"Bin"',  # its help says "Move to Trash"
+        'click @"Send" right',
+        'drag @"Bold" @"Bin"',
+        'click @"OK"',  # under "Delete Report 12?"
+        'click @"Submit order"',  # a text goes by what it says
+        "click 240 120",  # a point beside the ref: judged as the ref that allows it
+    ],
+)
+def test_every_pointer_line_is_judged_by_its_target(line):
+    [_, result], client = live(("find", {"target": "Send"}), act(line))
+    assert len(client.asked) == 1 and client.lines == [] and not result["ok"]
+
+
+def test_a_target_found_earlier_does_not_name_a_later_click():
+    """Refs stay for the whole Live session, and another control can be where one was."""
+    [_, result], client = live(("find", {"target": "Send"}), act('click @"Underline"'))
+    assert client.asked == [] and client.lines == ["click 235 110"] and result["ok"]
+
+
+def test_a_confirmed_click_runs():
+    [result], client = live(act('click @"Send"'), approve=True)
+    assert len(client.asked) == 1 and client.lines == ["click 230 115"] and result["ok"]
+
+
+def test_harmless_targets_do_not_ask():
+    lines = ['click @"Bold"', 'move @"Send"', 'click @"search field"', 'type "hello"', 'drag @"Bold" @"Italic"']
+    [result], client = live(act(*lines))
+    assert client.asked == [] and result["ok"]
+    assert client.lines == ["click 130 115", "move 230 115", "click 250 315", 'type "hello"', "drag 130 115 530 115"]

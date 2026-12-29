@@ -117,6 +117,7 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    element: dict | None = None  # what accessibility lists there; None when a grounding model found it
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -279,6 +280,7 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            c,
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
