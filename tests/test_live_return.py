@@ -663,7 +663,7 @@ def test_a_line_from_an_mcp_client_is_judged_as_before():
         s.ws, app.session = app, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         s.live = LiveAgent(s, Gemini(), Resolver(s.ax_query, None, s.ring.newest), None)
-        s.live.asked.hear("send it to Lena", final=True)
+        s.live.asked.hear("send it to Lena")
         reports = asyncio.create_task(app.report())
         await asyncio.sleep(0.05)
         await s.call("act", lines=['type "hi"', "press enter"])

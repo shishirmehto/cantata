@@ -54,7 +54,7 @@ class Asked:
             self.heard = [*self.heard[-LAST:], ""]
             self.later += 1
 
-    def hear(self, words: str, final: bool) -> None:
+    def hear(self, words: str, final: bool = True) -> None:
         self.heard[-1] += words
         self.known = True
         if final:
