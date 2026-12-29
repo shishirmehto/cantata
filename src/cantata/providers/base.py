@@ -60,6 +60,7 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    api_ms: float | None = None  # the API's own time for the turn, when the provider reports it
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

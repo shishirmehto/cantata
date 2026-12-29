@@ -237,16 +237,17 @@ class Config:
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
-    # Claude via your Claude Code (provider "claude-code:", opt-in): runs the
-    # user's own signed-in `claude` CLI. Same rules as codex_bin.
+    # Claude via your Claude Code (provider "claude-code:", also Auto's Claude):
+    # runs the user's own signed-in `claude` CLI. Same rules as codex_bin.
     claude_bin: str = ""
 
     # provider "auto:": every connected model here is used, each task routed
-    # to the best one (providers/auto.py). Members with no key, or chatgpt:
-    # without a Codex CLI, are skipped.
+    # to the best one (providers/auto.py). Members with no key, claude-code:
+    # without a Claude Code CLI, and chatgpt: without a Codex CLI are skipped.
+    # Same list as BrainLaunch.autoMembers in the app.
     auto_members: list[str] = field(
         default_factory=lambda: [
-            "anthropic:claude-haiku-5-5",
+            "claude-code:haiku",
             "chatgpt:",
             "openai:gpt-6-luna",
             "gemini:gemini-3.1-flash-lite",

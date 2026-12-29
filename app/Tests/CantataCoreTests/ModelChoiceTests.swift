@@ -53,6 +53,13 @@ import Testing
         #expect(ModelChoice.offer(provider: "Local", chatgpt: .missing, keySaved: noKeys) == nil)
     }
 
+    @Test func autoWithNoKeyGetsNoOffer() {
+        // Its Claude and ChatGPT members are CLI sign-ins, so "needs a key" would be false.
+        for state in [ChatGPTPlan.SignIn.unchecked, .missing, .chatgpt] {
+            #expect(ModelChoice.offer(provider: "Auto", chatgpt: state, keySaved: noKeys) == nil, "\(state)")
+        }
+    }
+
     @Test func savingAKeyLeavesTheDemoModel() {
         #expect(ModelChoice.providerAfterSavingKey(current: "Demo", account: "ANTHROPIC_API_KEY") == "Anthropic")
         #expect(ModelChoice.providerAfterSavingKey(current: "Demo", account: "OPENAI_API_KEY") == "OpenAI")
