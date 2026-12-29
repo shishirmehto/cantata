@@ -159,18 +159,23 @@ def names_at(x: int, y: int, e: dict) -> dict:
     return {"role": "", **el, "x": x, "y": y, "w": 1, "h": 1}
 
 
-def pressed(el: dict, listed: Iterable[dict]) -> dict:
-    """What a press on the centre of `el` lands on, by every name the app lists there: each control under
-    the point, whatever was picked, and the text shown there. The text in a row or a field does not count:
-    a mail about sending is not a Send button."""
+def parts_at(el: dict, listed: Iterable[dict]) -> list[dict]:
+    """What else a press on the centre of `el` lands on: each control under the point, whatever was picked, and
+    the text shown there. The text of a row or a field does not count: a mail about sending is not a Send button."""
     x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
     under = [e for e in listed if e != el and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]]
-    parts = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
-    if el.get("role") not in SURFACES:
-        parts += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
-    at = names_at(x, y, el)
-    names = [name for e in parts for name in element_names(names_at(x, y, e))]
-    if names:
+    controls = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
+    on_control = controls or el.get("role") in ACTIONABLE - SURFACES
+    if on_control or not any(e.get("role") in SURFACES for e in (el, *under)):
+        controls += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
+    return controls
+
+
+def pressed(el: dict, listed: Iterable[dict]) -> dict:
+    """What a press on the centre of `el` lands on, by every name the app lists there, for the safety gate."""
+    x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+    at, parts = names_at(x, y, el), [names_at(x, y, e) for e in parts_at(el, listed)]
+    if names := [name for e in parts for name in element_names(e)]:
         at["label"] = " ".join(dict.fromkeys(filter(None, [at.get("label"), *names])))
     if "dialog" not in at and (dialog := next(filter(None, map(element_dialog, parts)), "")):
         at["dialog"] = dialog
@@ -179,17 +184,17 @@ def pressed(el: dict, listed: Iterable[dict]) -> dict:
 
 def unchanged(el: dict, then: Iterable[dict], now: Iterable[dict]) -> bool:
     """Is `el`, listed among `then`, still there `now`, with the same role, names and frame (within a pixel,
-    as the client's ElementCheck), and does a press on it land on the same things?"""
+    as the client's ElementCheck), and nothing new where a press on it lands?"""
 
-    def lands(listed: Iterable[dict]) -> dict:
-        return {k: v for k, v in pressed(el, listed).items() if k != "value"}  # typing changes a value
+    def named(e: dict) -> dict:  # a value may change: typing does that
+        return {k: v for k, v in names_at(0, 0, e).items() if k != "value"}
 
-    def same(e: dict) -> bool:
-        kept = (k for k in {*e, *el} - {"x", "y", "w", "h", "enabled"} if k != "value" or el["role"] == "AXStaticText")
-        return all(e.get(k) == el.get(k) for k in kept) and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))
-
-    twin = next((e for e in now if same(e)), None)
-    return twin is not None and lands(then) == lands(e for e in now if e is not twin)
+    now = list(now)
+    twin = next(
+        (e for e in now if named(e) == named(el) and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))), None
+    )
+    was = [named(e) for e in parts_at(el, then)]
+    return twin is not None and all(named(e) in was for e in parts_at(twin, now))
 
 
 def parse_table(data: dict) -> ElementTable:

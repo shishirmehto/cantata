@@ -115,9 +115,9 @@ class Found:
     label: str
     via: str  # "ax" | "grounder:<name>"
     ms: float
+    element: dict  # what is there, for the safety gate (elements.names_at)
     score: float = 1.0
     role: str = ""
-    element: dict | None = None  # every name of what is there (elements.pressed); None: a grounding model found it
     # What the app listed when this was found, to tell later whether it is still there: the element, and all of them.
     then: tuple[dict | None, list[dict]] | None = None
 
@@ -293,19 +293,24 @@ class Resolver:
         cut = len(on_frame) > MAX_ELEMENTS
         return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements, truncated=cut)
 
-    def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict]) -> Found:
+    def _listed(self, cands: list[dict] | None) -> list[dict]:
         frame = self.frame()
         size = (frame.width, frame.height) if frame is not None else ()
-        el, then = listed(c, *size), [e for raw in cands if (e := listed(raw, *size))]
+        return [el for c in cands or () if (el := listed(c, *size))]
+
+    def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict]) -> Found:
+        x, y = int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
+        then = self._listed(cands)
+        el = next(iter(self._listed([c])), None)
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            x,
+            y,
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
+            pressed(el or {**c, "x": x, "y": y, "w": 1, "h": 1}, then),
             score,
             c.get("role", ""),
-            pressed(el or c, then),
             (el, then),
         )
 
@@ -380,10 +385,11 @@ class Resolver:
             if c is not None:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8, cands)
-        return await self.ground(target)
+        return await self.ground(target, cands)
 
-    async def ground(self, target: str) -> Found | None:
-        """Ask the grounding model alone, when there is one."""
+    async def ground(self, target: str, cands: list[dict] | None) -> Found | None:
+        """Ask the grounding model alone, when there is one. Its point goes by the words the model used and by
+        what accessibility lists there (`cands`)."""
         t0 = time.perf_counter()
         frame = self.frame()
         if self.grounder is not None and frame is not None:
@@ -393,8 +399,14 @@ class Resolver:
                 pt = None
             if pt:
                 self.stats["grounder"] += 1
+                spot = {"role": "", "title": target, "x": pt[0], "y": pt[1], "w": 1, "h": 1}
                 return Found(
-                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                    *pt,
+                    target,
+                    f"grounder:{self.grounder.name}",
+                    (time.perf_counter() - t0) * 1000,
+                    pressed(spot, self._listed(cands)),
+                    0.7,
                 )
         self.stats["miss"] += 1
         return None

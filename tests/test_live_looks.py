@@ -266,6 +266,32 @@ def test_a_later_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, af
     assert "stale_target: #2 moved or changed" in asked[1]
 
 
+def test_a_later_pick_runs_when_what_covered_it_is_gone():
+    option = {"role": "AXMenuItem", "title": "Canada", "x": 100, "y": 390, "w": 200, "h": 60}
+    client = Desktop([option, SAVE])
+
+    async def closes():
+        await until(lambda: client.lines == ["click 200 420"])
+        client.elements = [SAVE]
+
+    asyncio.run(request(client, Writer(["act: click #1\n", closes, "act: click #2\ndone"])))
+    assert client.lines == ["click 200 420", "click 140 415"] and client.asked == []
+
+
+@pytest.mark.parametrize("role, asked", [("AXRow", 0), ("AXButton", 1)])
+def test_a_grounded_point_goes_by_the_text_of_a_button_but_not_of_a_row(role, asked):
+    class Grounder:
+        name = "eyes"
+
+        async def locate(self, target, frame):
+            return 600, 220
+
+    text = {"role": "AXStaticText", "value": "Send it now", "x": 550, "y": 210, "w": 100, "h": 20}
+    client = Desktop([{**ROW, "title": "", "role": role}, text])
+    asyncio.run(request(client, Writer('act: click @"blue thing"\ndone'), grounder=Grounder()))
+    assert len(client.asked) == asked and client.lines == ([] if asked else ["click 600 220"])
+
+
 def test_a_later_pick_runs_when_only_a_value_changed_or_a_rounding():
     client = Desktop([SEARCH, SAVE])
 

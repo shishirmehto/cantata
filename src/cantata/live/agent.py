@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import ElementTable, names_at, pressed, unchanged
+from ..elements import ElementTable, pressed, unchanged
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage, log
 from .resolve import Found, Resolver, describe
@@ -145,7 +145,6 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))(?:@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)
 # Guide's `point` (it shows a place, never acts), whose target is only the
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
-RAW_TOLERANCE_PX = 16
 STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
 MAX_LINES = 12  # an act or draw call runs at most this many lines; the result names the rest
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
@@ -637,24 +636,26 @@ class LiveAgent:
         desc, number = m.group(1) or m.group(2), m.group(4)
         if ref := m.group(3):
             f = self.refs.get(ref)
-            if f is not None and f.then is not None and not await self._still_there(*f.then):
-                return None, f"stale_target: {ref} moved or changed since it was found"
-            return f, f"unknown ref {ref}"
+            if f is None:
+                return None, f"unknown ref {ref}"
+            if f.then is None:  # a grounding model found it, so there is nothing to compare: look again
+                return await self.resolver.find(f.label), f"stale_target: {ref} is not there any more"
+            return f if await self._still_there(*f.then) else None, f"stale_target: {ref} moved or changed"
         if number:
             table = self.seen.elements if self.seen is not None else None
             el = table.get(int(number[1:])) if table is not None else None
             if el is None:
                 return None, f"{number} is not in the list of this screen"
             if self._ran_t is not None and not await self._still_there(el, list(table.elements.values()), LIST_WAIT_S):
-                return None, f"stale_target: {number} moved or changed since the screenshot"
+                return None, f"stale_target: {number} moved or changed"
             at = pressed(el, table.elements.values())
-            f = Found(at["x"], at["y"], describe(el), "list", 0.0, element=at, then=(el, list(table.elements.values())))
+            f = Found(at["x"], at["y"], describe(el), "list", 0.0, at, then=(el, list(table.elements.values())))
         elif self.seen is None:
             f = await self.resolver.find(desc)
         elif self.seen.elements is None or self.seen.elements.truncated:
             f = await self.resolver.find(desc, wait_s=MISS_WAIT_S)
         else:  # not in the list, or the model had picked it there: a name that looks like it is something else
-            f = await self.resolver.ground(desc)
+            f = await self.resolver.ground(desc, list(self.seen.elements.elements.values()))
         if f is not None:
             self._ref(f)
         return f, f"could not find {desc!r} on screen"
@@ -711,16 +712,10 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                at = [f for f in used if (f.x, f.y) == (x, y)] or [
-                    f
-                    for f in self.refs.values()
-                    if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
-                ]
-                # What only the grounding model found goes by what it was asked for.
-                named = [names_at(x, y, f.element or {"title": f.label}) for f in at]
-                if not named or any(el != named[0] for el in named):  # a raw point near none, or between two
+                at = next((f for f in used if (f.x, f.y) == (x, y)), None)
+                if at is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
-                landed.append(named[0])
+                landed.append(at.element)
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
