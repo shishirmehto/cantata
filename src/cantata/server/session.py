@@ -561,7 +561,9 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"), speak=d.get("speak") is True, only_my_voice=d.get("only_my_voice") is True
+                    )
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -936,10 +938,20 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, only_my_voice=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.voiceprint import VoiceprintError
 
-        if self.live is not None or self.guard_tripped():
+        if self.guard_tripped():
+            return
+        if (agent := self.live) is not None:  # the user changed who it listens to
+            detail = {}
+            try:
+                await self.live_listen(agent.backend, only_my_voice)
+            except VoiceprintError as exc:
+                detail = {"error": str(exc)}  # what was in force stays
+            if self.live is agent:
+                await self.report_live(**detail)
             return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
@@ -958,6 +970,7 @@ class Session:
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            await self.live_listen(backend, only_my_voice)
             grounder = None
             if cfg.grounder:
                 try:
@@ -973,7 +986,8 @@ class Session:
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
-            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            kind = "" if isinstance(exc, VoiceprintError) else f"{type(exc).__name__}: "
+            reason = " ".join(redact(f"{kind}{exc}").split())[:300]
             print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
             if backend is not None:
                 with suppress(Exception):  # keep the original startup error
@@ -984,8 +998,30 @@ class Session:
         self.live = agent
         self.audio.clear()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.report_live()
         await self.label("Listening")
+
+    async def live_listen(self, backend, only_my_voice):
+        """Who Live acts on: the enrolled voice only, or everyone. Raises VoiceprintError when that voice cannot
+        be told apart now. A backend without `voice_gate` gives the microphone to its model, so it hears everyone."""
+        if not hasattr(backend, "voice_gate"):
+            return
+        from ..live.voiceprint import VoiceGate
+
+        backend.voice_gate = await asyncio.to_thread(VoiceGate.load, self.cfg.data_dir) if only_my_voice else None
+
+    async def report_live(self, **detail):
+        """Tell the client that Live runs, and who it listens to: what is in force, not what was asked for."""
+        backend = self.live.backend
+        await self.emit(
+            "live.state",
+            on=True,
+            provider=backend.name,
+            fps=backend.max_fps,
+            audio_rate=24000,
+            only_my_voice=getattr(backend, "voice_gate", None) is not None,
+            **detail,
+        )
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None

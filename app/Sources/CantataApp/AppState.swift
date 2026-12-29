@@ -281,6 +281,7 @@ final class AppState: ObservableObject {
     let memory: MemoryStore
     let loginItem: LaunchAtLogin
     let microphones: AudioInputListing
+    let voiceprint: VoiceEnrolment
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
     @Published var status: ConnectionStatus = .off
@@ -298,6 +299,9 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
+    /// Ask Live to act only on speech that sounds like the user (Settings >
+    /// Voice). Off by default. `liveDetail` says what is in force.
+    @Published private(set) var onlyMyVoice: Bool { didSet { defaults.set(onlyMyVoice, forKey: "onlyMyVoice") } }
     /// Live follows the provider and model above (LiveModel): every use of it
     /// here (start, consent, keys, Settings) reads this one answer.
     var liveModel: LiveModel { .picked(provider: provider, model: model, saved: savedLiveProvider) }
@@ -336,11 +340,13 @@ final class AppState: ObservableObject {
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
-         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
+         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
+         voiceprint: VoiceEnrolment = VoiceEnrolment()) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
+        self.voiceprint = voiceprint
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -375,6 +381,7 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         savedLiveProvider = d.string(forKey: "liveProvider")
+        onlyMyVoice = d.bool(forKey: "onlyMyVoice")
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -400,6 +407,9 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        voiceprint.device = { [weak self] in self?.chosenMicrophone }
+        voiceprint.blocked = { [weak self] in self?.recordingBlocked }
+        voiceprint.gone = { [weak self] in self?.setOnlyMyVoice(false) }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -631,7 +641,7 @@ final class AppState: ObservableObject {
     /// The only way Live starts in a session.
     private func startLive(in s: ClientSession) {
         guard consented(live: true) else { return }
-        s.startLive(provider: liveProvider)
+        s.startLive(provider: liveProvider, onlyMyVoice: onlyMyVoice)
     }
 
     /// Ends the session at once, or the attempt to open one, so nothing more
@@ -772,9 +782,15 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            if !l.on, self.live, let error = l.error { self.overlay.model.showError(error) }  // endLive clears liveDetail
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            if !l.on, self.live, let error = l.error {
+                self.overlay.model.showError(error)  // endLive clears liveDetail
+                if self.onlyMyVoice { self.overlay.model.hint(error) }  // the pill cuts a long reason
+            }
+            self.unanswered?.cancel()
+            // An error while Live stays on: a change was refused, and the detail says what is still in force.
+            self.liveDetail = (l.on ? nil : l.error) ?? Self.liveDetail(l, askedOnlyMyVoice: self.onlyMyVoice)
             if !l.on && self.live { self.endLive(notify: false) }
+            self.warnWhenEveryoneIsHeard()
             if !l.on && self.listening {  // ⌃Space pressed while Live was going off
                 self.overlay.model.microphoneOpen = true
                 self.overlay.model.set(state: .listening)
@@ -891,6 +907,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Voice stays on this Mac: Live is off")
             return
         }
+        guard !refusedWhileRecording() else { return }
         guard consented(live: true) else { return }  // no audio or frame before
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
@@ -922,10 +939,55 @@ final class AppState: ObservableObject {
         overlay.model.showBrainLabel()  // a typed task can outlive Live
     }
 
+    // MARK: - Only my voice
+
+    /// Needs a voiceprint on this Mac. While Live runs, the brain hears about it at once.
+    func setOnlyMyVoice(_ on: Bool) {
+        guard on != onlyMyVoice, !on || voiceprint.recorded else { return }
+        onlyMyVoice = on
+        guard live, let session, status == .connected else { return }  // else live.start carries it on connecting
+        if let l = session.live { liveDetail = Self.liveDetail(l, askedOnlyMyVoice: on) }
+        startLive(in: session)
+        // An older brain never answers this one.
+        unanswered?.cancel()
+        let late = DispatchWorkItem { [weak self] in self?.warnWhenEveryoneIsHeard() }
+        unanswered = late
+        DispatchQueue.main.asyncAfter(deadline: .now() + liveAnswerWait, execute: late)
+    }
+
+    private var unanswered: DispatchWorkItem?
+    var liveAnswerWait = 3.0
+
+    /// "Only your voice · sonnet · 4 fps": what `live.state` says is in force, never the setting.
+    static func liveDetail(_ l: LiveState, askedOnlyMyVoice asked: Bool) -> String? {
+        let whose = l.only_my_voice == true ? "Only your voice" : asked ? "Hears everyone" : nil
+        let model = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+        let parts = [whose, model].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func warnWhenEveryoneIsHeard() {
+        guard live, onlyMyVoice, let l = session?.live, l.only_my_voice != true else { return }
+        overlay.model.hint(l.error.map { "Live hears everyone. \($0)" } ?? "This Live model hears everyone, not only you")
+    }
+
+    /// Live and the talk keys would act on the sentences the user reads out loud.
+    var recordingBlocked: String? {
+        if live { return "Turn Live off to record. It would act on the sentences." }
+        if listening { return "Let go of the talk keys to record." }
+        return nil
+    }
+
+    private func refusedWhileRecording() -> Bool {
+        guard voiceprint.state == .recording else { return false }
+        overlay.model.showError("Finish recording your voice first")
+        return true
+    }
+
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Cantata at once
-        guard !listening, !live else { return }
+        guard !listening, !live, !refusedWhileRecording() else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()

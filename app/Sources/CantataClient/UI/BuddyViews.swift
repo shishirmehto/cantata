@@ -311,7 +311,7 @@ public struct SpeechBubble: View {
         HStack(spacing: 1) {
             Text(shown)
                 .font(Theme.Typography.bubble)
-                .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
+                .foregroundStyle(bubble.style == .say ? Theme.Palette.ink : Theme.Palette.ink2)
             if bubble.style == .transcript {
                 Rectangle().fill(Theme.Palette.accent).frame(width: 1.5, height: 15)
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
