@@ -466,25 +466,6 @@ def test_a_line_after_a_mode_change_runs_under_the_gate_of_the_new_mode():
     assert client.lines == ["click 630 135"] and len(client.asked) == 1
 
 
-def test_return_asks_when_something_else_acted_since_the_request_clicked_its_field(monkeypatch):
-    monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", 0.05)
-    client = Desktop([SEARCH, *BUTTONS])
-
-    async def another_client_acts():
-        await until(lambda: client.lines == ["click 1000 54"] and not client.session.turn_busy())
-        await client.session.call("act", lines=["click 630 135"])
-
-    asyncio.run(request(client, Writer(["act: click #1\n", another_client_acts, "act: press enter\ndone"])))
-    assert client.lines == ["click 1000 54", "click 630 135"] and len(client.asked) == 1
-
-
-def test_return_in_a_field_the_request_just_clicked_neither_asks_nor_waits_for_a_focus_report():
-    client = Desktop([SEARCH])  # its client never reports focus
-    provider = Writer('act: click #1\nact: type "flight receipts"\nact: press enter\ndone')
-    asyncio.run(request(client, provider, "search my mail for flight receipts"))
-    assert client.lines == ["click 1000 54", 'type "flight receipts"', "press enter"] and client.asked == []
-
-
 def test_a_number_the_model_was_not_shown_is_refused():
     many = [{**MUTE, "title": f"B{n}", "x": 10 + n % 40 * 30, "y": 10 + n // 40 * 40} for n in range(200)]
     client = Desktop(many)
@@ -669,10 +650,10 @@ def test_the_next_request_knows_what_ran_before_a_stop(when, silent, ran):
 
 @pytest.mark.parametrize("n", [5, 15])
 def test_the_record_of_a_stopped_request_has_every_call_with_its_result(n):
-    client, long = Desktop([SEARCH]), "word " * 140
+    client, long = Desktop([SEARCH]), "word-" * 140
     pieces = ["act: click #1\n", lambda: until(lambda: client.lines)]
     for i in range(n):  # each line is a call of its own
-        pieces += [f'act: type "{i} {long}{i}"\n', lambda i=i: until(lambda: len(client.lines) > i + 1)]
+        pieces += [f'act: type "{i}-{long}{i}"\n', lambda i=i: until(lambda: len(client.lines) > i + 1)]
 
     async def stops():
         await asyncio.sleep(0.05)
@@ -681,7 +662,7 @@ def test_the_record_of_a_stopped_request_has_every_call_with_its_result(n):
 
     _, asked = asyncio.run(request(client, Writer([*pieces, stops], "done"), requests=2))
     record = asked[1].split("What the user said")[0]
-    told = [i for i in range(n) if f'act: type "{i} word' in record]
+    told = [i for i in range(n) if f'act: type "{i}-word' in record]
     assert told == list(range(n - len(told), n)) and told
     if n == 5:
         assert len(told) == 5 and "act: click #1" in record and record.count("(ok)") == 6

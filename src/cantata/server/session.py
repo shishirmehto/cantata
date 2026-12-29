@@ -1071,15 +1071,10 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def live_act(self, lines, landed=(), seen=None):
+    async def live_act(self, lines, landed=()):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
         lists where the lines act (elements.pressed), so the gate can judge a click by its name. It judges
         a line that commits by what the user asked for as well (live/asked.py).
-
-        `seen` (live/agent.py Seen): the screen the model wrote the lines from. The lines of one screen
-        run in one brain, which then knows the field one of them clicked. A brain is built for one mode
-        and knows only its own lines, so a mode change, a command from anywhere else and the line after
-        one that failed get a new one.
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1098,18 +1093,13 @@ class Session:
             await self.fresh()
             try:
                 asked = self.live.asked if self.live is not None else Asked()
-                b, mode = seen.brain if seen else None, self.mode
-                if b is None or seen.ran_at != (mode, self.serial) or b.interrupted.is_set() or b.killswitch.stopped:
-                    b = self.brain()
+                b = self.brain()
                 try:
                     return await b.raw(lines, landed, asked)
                 except asyncio.CancelledError:
                     if not b.ran:
                         raise
                     return b.ran  # stopped, and what ran by then: the caller's task still counts as cancelled
-                finally:
-                    if seen:
-                        seen.brain, seen.ran_at = b, (mode, self.serial)  # the mode the brain was built for
             finally:
                 await self.label("Listening")
         finally:

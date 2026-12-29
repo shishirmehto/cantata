@@ -56,19 +56,16 @@ class Asked:
         self.ended = self.acted
 
 
-def returns(cmd: Command) -> bool:
-    """`cmd`, which types or presses Space or Return, has a Return in it."""
-    if cmd.verb in TEXT_VERBS:
-        return has_line_break(cmd.args["text"])
-    return "return" in cmd.args.get("keys", ()) or cmd.args.get("key") == "return"
-
-
 def why(cmd: Command, focus: dict, asked: Asked) -> str:
     """Why `cmd`, which types or presses Return or Space, asks before it reaches `focus`, or ""."""
-    if not returns(cmd) and focus["role"] in TEXT_ROLES:
+    if cmd.verb in TEXT_VERBS:
+        returns = has_line_break(cmd.args["text"])
+    else:
+        returns = "return" in cmd.args.get("keys", ()) or cmd.args.get("key") == "return"
+    if not returns and focus["role"] in TEXT_ROLES:
         return ""  # a space in a text field
     what = element_describe(focus)
-    if returns(cmd) and ("Secure" in focus["role"] or any(MESSAGE.search(r) for r in readings(element_name(focus)))):
+    if returns and ("Secure" in focus["role"] or any(MESSAGE.search(r) for r in readings(element_name(focus)))):
         return f"target is {what}"
     if risky(asked.said):
         return f"target is {what}, to send, delete, pay or sign in"

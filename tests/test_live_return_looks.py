@@ -1,10 +1,12 @@
 """Return in Live, for a model that picks from the list of the screen and writes several lines in one reply.
 
-The app reports keyboard focus over a second after a click. A Return in a search field that was just clicked does not
-wait for that. Every other one does, and asks wherever it asks when each line waits (test_live_return.py)."""
+Each line that presses what has keyboard focus waits until the app reports focus, over a second after a click, and
+asks wherever it asks when the lines come one by one (test_live_return.py)."""
 
 import asyncio
+import json
 import re
+import time
 
 import pytest
 import test_live_return as base
@@ -14,15 +16,14 @@ from test_live_return import (
     HARMLESS,
     MESSAGE,
     NOTE,
-    SCREEN,
-    SEARCH,
     acts,
     live,
 )
 from test_live_return import quick as quick
-from test_live_transcript import ScriptedProvider, ScriptedSTT
+from test_live_transcript import ScriptedProvider, ScriptedSTT, until
 
 from cantata.live.transcript import ProviderTurns, TranscriptLiveBackend
+from cantata.server.dispatch import FOCUS_REPORT_LAG_S
 
 
 class Looks(TranscriptLiveBackend):
@@ -54,11 +55,18 @@ class Looks(TranscriptLiveBackend):
         await self.inbox.put(args["lines"])
 
 
-class Silent(base.Mac):
-    """The app never says where keyboard focus is: what a reply knows of it before the first report comes."""
+class Late(base.Mac):
+    """The app reports focus as `publishState` of ClientSession.swift does: every 0.5 s it sends what it read 0.5 s
+    before, when that is new or the last report is a second old."""
 
     async def report(self):
-        await asyncio.sleep(3600)
+        read, sent, sent_t = {}, {}, 0.0
+        while True:
+            if read != sent or time.monotonic() - sent_t >= 1:
+                await self.session.receive(json.dumps({"type": "client.state", "data": {"held": [], "ax_focus": read}}))
+                sent, sent_t = read, time.monotonic()
+            read = {"role": self.focus["role"], "title": self.focus["label"], "after_cmd": self.ran or None}
+            await asyncio.sleep(0.5)
 
 
 @pytest.fixture(autouse=True)
@@ -67,32 +75,33 @@ def looks(monkeypatch):
 
 
 @pytest.fixture
-def no_report(monkeypatch):
-    monkeypatch.setattr(base, "Mac", Silent)
-    monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", 0.1)
+def late(monkeypatch):
+    monkeypatch.setattr(base, "Mac", Late)
+    monkeypatch.setattr(base, "until", lambda cond: until(cond, 10))
+    monkeypatch.setattr("cantata.server.dispatch.FOCUS_REPORT_LAG_S", FOCUS_REPORT_LAG_S)
 
 
 SEND = acts('click @"Note"', 'type "See you at five"', "press enter")
 LOOK_UP = acts('click @"Search"', 'type "Lisbon trams"', "press enter")
-UNKNOWN = "press enter (the focused element is unknown)"
 
 
-@pytest.mark.parametrize("said", ["look up Lisbon trams", "look up how to send a parcel"])
-def test_a_search_in_one_reply_runs_before_the_app_reports_focus(no_report, said):
-    app = live(said, LOOK_UP, backend="looks")
+def test_click_type_return_in_one_reply_asks_nothing_for_a_search(late):
+    app = live("look up Lisbon trams", LOOK_UP, backend="looks", focus=NOTE)
     assert app.asked == [] and app.lines == ["click 250 25", 'type "Lisbon trams"', "press enter"]
 
 
-@pytest.mark.parametrize("said", ["send it to Lena", "start a new line"])
-def test_a_quick_return_in_any_other_field_waits_for_the_report_and_asks_without_one(no_report, said):
-    app = live(said, SEND, backend="looks", approve=False)
-    assert app.asked == [UNKNOWN] and app.lines == ["click 400 620", 'type "See you at five"']
-
-
-def test_send_it_to_lena_in_one_reply_asks_once():
-    app = live("send it to Lena", SEND, backend="looks")
+def test_click_type_return_in_one_reply_asks_once_to_send(late):
+    app = live("send it to Lena", SEND, backend="looks", focus=MESSAGE)
     assert app.asked == ['press enter (textarea "Note", to send, delete, pay or sign in)']
     assert app.lines == ["click 400 620", 'type "See you at five"', "press enter"]
+
+
+@pytest.mark.parametrize("lines", [SEND, LOOK_UP], ids=["a note", "a search"])
+def test_a_return_asks_when_the_app_does_not_say_where_focus_is(monkeypatch, lines):
+    monkeypatch.setattr(base.Mac, "report", lambda app: asyncio.sleep(0))
+    monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", 0.1)
+    app = live("look up Lisbon trams", acts(lines[0], "press enter"), backend="looks", approve=False)
+    assert app.asked == ["press enter (the focused element is unknown)"] and len(app.lines) == 1
 
 
 class Stuck(base.Mac):
@@ -110,43 +119,6 @@ def test_a_quick_return_asks_when_the_click_left_focus_in_a_message_field(monkey
     monkeypatch.setattr(base, "Mac", Stuck)
     app = live("look up Lisbon trams", lines, backend=backend, focus=MESSAGE, approve=False)
     assert app.asked == ['press enter (textarea "Message")'] and len(app.lines) == 2
-
-
-def at_the_centre_of(e, **names):
-    return {
-        "role": "AXTextField",
-        "x": e["x"] + e["w"] // 2 - 5,
-        "y": e["y"] + e["h"] // 2 - 5,
-        "w": 10,
-        "h": 10,
-        **names,
-    }
-
-
-@pytest.mark.parametrize(
-    "screen, lines",
-    [
-        (SCREEN, [*LOOK_UP, 'type "hi"', "press enter"]),  # the first Return may have opened a chat
-        (SCREEN, ['click @"Search"', 'type "Lena\\n"', 'type "hi"', "press enter"]),
-        (SCREEN, ['click @"Search"', "press tab", "press enter"]),
-        (SCREEN, ['click @"Lena Ortiz"', "press enter"]),
-        (SCREEN, ['right_click @"Search"', "press enter"]),
-        ([*SCREEN, at_the_centre_of(SEARCH, title="To")], ['click @"Search"', "press enter"]),
-        ([*SCREEN, at_the_centre_of(SEARCH, role="AXButton", title="Go")], ['click @"Search"', "press enter"]),
-    ],
-    ids=[
-        "a second return",
-        "after a typed line break",
-        "after tab",
-        "a control",
-        "a menu",
-        "two fields",
-        "a button on it",
-    ],
-)
-def test_a_return_whose_field_is_not_sure_waits_for_the_report_and_asks_without_one(no_report, screen, lines):
-    app = live("look up Lena", acts(*lines), backend="looks", screen=screen, approve=False)
-    assert app.asked[-1] == UNKNOWN and len(app.asked) == 1
 
 
 @pytest.mark.parametrize("said, lines", HARMLESS.values(), ids=HARMLESS)

@@ -150,13 +150,19 @@ class Desk:
             await asyncio.sleep(FRAME_S)
 
     async def states(self) -> None:
+        """Report focus as `publishState` of ClientSession.swift does: every 0.5 s it sends what it read 0.5 s before,
+        when that is new or the last report is a second old."""
+        read = sent = None
+        sent_t = 0.0
         while True:
-            state = {"held": [], "frontmost_app": self.app.app}
+            if read and (read != sent or time.monotonic() - sent_t >= 1):
+                await self.tell("client.state", **read)
+                sent, sent_t = read, time.monotonic()
+            read = {"held": [], "frontmost_app": self.app.app}
             if (f := self.app.focused()) is not None:
                 ax = f.ax or {}
                 title = ax.get("title") or ax.get("label") or ax.get("placeholder") or ""
-                state["ax_focus"] = {"role": f.role, "title": title, "after_cmd": f"c_{self.serial:012d}"}
-            await self.tell("client.state", **state)
+                read["ax_focus"] = {"role": f.role, "title": title, "after_cmd": f"c_{self.serial:012d}"}
             await asyncio.sleep(0.5)
 
 

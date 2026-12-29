@@ -192,10 +192,6 @@ class Seen:
     """The screen a model that looks wrote its lines from: one per step."""
 
     elements: ElementTable | None  # the numbered list the model got with it
-    # Session.live_act: the brain that ran the step's lines so far, so it knows which field one of them clicked,
-    # and the mode and command it was at then.
-    brain: Any = None
-    ran_at: tuple[str, int] | None = None
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -767,7 +763,7 @@ class LiveAgent:
                     resolved, err, landed = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved], landed, *([self.seen] if self.seen else []))
+                    out = await self.s.live_act([resolved], landed)
                 except asyncio.CancelledError:
                     if not done:
                         raise  # nothing ran
