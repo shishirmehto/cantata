@@ -113,7 +113,6 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Guide's `point` (it shows a place, never acts), whose target is only the
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
-RAW_TOLERANCE_PX = 16
 STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
 MAX_LINES = 12  # an act or draw call runs at most this many lines; the result names the rest
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
@@ -552,11 +551,12 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
-        """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, list[dict]]:
+        """Replace @"target" / @tN with coordinates. Returns (line, error, what a pointer line lands on)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
+        used: list[Found] = []
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -569,12 +569,13 @@ class LiveAgent:
                 if desc:
                     f = await self.resolver.find(desc)
                     if f is None:
-                        return None, f"could not find {desc!r} on screen"
+                        return None, f"could not find {desc!r} on screen", []
                     self._ref(f)
                 else:
                     f = self.refs.get(m.group(3))
                     if f is None:
-                        return None, f"unknown ref {m.group(3)}"
+                        return None, f"unknown ref {m.group(3)}", []
+                used.append(f)
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -582,9 +583,10 @@ class LiveAgent:
         frame = self.s.ring.newest()
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
-            return None, f"bad line {line!r}: {p.reason}"
+            return None, f"bad line {line!r}: {p.reason}", []
         if p is None:
-            return None, f"not a command: {line!r}"
+            return None, f"not a command: {line!r}", []
+        landed = []
         if p.verb in POINTER:
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
@@ -592,12 +594,11 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
-                )
-                if not near:
-                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
-        return resolved, None
+                at = next((f for f in used if (f.x, f.y) == (x, y)), None)
+                if at is None:
+                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
+                landed.append(at.element)
+        return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
@@ -607,10 +608,10 @@ class LiveAgent:
         done: list[str] = []
         async with self.act_lock:
             for line in lines[:MAX_LINES]:
-                resolved, err = await self._resolve_line(line.strip())
+                resolved, err, landed = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved])
+                out = await self.s.live_act([resolved], landed)
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()

@@ -1028,8 +1028,9 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def live_act(self, lines):
-        """Live tool `act`: the same path as MCP act (safety gate, modes).
+    async def live_act(self, lines, landed=()):
+        """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
+        lists where the lines act (elements.names_at), so the gate can judge a click by its name.
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1045,7 +1046,7 @@ class Session:
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                return await self.brain().raw(lines, landed)
             finally:
                 await self.label("Listening")
         finally:

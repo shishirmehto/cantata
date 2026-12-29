@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ElementStore, ElementTable
+from ..elements import ElementStore, ElementTable, names_at
 from ..providers.base import Message
 from ..types import Frame
 
@@ -115,6 +115,7 @@ class Found:
     label: str
     via: str  # "ax" | "grounder:<name>"
     ms: float
+    element: dict  # what is there, for the safety gate (elements.names_at)
     score: float = 1.0
     role: str = ""
 
@@ -271,12 +272,14 @@ class Resolver:
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+        x, y = int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            x,
+            y,
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
+            names_at(x, y, c),
             score,
             c.get("role", ""),
         )
@@ -361,7 +364,12 @@ class Resolver:
             if pt:
                 self.stats["grounder"] += 1
                 return Found(
-                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                    *pt,
+                    target,
+                    f"grounder:{self.grounder.name}",
+                    (time.perf_counter() - t0) * 1000,
+                    names_at(*pt, {"title": target}),  # the words it was asked for
+                    0.7,
                 )
         self.stats["miss"] += 1
         return None
