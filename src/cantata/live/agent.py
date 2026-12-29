@@ -279,7 +279,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
-        self.asked = Asked()  # what the user asked for, for the safety gate
+        self.asked = Asked()  # what the user said last, for the safety gate
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -430,17 +430,14 @@ class LiveAgent:
             await asyncio.shield(self._keep(s.stop()))
         elif ev.kind == "transcript_in":
             if ev.name == "audio":
-                self.asked.hear("\n", known=False)
+                self.asked.known = False
             else:  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
-                self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text)
+                self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text, ev.final)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
-        elif ev.kind == "turn_start":  # the words may have come during the last turn: the request starts here
-            self.asked.hear(f"\n{ev.text}\n")
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
-            self.asked.told(self.agent_text)
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak:
@@ -452,15 +449,13 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
-                self.asked.hear("\n", known=getattr(self.backend, "words_first", False))
+                self.asked.next()
+                self.asked.known = getattr(self.backend, "words_first", False)
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
-            self.asked.open = True
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
-            if not ev.active:
-                self.asked.ended = True
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -469,7 +464,6 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
-            self.asked.open = True
             if ev.name in ("plan_limit", "notice"):  # nothing came of the request: the user is told why
                 await s.emit("say", text=ev.text[:300])
 
@@ -623,6 +617,7 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
+            self.asked.line(getattr(self.backend, "not_given", 0))
             for line in lines[:MAX_LINES]:
                 resolved, err, landed = await self._resolve_line(line.strip())
                 if err:
@@ -641,9 +636,8 @@ class LiveAgent:
         """Run what the user said as an instant command when it is one (Session.live_instant).
         A transcript backend asks this before it calls its model."""
         async with self.act_lock:
+            self.asked.line(getattr(self.backend, "not_given", 0))
             result = await self.s.live_instant(text)
-        if result is not None:
-            self.asked.ended = True  # no model turn follows
         return {"ok": True, "matched": False} if result is None else result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
@@ -692,7 +686,6 @@ class LiveAgent:
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
 
     async def tool_say(self, text: str = "") -> dict:
-        self.asked.told(text)
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 

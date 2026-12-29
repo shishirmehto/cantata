@@ -1068,7 +1068,7 @@ class Session:
     async def live_act(self, lines, landed=()):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
         lists where the lines act (elements.names_at), so the gate can judge a click by its name. It judges
-        a line that commits by what the user asked for as well (live/asked.py).
+        a line that commits by what the user said last as well (live/asked.py).
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this

@@ -21,7 +21,9 @@ ADDRESS = {"role": "AXTextField", "label": "Address and search bar", "x": 500, "
 FIND = {"role": "AXTextField", "label": "Find", "x": 900, "y": 110, "w": 200, "h": 30}
 RESULT = {"role": "AXLink", "title": "Lisbon trams", "x": 100, "y": 200, "w": 300, "h": 30}
 LENA = {"role": "AXButton", "title": "Lena Ortiz", "x": 100, "y": 300, "w": 300, "h": 30}
-SCREEN = [MESSAGE, NOTE, SEARCH, ADDRESS, FIND, RESULT, LENA]
+SHELL = {"role": "AXTextArea", "label": "shell", "x": 800, "y": 600, "w": 400, "h": 150}
+FORM = {"role": "AXTextField", "label": "First name", "x": 800, "y": 500, "w": 300, "h": 30}
+SCREEN = [MESSAGE, NOTE, SEARCH, ADDRESS, FIND, RESULT, LENA, SHELL, FORM]
 SHORTCUTS = {"press cmd+t": ADDRESS, "press cmd+l": ADDRESS, "press cmd+f": FIND}  # where they put keyboard focus
 
 
@@ -324,6 +326,8 @@ HARMLESS = {
     "shortcuts": ("a new tab, please", ["press cmd+t", "press cmd+l", "press cmd+f"]),
     "copy and paste": ("copy all of that into my note", ["press cmd+a", "press cmd+c", 'click @"Note"', "press cmd+v"]),
     "new line": ("start a new line in my note", ['click @"Note"', "press enter", 'type "Milk and eggs"']),
+    "terminal": ("list the files", ['click @"shell"', 'type "ls"', "press enter"]),
+    "form": ("my first name is Ada", ['click @"First name"', 'type "Ada"', "press enter"]),
     "search for risky words": (
         "look up how to send a parcel",
         ['click @"Search"', 'type "parcels to Norway"', "press enter"],
@@ -478,7 +482,7 @@ ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
         (["did Lena reply?", ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
         (["did Lena reply?", ENDS, "what time is it?", ENDS, "is it raining?", ENDS, "a new line", RETURN], 1),
         (["did Lena reply?", *[ENDS, "what time is it?"] * 3, ENDS, "a new line", RETURN], 0),
-        (["open my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
+        (["bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
         # A yes to a key that commits empties the list. What is said after it counts.
         (["send it to Lena", RETURN, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
         (["send it to Lena and Sam", RETURN, RETURN], 1),

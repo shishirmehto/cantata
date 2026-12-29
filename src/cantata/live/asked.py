@@ -1,14 +1,19 @@
 """When a Live line that commits asks the user first.
 
 Return, a typed line break and Space on a control commit what was prepared. The planner's gate judges them next to the
-task. A Live line has no task, so the gate also asks `why`, which goes by what the user said (`Asked`) and by the
-control that has keyboard focus. This only adds questions: what the gate asks or refuses by itself stays.
+task. A Live line has no task, so the gate also asks `why`, which goes by the control that has keyboard focus and by
+the last four things the user said (`Asked`). This only adds questions: what the gate asks or refuses stays.
+
+Cantata cannot tell which request a line belongs to, so it does not guess. That costs a question now and then: after
+"did Lena reply?", or a yes to a click on Send, Return outside a search field may ask until the user has said three
+more things. It also has a limit: a send with four or more things said after it no longer asks, in a field whose name
+says nothing about messages.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable
 
 from ..brain.loop import TEXT_ROLES
@@ -27,46 +32,43 @@ SEARCH = re.compile(
     r"搜索|搜尋|検索|검색"
 )
 VERB_LAST = re.compile("[ऀ-ॿぁ-ヿ가-힣]|nachrichten durchsuchen")  # from a message word on: its language, or the name
-QUESTION = re.compile("[?？؟]")
 OWN_NAMES = ("title", "label", "placeholder")
+LAST = 4  # how many things the user said count
 
 
 @dataclass
 class Asked:
-    """What the user asked for. A request is everything said until a model turn ends, after what was left of the one
-    directly before it. A turn that leaves it `open` ends nothing: what the user says next still belongs to it."""
+    """The last things the user said. Only a yes to a key that commits takes them off the list."""
 
-    said: str = ""  # the request in full
-    left: str = ""  # what the user said since a yes to a key that commits: the yes completes what came before it
-    acted: bool = False  # a line ran for it
-    ended: bool = False  # its turn ended, and the user said nothing since
-    open: bool = False  # the model's last words to the user were a question, or it was cut short
+    heard: list[str] = field(default_factory=lambda: [""])  # oldest first; the last one can still get words
+    later: int = 0  # how many at the end the model did not have when it wrote the line that runs
     known: bool = False  # the words of what was said last are here
 
-    def hear(self, words: str, known: bool = True) -> None:
-        """What the user said, or a sound with no words."""
-        if self.ended and words.strip():
-            if self.acted or not self.open:
-                self.said = self.left + "\n"  # without what a yes finished
-            if not self.open:
-                self.left = ""
-            self.acted = self.ended = False
-        self.said += words
-        self.left += words
-        self.known = known
+    @property
+    def said(self) -> str:
+        return "\n".join([*filter(str.strip, self.heard)][-LAST:])
 
-    def told(self, words: str) -> None:
-        """What the model said to the user."""
-        self.open = bool(QUESTION.search(words))
+    def next(self) -> None:
+        """What the user says from here on is a new thing. A sound with no words is none."""
+        if self.heard[-1].strip():
+            self.heard = [*self.heard[-LAST:], ""]
+            self.later += 1
 
-    def line(self, ran: bool, committed: bool) -> None:
-        """A line `ran`. `committed`: the user said yes to it, and it is a key that commits."""
-        if not ran:
-            self.left = self.said  # refused or failed: the next request may still be about it
-            return
-        self.acted, self.open = True, False  # what the model asked before is answered
-        if committed and self.known:
-            self.left = ""
+    def hear(self, words: str, final: bool) -> None:
+        self.heard[-1] += words
+        self.known = True
+        if final:
+            self.next()
+
+    def line(self, not_given: int) -> None:
+        """The model's line starts. The last `not_given` things did not reach the model yet."""
+        self.later = not_given + (not self.heard[-1].strip())
+
+    def yes(self) -> None:
+        """The user said yes to a key that commits."""
+        if self.known:
+            self.heard = self.heard[max(0, len(self.heard) - self.later) :] or [""]
+            self.later = len(self.heard)
 
 
 def commits(keys: set[str], focus: dict | None) -> bool:

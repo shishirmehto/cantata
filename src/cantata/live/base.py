@@ -62,8 +62,7 @@ class LiveEvent:
           interrupted | activity | turn_complete | usage | error | closed |
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model) |
-          stop (a transcript backend heard the user say only "stop"; never from a model) |
-          turn_start (a transcript backend gives its model `text`, which the user may have said during the last turn)
+          stop (a transcript backend heard the user say only "stop"; never from a model)
 
     activity: name "ignored" when Only my voice is on and what was said did not sound like the enrolled voice.
 
@@ -71,7 +70,6 @@ class LiveEvent:
     failure the user should know about. Either text is shown to the user as Cantata's answer (say).
 
     transcript_in: name "audio" when the text only describes what was heard: the backend has no transcript.
-    turn_complete: active when the model goes on once its tool calls are answered (OpenAI: one response per step).
     """
 
     kind: str
@@ -91,6 +89,7 @@ class LiveBackend(Protocol):
     max_fps: float  # frames per second the provider accepts
     audio_rate: int  # PCM16 sample rate the provider wants (we resample if needed)
     prefers_crops: bool  # each image is a separate, costly item: send changed regions
+    not_given: int  # optional, 0: how many things the user said did not reach the model yet
     words_first: bool  # optional, False: the model gets the transcript, so no line comes before the words it is for
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
 

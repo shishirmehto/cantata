@@ -149,6 +149,7 @@ class TranscriptLiveBackend:
         self._stops = 0  # the user's Stops so far
         self._speech_stops = 0  # Stops before the speech so far began
         self._held: list[str] = []  # said while a model turn ran and meant for it, oldest first
+        self._command = 0  # 1 while an instant command waits for the turn to end
         self._held_notes: list[str] = []  # Cantata's notes that came while a model turn ran
         self._ran: list[str] = []  # notes on instant commands since the model's last turn
         self._turn: asyncio.Task | None = None  # the running model turn
@@ -240,6 +241,11 @@ class TranscriptLiveBackend:
         self._turn_calls.discard(call_id)
         said, notes = self._take_held()
         await self.turns.tool_result(call_id, name, result, self.frame, said, notes)
+
+    @property
+    def not_given(self) -> int:
+        """How many things the user said did not reach the model yet."""
+        return len(self._held) + self._command + self._transcripts.qsize()
 
     def _take_held(self) -> tuple[str, list[str]]:
         """What the user said and what Cantata noted since the last boundary."""
@@ -334,7 +340,9 @@ class TranscriptLiveBackend:
                 return
             log(f"utterance {n}: a command, waits for turn {self._turns} to end")
             while self._turn is not None:
+                self._command = 1
                 await self._no_turn.wait()
+                self._command = 0
                 if self._stale(heard):
                     return
         result = await self._run_instant(text)
@@ -391,8 +399,6 @@ class TranscriptLiveBackend:
         self._ran = []
         self._turns += 1
         self._no_turn.clear()
-        if said:
-            self.q.put_nowait(LiveEvent("turn_start", text=said))
         self._turn = asyncio.get_running_loop().create_task(self._run_turn(self._turns, said, notes, speech_end_t))
 
     async def _run_turn(self, n: int, said: str, notes: list[str], speech_end_t: float | None) -> None:

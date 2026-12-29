@@ -463,7 +463,7 @@ class SessionBrain(Brain):
     async def raw(self, lines, landed=(), asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
         when the caller knows: the gate judges a click by its name, as it does for the planner. `asked`: Live only,
-        what the user asked for: a line that commits is judged by it too."""
+        what the user said last: a line that commits is judged by it too."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -483,13 +483,12 @@ class SessionBrain(Brain):
                 focus = self.client_focus()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
-                failed = self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft")
-                if asked is not None and cmd.verb in MUTATING:
-                    keys = self.gate.keys_down(cmd)
-                    sends = commits(keys, focus) or any(c <= keys for c in self.gate.send_combos)
-                    asked.line(not failed, self.gate.said_yes and sends)
-                if failed:
+                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                     break
+                if asked is not None and self.gate.said_yes:
+                    keys = self.gate.keys_down(cmd)
+                    if commits(keys, focus) or any(c <= keys for c in self.gate.send_combos):
+                        asked.yes()
         finally:
             # MCP act, Live act and Insert end here, and the caller then goes
             # back to Listening: never leave the mouse button down.
