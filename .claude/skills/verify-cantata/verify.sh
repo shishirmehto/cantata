@@ -12,8 +12,13 @@
 #   background  e2e_background.sh: Background mode types into FixtureApp through the safety gate
 #   update      e2e_update.sh: signed update, tampered releases refused, rollback
 #   shots       ui-shots.sh: overlay states and every window, light and dark (needs the screen)
+#   claude      the claude-code: planner and claude-code-live: on your own Claude plan, five haiku calls
 #   pre-merge   build doctor selftest render guide background update
 #   all         pre-merge, then shots
+#
+# claude is in neither list: it spends your plan and needs a network and a signed-in
+# `claude` CLI, and a contributor without a Claude plan could then never get exit 0.
+# Ask for it by name when a change touches a Claude plan path (SKILL.md says which).
 #
 # Evidence goes to .scratch/verify/<run>/ (one folder per suite, plus summary.md);
 # cleanup never removes it. Exit 0: every suite passed. 1: a suite failed.
@@ -171,6 +176,8 @@ suite_shots() {
   echo "$(ls "$1/ui" | wc -l | tr -d ' ') screenshots; look at each one: a blank or clipped window is a failure no script catches"
 }
 
+suite_claude() { "$PY" -u scripts/check_claude_code.py --out "$1"; }
+
 finish() {
   {
     echo "# verify-cantata $(basename "$RUN")"
@@ -192,7 +199,7 @@ for a in "$@"; do
   case "$a" in
     pre-merge) SUITES="$SUITES build doctor selftest render guide background update" ;;
     all) SUITES="$SUITES build doctor selftest render guide background update shots" ;;
-    doctor|build|selftest|render|guide|background|update|shots) SUITES="$SUITES $a" ;;
+    doctor|build|selftest|render|guide|background|update|shots|claude) SUITES="$SUITES $a" ;;
     *) echo "unknown suite: $a" >&2; exit 64 ;;
   esac
 done
