@@ -13,7 +13,6 @@ from cantata.live.agent import LiveAgent
 from cantata.live.base import LiveEvent
 from cantata.live.resolve import Resolver
 from cantata.live.transcript import TranscriptLiveBackend
-from cantata.providers.base import ProviderError
 
 MESSAGE = {"role": "AXTextArea", "label": "Message", "x": 100, "y": 700, "w": 600, "h": 40}
 NOTE = {"role": "AXTextArea", "label": "Note", "x": 100, "y": 600, "w": 600, "h": 40}
@@ -35,6 +34,7 @@ class Mac(MacClient):
         self.screen, self.focus, self.approve = screen, focus, approve
         self.asked: list[str] = []
         self.ran = ""  # the last command it ran
+        self.before_yes = None  # what happens while it asks for the first time
 
     async def send(self, msg):
         ev = json.loads(msg) if isinstance(msg, str) else {"type": ""}
@@ -42,7 +42,9 @@ class Mac(MacClient):
             self.session.resolve(ev["data"]["query_id"], {"elements": self.screen, "frame": [1280, 800]})
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
-            self.session.resolve(ev["data"]["confirm_id"], self.approve)
+            before_yes, self.before_yes = self.before_yes, None
+            answers = asyncio.create_task(self.answer(ev["data"]["confirm_id"], before_yes))
+            answers.add_done_callback(lambda task: task.result())
         await super().send(msg)
         for item in ev["data"]["cmds"] if ev["type"] == "computer.commands" else ():
             self.ran = item["cmd_id"]
@@ -51,6 +53,11 @@ class Mac(MacClient):
                 x, y = map(int, at[:2])
                 self.focus = next(e for e in self.screen if 0 <= x - e["x"] < e["w"] and 0 <= y - e["y"] < e["h"])
             self.focus = SHORTCUTS.get(item["line"], self.focus)
+
+    async def answer(self, confirm_id, before_yes):
+        if before_yes:
+            await before_yes()
+        self.session.resolve(confirm_id, self.approve)
 
     async def report(self):
         while True:
@@ -96,13 +103,6 @@ class Gemini(names.Gemini):
         await self.starts_to_speak()
         await self.inbox.put({"voiceActivity": {"type": "ACTIVITY_END"}})
 
-    async def says(self, text):
-        await self.inbox.put({"serverContent": {"outputTranscription": {"text": text}}})
-
-    async def cut_short(self):
-        await self.inbox.put({"serverContent": {"interrupted": True}})
-        await self.ends()
-
     async def ends(self):
         await self.inbox.put({"serverContent": {"turnComplete": True}})
 
@@ -129,14 +129,8 @@ class OpenAI(names.OpenAI):
         await super().calls(name, args)
         await self.ends()  # one response per step: the result of a call starts the next
 
-    async def says(self, text):
-        await self.inbox.put(json.dumps({"type": "response.output_text.delta", "delta": text}))
-
-    async def cut_short(self):
-        await self.ends("cancelled")
-
-    async def ends(self, status="completed"):
-        await self.inbox.put(json.dumps({"type": "response.done", "response": {"status": status}}))
+    async def ends(self):
+        await self.inbox.put(json.dumps({"type": "response.done", "response": {"status": "completed"}}))
 
 
 class Astra(names.Astra):
@@ -170,8 +164,6 @@ class Text(TranscriptLiveBackend):
 
     async def turn(self, text, frame, notes=()):
         while (call := await self.inbox.get()) is not None:
-            if isinstance(call, Exception):
-                raise call
             self.answered.clear()
             yield LiveEvent("tool_call", call_id=f"c{len(self.results)}", name=call[0], args=call[1])
             await self.answered.wait()
@@ -198,12 +190,6 @@ class Text(TranscriptLiveBackend):
     async def calls(self, name, args):
         await self.inbox.put((name, args))
 
-    async def says(self, text):
-        await self.calls("say", {"text": text})
-
-    async def cut_short(self):
-        await self.inbox.put(ProviderError("the model is not answering"))
-
     async def ends(self):
         await self.inbox.put(None)
 
@@ -211,7 +197,6 @@ class Text(TranscriptLiveBackend):
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra, "text": Text}
 ENDS = object()  # the model's turn ends
 SPEAKS = object()  # the user starts to speak: the words come later
-CUT = object()  # it ends early: the user speaks over it, or the model fails
 COUGHS = object()  # a sound that is no speech
 
 
@@ -223,19 +208,23 @@ async def rejects(pcm16):
     return False
 
 
-class Says(str):
-    """What the model says to the user."""
-
-
 def acts(*lines):
-    return "act", {"lines": list(lines)}
+    return list(lines)
 
 
 def live(
-    *steps, backend="gemini", screen=SCREEN, focus=None, approve=True, capabilities=("ax.query",), mode="background"
+    *steps,
+    backend="gemini",
+    screen=SCREEN,
+    focus=None,
+    approve=True,
+    capabilities=("ax.query",),
+    mode="background",
+    meanwhile="",
 ):
-    """Play a Live conversation: a string is what the user says, a tuple is a tool call of the model. Returns the app:
-    what it was asked to confirm, and the lines that ran."""
+    """Play a Live conversation: a string is what the user says, a list is one `act` call of the model. `meanwhile` is what
+    the user says while Cantata asks for the first time. Returns the app: what it was asked to confirm, and the lines
+    that ran."""
 
     async def run():
         s, _ = mac_session()
@@ -247,11 +236,18 @@ def live(
         seen: list[str] = []
         agent._on_event = lambda ev, handle=agent._on_event: seen.append(ev.kind) or handle(ev)
         await agent.start()
+
+        async def says(words):
+            n = seen.count("transcript_in") + await model.hears(words)
+            await until(lambda: seen.count("transcript_in") >= n)
+
+        if meanwhile:
+            app.before_yes = lambda: says(meanwhile)
         reports = asyncio.create_task(app.report())
         for step in steps:
-            if step is ENDS or step is CUT:
+            if step is ENDS:
                 n = seen.count("turn_complete") + 1
-                await (model.ends() if step is ENDS else model.cut_short())
+                await model.ends()
                 await until(lambda: seen.count("turn_complete") >= n)  # noqa: B023 - awaited here
             elif step is SPEAKS:
                 n = seen.count("activity") + 1
@@ -267,21 +263,14 @@ def live(
                 await model.hears(step)
                 await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
                 model.voice_gate = None
-            elif isinstance(step, Says):
-                told = "tool_call" if backend == "text" else "transcript_out"
-                n, results = seen.count(told) + 1, len(model.results)
-                await model.says(step)
-                await until(lambda: seen.count(told) >= n)  # noqa: B023 - awaited here
-                await until(lambda: backend != "text" or len(model.results) > results)  # noqa: B023 - awaited here
             elif isinstance(step, str):
-                n, ran = seen.count("transcript_in"), len(agent.metrics.tool_calls)
-                n += await model.hears(step)
-                await until(lambda: seen.count("transcript_in") >= n)  # noqa: B023 - awaited here
+                ran = len(agent.metrics.tool_calls)
+                await says(step)
                 if backend == "text" and instant.match(step) and model._turn is None:  # else it waits for the turn
                     await until(lambda: len(agent.metrics.tool_calls) > ran)  # noqa: B023 - awaited here
             else:
                 n = len(model.results) + 1
-                await model.calls(*step)
+                await model.calls("act", {"lines": step})
                 await until(lambda: len(model.results) >= n)  # noqa: B023 - awaited here
         reports.cancel()
         s.live = None
@@ -299,6 +288,7 @@ def quick(monkeypatch):
 
 
 HEARD = [b for b in BACKENDS if b != "astra"]  # the backends that give Cantata the user's words
+EARLY = ["gemini", "openai"]  # their model can act before the transcript comes
 
 
 # ------------------------------------------------------------------ each backend
@@ -315,23 +305,6 @@ def test_return_asks_when_the_user_asked_to_send(said, backend):
 def test_return_in_a_message_field_asks_whatever_was_said(backend, line):
     app = live("tell her I am on my way", acts('click @"Message"', line), backend=backend, approve=False)
     assert app.asked == [f'{line} (textarea "Message")'] and app.lines == ["click 400 720"]
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_an_answer_to_the_models_question_still_counts_as_the_request_to_send(backend):
-    app = live(
-        "send it to Lena", ENDS, "yes, that one", acts('click @"Note"', 'type "hi"', "press enter"), backend=backend
-    )
-    assert len(app.asked) == 1
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_a_finished_send_does_not_make_later_requests_ask(backend):
-    send = ["send it to Lena", acts('click @"Note"', "press enter"), ENDS]
-    app = live(
-        *send, "start a new line", acts("press enter"), ENDS, "and one more", acts("press enter"), backend=backend
-    )
-    assert len(app.asked) == 1 and app.lines.count("press enter") == 3
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -474,28 +447,82 @@ def test_return_with_unknown_focus_asks_as_before(monkeypatch, said):
     assert app.asked == ["press enter (the focused element is unknown)"]
 
 
-# ------------------------------------------------------------------ which request counts
+# ------------------------------------------------------------------ what the user said before
 OPEN_NOTE, RETURN = acts('click @"Note"'), acts("press enter")
+REPLY = {"role": "AXButton", "title": "Reply", "x": 700, "y": 300, "w": 80, "h": 30}
+SEND = {"role": "AXButton", "title": "Send", "x": 700, "y": 400, "w": 80, "h": 30}
+ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
+
+
+@pytest.mark.parametrize("backend", HEARD)
+@pytest.mark.parametrize(
+    "steps, asked",
+    [
+        # The model asks back, once or more, and acts in between or not.
+        (["send it to Lena", ENDS, "yes, that one", RETURN], 1),
+        (["send it to Lena", OPEN_NOTE, ENDS, "say hi", RETURN], 1),
+        (["send it to Lena", ENDS, "hm, let me see", ENDS, "the second one", RETURN], 1),
+        (["send it to Lena", OPEN_NOTE, ENDS, "hm, let me see", ENDS, "the second one", RETURN], 1),
+        (["send it to Lena", OPEN_NOTE, ENDS, "the first one", OPEN_NOTE, ENDS, "say hi", RETURN], 1),
+        # The last four things count, and no more.
+        (["send it to Lena", ENDS, "hm", ENDS, "wait", ENDS, "the second one", RETURN], 1),
+        (["send it to Lena", ENDS, "hm", ENDS, "wait", ENDS, "let me see", ENDS, "the second one", RETURN], 0),
+        (["send it to Lena", OPEN_NOTE, "mm", OPEN_NOTE, "mm", OPEN_NOTE, "mm", RETURN], 1),
+        # A sound with no words is none of them.
+        (["send it to Lena", ENDS, COUGHS, COUGHS, COUGHS, COUGHS, "the second one", RETURN], 1),
+        # Said while the model works on something else.
+        (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, OPEN_NOTE, ENDS, "the second one", RETURN], 1),
+        (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, COUGHS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
+        (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, "mm", OPEN_NOTE, ENDS, "that one", RETURN], 1),
+        # A question with a risky word asks once, for as long as it is one of the four.
+        (["did Lena reply?", ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
+        (["did Lena reply?", ENDS, "what time is it?", ENDS, "is it raining?", ENDS, "a new line", RETURN], 1),
+        (["did Lena reply?", *[ENDS, "what time is it?"] * 3, ENDS, "a new line", RETURN], 0),
+        (["open my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
+        # A yes to a key that commits empties the list. What is said after it counts.
+        (["send it to Lena", RETURN, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
+        (["send it to Lena and Sam", RETURN, RETURN], 1),
+        (["send it to Lena", RETURN, "and forward it to Sam", ENDS, "yes, Sam Reed", RETURN], 2),
+        # A yes to typed text does not.
+        (["send it to Lena", acts('type "please pay by Friday"'), ENDS, "yes", RETURN], 2),
+    ],
+)
+def test_the_last_four_things_the_user_said_count(steps, asked, backend):
+    assert len(live(*steps, backend=backend, focus=NOTE).asked) == asked
 
 
 @pytest.mark.parametrize(
     "steps, asked",
     [
-        # Two people, two messages: a yes to the first is no yes to the second.
-        (["send it to Lena and Sam", RETURN, RETURN], 2),
-        # The model opens the chat before it asks what to write.
-        (["send it to Lena", OPEN_NOTE, ENDS, "say hi", RETURN], 1),
-        # A yes to what is typed is no yes to sending it.
-        (["send it to Lena", acts('type "please pay by Friday"'), ENDS, "yes", RETURN], 2),
-        # What comes on top of a request during its turn belongs to it.
-        (["send it to Lena", RETURN, "and forward it to Sam", ENDS, "yes, Sam Reed", RETURN], 2),
-        # A request that ran and committed nothing risky is over, and so is the send two requests back.
-        (["send it to Lena", ENDS, "open my note", OPEN_NOTE, ENDS, "a new line", RETURN], 0),
-        (["open my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
+        # An instant command is one of the four like any other.
+        (["send it to Lena", OPEN_NOTE, ENDS, "scroll down", "yes, that one", RETURN], 1),
+        (["send it to Lena", ENDS, "scroll down", "scroll down", "yes, that one", RETURN], 1),
+        (["send it to Lena", ENDS, "scroll down", "scroll down", "scroll down", "yes, that one", RETURN], 0),
+        (["type reply later", "press enter", "next tab", "press enter"], 2),  # the gate itself asks for the first
+        # A command waits for the running turn, and what is said after it waits behind it.
+        (["bring up my note", OPEN_NOTE, "next tab", "send it to Lena", ENDS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
+        # A yes does not cover what the model was not given yet.
+        (["send it to Lena", OPEN_NOTE, "forward it to Sam", RETURN, ENDS, "Sam Reed", RETURN], 2),
+        (["send it to Lena", OPEN_NOTE, "next tab", "forward it to Sam", RETURN, ENDS, RETURN], 2),
+        (["send it to Lena", OPEN_NOTE, "forward it to Sam", "next tab", "Sam Reed", RETURN, ENDS, RETURN], 2),
+        # What Only my voice rejects does not count.
+        (["send it to Lena", ENDS, *[SomebodyElse("and another thing")] * 4, "the second one", RETURN], 1),
     ],
 )
-def test_the_request_that_counts(steps, asked):
-    assert len(live(*steps, focus=NOTE).asked) == asked
+def test_with_a_transcript_core_the_last_four_things_the_user_said_count(steps, asked):
+    assert len(live(*steps, backend="text", focus=NOTE).asked) == asked
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_yes_does_not_cover_what_the_user_says_while_cantata_asks(backend):
+    steps = ["send it to Lena", RETURN, ENDS, "Sam Reed", RETURN]
+    assert live(*steps, backend=backend, focus=NOTE, meanwhile="and forward it to Sam").asked == [ASKS, ASKS]
+
+
+@pytest.mark.parametrize("backend", EARLY)
+def test_a_yes_while_the_words_are_on_their_way_does_not_cover_them(backend):
+    steps = ["send it to Lena", ENDS, SPEAKS, RETURN, "both of them", RETURN]
+    assert len(live(*steps, backend=backend, focus=NOTE).asked) == 2
 
 
 @pytest.mark.parametrize(
@@ -505,122 +532,15 @@ def test_the_request_that_counts(steps, asked):
         ["send it to Lena", OPEN_NOTE, ENDS, "yes, that one", OPEN_NOTE, RETURN, ENDS, "no, the other one", RETURN],
     ],
 )
-def test_after_a_no_the_next_request_still_counts_as_the_send(steps):
+def test_after_a_no_the_send_still_counts(steps):
     app = live(*steps, focus=NOTE, approve=False)
     assert len(app.asked) == 2 and "press enter" not in app.lines
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_voices_in_the_room_during_a_long_turn_do_not_end_the_request(backend):
-    steps = [step for _ in range(4) for step in (OPEN_NOTE, "mm")] + [RETURN]
-    assert len(live("send it to Lena", *steps, backend=backend).asked) == 1
-
-
-def test_an_instant_command_between_the_question_and_the_answer_changes_nothing():
-    steps = ["send it to Lena", Says("Which Lena?"), ENDS, "scroll down", "yes, that one", RETURN]
-    assert len(live(*steps, backend="text", focus=NOTE).asked) == 1
-
-
-ANSWERED = [("did Lena reply?", "Yes, an hour ago."), ("what time is it?", "Ten past nine."), ("is it raining?", "No.")]
-
-
-@pytest.mark.parametrize("backend", HEARD)
-@pytest.mark.parametrize("answered, asked", [(ANSWERED, 0), (ANSWERED[:1], 1)])
-def test_a_question_answered_in_words_is_over(answered, asked, backend):
-    """Its risky word counts for the next request only."""
-    questions = [step for question, answer in answered for step in (question, Says(answer), ENDS)]
-    app = live(*questions, "start a new line", RETURN, ENDS, "and one more", RETURN, backend=backend, focus=NOTE)
-    assert len(app.asked) == asked
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_a_job_handed_to_the_planner_is_over(monkeypatch, backend):
-    async def start(self, title, **kw):
-        return {"task_id": self.tasks.add(title).id, "state": "active"}
-
-    monkeypatch.setattr("cantata.server.session.Session.start", start)
-    delegate = ("task", {"op": "delegate", "text": "send the weekly report to the team"})
-    steps = ["send the weekly report to the team", delegate, ENDS, "what time is it?", Says("Ten past nine."), ENDS]
-    assert live(*steps, "start a new line", RETURN, backend=backend, focus=NOTE).asked == []
-
-
-@pytest.mark.parametrize("backend", HEARD)
-@pytest.mark.parametrize(
-    "first, second",
-    [
-        ((Says("Which Lena?"), ENDS), (Says("The first one or the second?"), ENDS)),
-        ((Says("Which Lena?"), ENDS), (ENDS,)),  # it lets the user think
-        ((OPEN_NOTE, Says("Which Lena?"), ENDS), (OPEN_NOTE, Says("And what should I write?"), ENDS)),
-        ((Says("Which Lena?"), Says(" There are two."), ENDS), (Says("レナさんはどちらですか？"), ENDS)),
-        ((CUT,), (CUT,)),
-    ],
-    ids=["asks", "says nothing more", "acts and asks", "asks, then says more", "cut short"],
-)
-def test_until_the_model_answers_or_acts_the_user_still_talks_about_the_same_request(first, second, backend):
-    steps = ["send it to Lena", *first, "hm, let me see", *second, "the second one", RETURN]
-    assert len(live(*steps, backend=backend, focus=NOTE).asked) == 1
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_a_question_is_over_once_the_model_acts_on_the_answer(backend):
-    steps = ["send it to Lena", Says("Which Lena?"), ENDS, "never mind, open my note", OPEN_NOTE, ENDS]
-    more = ["scroll to the top, please", acts('scroll @"Note" 0 -5'), ENDS, "start a new line", RETURN]
-    assert live(*steps, *more, backend=backend, focus=NOTE).asked == []
-
-
-def test_the_answer_to_a_question_counts_all_of_the_request_it_belongs_to():
-    steps = ["send it to Lena", OPEN_NOTE, ENDS, "hm", Says("The first one or the second?"), ENDS]
-    assert len(live(*steps, "the second one", RETURN, focus=NOTE).asked) == 1
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_a_send_with_a_yes_is_finished_even_when_the_model_asks_what_is_next(backend):
-    steps = ["send it to Lena", RETURN, Says("Sent. Anything else?"), ENDS, "start a new line", RETURN]
-    assert len(live(*steps, backend=backend, focus=NOTE).asked) == 1
-
-
-@pytest.mark.parametrize("backend", HEARD)
-def test_a_cough_that_the_model_answers_is_no_request(backend):
-    steps = ["send it to Lena", OPEN_NOTE, Says("Which Lena?"), ENDS, COUGHS, OPEN_NOTE, Says("I am here."), ENDS]
-    if backend == "text":  # a cough starts no turn there
-        steps = steps[:5]
-    assert len(live(*steps, "the second one", RETURN, backend=backend, focus=NOTE).asked) == 1
-
-
-# ------------------------------------------------------------------ a request said while another turn runs
-DURING = ["bring up my note", OPEN_NOTE, "send it to Lena", ENDS]  # its own turn follows
-WHICH = [OPEN_NOTE, Says("Which Lena?"), ENDS]
-
-
-@pytest.mark.parametrize(
-    "backend, steps",
-    [
-        *((backend, [*DURING, *WHICH]) for backend in HEARD),
-        *((backend, [*DURING, COUGHS, *WHICH]) for backend in HEARD),
-        ("text", [*DURING, "mm", *WHICH]),
-        # A command waits for the running turn, and what is said after it waits behind it.
-        ("text", ["bring up my note", OPEN_NOTE, "next tab", "send it to Lena", ENDS, OPEN_NOTE, COUGHS, *WHICH]),
-        ("text", ["bring up my note", OPEN_NOTE, "next tab", "send it to Lena", ENDS, OPEN_NOTE, "mm", *WHICH]),
-    ],
-)
-def test_a_send_said_while_another_turn_runs_is_a_request_of_its_own(backend, steps):
-    app = live(*steps, "the second one", RETURN, backend=backend, focus=NOTE)
-    assert app.asked == ['press enter (textarea "Note", to send, delete, pay or sign in)']
-
-
-def test_a_yes_does_not_cover_what_still_waits_for_its_turn():
-    steps = ["send it to Lena", OPEN_NOTE, "next tab", "forward it to Sam", RETURN, ENDS, *WHICH, "Sam Reed", RETURN]
-    assert len(live(*steps, backend="text", focus=NOTE).asked) == 2
-
-
-# ------------------------------------------------------------------ which yes finishes a request
-REPLY = {"role": "AXButton", "title": "Reply", "x": 700, "y": 300, "w": 80, "h": 30}
-SEND = {"role": "AXButton", "title": "Send", "x": 700, "y": 400, "w": 80, "h": 30}
 
 
 @pytest.mark.parametrize(
     "line",
     [
+        'click @"Send"',
         'click @"Reply"',
         'double @"Reply"',
         'drag @"Note" @"Reply"',
@@ -629,8 +549,8 @@ SEND = {"role": "AXButton", "title": "Send", "x": 700, "y": 400, "w": 80, "h": 3
     ],
 )
 def test_a_yes_to_anything_but_a_key_that_commits_is_no_yes_to_the_send(line):
-    steps = ["reply to Lena", acts(line), OPEN_NOTE, ENDS, "say see you at five", RETURN]
-    app = live(*steps, focus=NOTE, screen=[*SCREEN, REPLY])
+    steps = ["reply to Lena", acts(line), OPEN_NOTE, ENDS, "say see you at five", RETURN, ENDS, "one more", RETURN]
+    app = live(*steps, focus=NOTE, screen=[*SCREEN, REPLY, SEND])
     assert len(app.asked) == 2 and app.asked[1].startswith("press enter")
 
 
@@ -652,20 +572,9 @@ def test_a_yes_to_a_space_that_presses_no_known_control_is_no_yes_to_the_send(mo
         ("press cmd+shift+d", NOTE),
     ],
 )
-def test_a_yes_to_a_key_that_commits_finishes_the_request(line, focus):
+def test_a_yes_to_a_key_that_commits_finishes_the_send(line, focus):
     steps = ["send it to Lena", acts(line), ENDS, "start a new line in my note", OPEN_NOTE, RETURN]
     assert len(live(*steps, focus=focus, screen=[*SCREEN, SEND]).asked) == 1
-
-
-def test_after_a_confirmed_click_on_send_the_next_return_asks_once():
-    sent = ["send it to Lena", acts('click @"Send"', 'click @"Note"'), ENDS]
-    app = live(*sent, "start a new line", RETURN, ENDS, "and one more", RETURN, focus=NOTE, screen=[*SCREEN, SEND])
-    assert len(app.asked) == 2 and app.lines.count("press enter") == 2
-
-
-def test_a_yes_while_the_words_are_on_their_way_does_not_cover_them():
-    steps = ["send it to Lena", Says("Which Lena?"), ENDS, SPEAKS, RETURN, "both of them", RETURN]
-    assert len(live(*steps, focus=NOTE).asked) == 2
 
 
 def test_cmd_space_is_a_shortcut_and_presses_no_control():
@@ -678,16 +587,7 @@ def test_return_said_as_an_instant_command_is_judged_too():
     assert live("press enter", backend="text", focus=MESSAGE).asked == ['press return (textarea "Message")']
 
 
-def test_each_instant_command_is_a_request_of_its_own():
-    app = live("type reply later", "press enter", "next tab", "press enter", backend="text", focus=NOTE)
-    first, second = 'type "reply later"', 'press return (textarea "Note", to send, delete, pay or sign in)'
-    assert app.asked == [first, second]  # the gate itself asks for the first
-
-
 # ------------------------------------------------------------------ words that are not here
-EARLY = ["gemini", "openai"]  # their model can act before the transcript comes
-
-
 @pytest.mark.parametrize("backend", EARLY)
 @pytest.mark.parametrize("line", ["press enter", 'type "See you at five\\n"'])
 def test_return_asks_while_the_words_of_the_request_are_on_their_way(line, backend):
@@ -759,7 +659,7 @@ def test_a_line_from_an_mcp_client_is_judged_as_before():
         s.ws, app.session = app, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         s.live = LiveAgent(s, Gemini(), Resolver(s.ax_query, None, s.ring.newest), None)
-        s.live.asked.hear("send it to Lena")
+        s.live.asked.hear("send it to Lena", final=True)
         reports = asyncio.create_task(app.report())
         await asyncio.sleep(0.05)
         await s.call("act", lines=['type "hi"', "press enter"])
