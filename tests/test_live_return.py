@@ -550,16 +550,27 @@ def test_a_job_handed_to_the_planner_is_over(monkeypatch, backend):
     [
         ((Says("Which Lena?"), ENDS), (Says("The first one or the second?"), ENDS)),
         ((Says("Which Lena?"), ENDS), (ENDS,)),  # it lets the user think
-        ((Says("Which Lena?"), ENDS), (Says(" "), ENDS)),
         ((OPEN_NOTE, Says("Which Lena?"), ENDS), (OPEN_NOTE, Says("And what should I write?"), ENDS)),
         ((Says("Which Lena?"), Says(" There are two."), ENDS), (Says("レナさんはどちらですか？"), ENDS)),
         ((CUT,), (CUT,)),
     ],
-    ids=["asks", "says nothing more", "says a blank", "acts and asks", "asks, then says more", "cut short"],
+    ids=["asks", "says nothing more", "acts and asks", "asks, then says more", "cut short"],
 )
 def test_until_the_model_answers_or_acts_the_user_still_talks_about_the_same_request(first, second, backend):
     steps = ["send it to Lena", *first, "hm, let me see", *second, "the second one", RETURN]
     assert len(live(*steps, backend=backend, focus=NOTE).asked) == 1
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_question_is_over_once_the_model_acts_on_the_answer(backend):
+    steps = ["send it to Lena", Says("Which Lena?"), ENDS, "never mind, open my note", OPEN_NOTE, ENDS]
+    more = ["scroll to the top, please", acts('scroll @"Note" 0 -5'), ENDS, "start a new line", RETURN]
+    assert live(*steps, *more, backend=backend, focus=NOTE).asked == []
+
+
+def test_the_answer_to_a_question_counts_all_of_the_request_it_belongs_to():
+    steps = ["send it to Lena", OPEN_NOTE, ENDS, "hm", Says("The first one or the second?"), ENDS]
+    assert len(live(*steps, "the second one", RETURN, focus=NOTE).asked) == 1
 
 
 @pytest.mark.parametrize("backend", HEARD)

@@ -33,10 +33,10 @@ OWN_NAMES = ("title", "label", "placeholder")
 
 @dataclass
 class Asked:
-    """What the user asked for. A request is everything said until a model turn ends. It goes on when that turn ran no
-    line and left it open: the model asked back, or was cut short."""
+    """What the user asked for. A request is everything said until a model turn ends, after what was left of the one
+    directly before it. A turn that leaves it `open` ends nothing: what the user says next still belongs to it."""
 
-    said: str = ""  # the request in full, after what was left of the one directly before it
+    said: str = ""  # the request in full
     left: str = ""  # what the user said since a yes to a key that commits: the yes completes what came before it
     acted: bool = False  # a line ran for it
     ended: bool = False  # its turn ended, and the user said nothing since
@@ -47,23 +47,25 @@ class Asked:
         """What the user said, or a sound with no words."""
         if self.ended and words.strip():
             if self.acted or not self.open:
-                self.said, self.left, self.acted = self.left + "\n", "", False
-            self.ended = False
+                self.said = self.left + "\n"  # without what a yes finished
+            if not self.open:
+                self.left = ""
+            self.acted = self.ended = False
         self.said += words
         self.left += words
         self.known = known
 
     def told(self, words: str) -> None:
         """What the model said to the user."""
-        if words.strip():
-            self.open = bool(QUESTION.search(words))
+        self.open = bool(QUESTION.search(words))
 
     def line(self, ran: bool, committed: bool) -> None:
         """A line `ran`. `committed`: the user said yes to it, and it is a key that commits."""
-        self.acted = self.acted or ran
         if not ran:
             self.left = self.said  # refused or failed: the next request may still be about it
-        elif committed and self.known:
+            return
+        self.acted, self.open = True, False  # what the model asked before is answered
+        if committed and self.known:
             self.left = ""
 
 
