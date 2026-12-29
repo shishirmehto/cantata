@@ -197,12 +197,9 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
 
 
 def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | None:
-    """`el`, listed among `then`, as it is listed `now`, or None when that may be something else, or something new
-    lies where a press on it lands.
-
-    With a name of its own that nothing else has, it counts wherever it is now. Otherwise it must be where it was,
-    within a pixel as in the client's ElementCheck, and no text on the screen may have changed: rows without a
-    name, or a button in each row, look the same after a new row pushed them down."""
+    """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
+    the client's ElementCheck), the same words on its line, and nothing new where a press on it lands. Else None:
+    a new row on top puts another row, or the button of another row, in the same place under the same name."""
 
     def named(e: dict) -> dict:
         names = names_at(0, 0, e)
@@ -210,17 +207,16 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
             names.pop("value", None)  # typing or a choice changes it
         return names
 
+    def words(listed: list[dict]) -> list[dict]:
+        y, reach = centre(el)[1], min(el["h"] // 2, 20)
+        line = [e for e in listed if e["role"] in CONTENT and e["y"] < y + reach and y - reach < e["y"] + e["h"]]
+        # Without a letter it is a clock or a counter, such as the time beside the buttons of a video.
+        return [named(e) for e in line if any(c.isalpha() for c in element_name(names_at(0, 0, e)))]
+
     then, now, me = list(then), list(now), named(el)
-    was, are = ([e for e in es if named(e) == me] for es in (then, now))
-    if len(was) == len(are) == 1 and any(me.get(k) for k in ("title", "label", "placeholder", "value")):
-        again = are[0]
-    else:
-        texts, texts_now = ([named(e) for e in es if e["role"] in CONTENT] for es in (then, now))
-        if texts != texts_now or len(was) != len(are):
-            return None
-        again = are[was.index(el)]
-        if any(abs(again[k] - el[k]) > 1 for k in ("x", "y", "w", "h")):
-            return None
+    same = (e for e in now if named(e) == me and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h")))
+    if (again := next(same, None)) is None or words(then) != words(now):
+        return None
     parts = [named(e) for e in parts_at(el, then, *centre(el))]
     return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
 

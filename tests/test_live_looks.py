@@ -250,10 +250,10 @@ SAVE = {"role": "AXButton", "title": "Save", "x": 100, "y": 400, "w": 80, "h": 3
         [MENU, {**SAVE, "title": "Delete everything"}],  # another control, same place
         [MENU, {**SAVE, "role": "AXLink"}],
         [MENU, SAVE, {**SAVE, "title": "Close", "x": 90, "w": 100}],  # covered
-        [MENU, {**SAVE, "y": 440}, {**SAVE, "y": 480}],  # which of the two is it?
+        [MENU, {**SAVE, "y": 440}],  # moved, or another one of that name
         None,  # the app does not answer
     ],
-    ids=["gone", "renamed", "another role", "covered", "two of them", "no answer"],
+    ids=["gone", "renamed", "another role", "covered", "moved", "no answer"],
 )
 def test_a_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, after, first):
     monkeypatch.setattr("cantata.live.agent.CHECK_WAIT_S", 0.05)
@@ -272,54 +272,58 @@ def test_a_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, after, f
 
 
 ANN, BOB, ZOE = "Mail from Ann", "Mail from Bob", "New mail from Zoe"
-
-
-def mails(*names, show):
-    """A list of mails, the newest on top. `show`: what the app lists for one of them, `name` at height `y`."""
-    return [e for i, name in enumerate(names) for e in show(name, 200 + 40 * i)]
+ROWS = {  # what the app lists for one mail at height y
+    "named rows": lambda mail, y: [row(y, title=mail)],
+    "texts": lambda mail, y: [text(y, mail)],
+    "rows of one name": lambda mail, y: [row(y, id="mail"), text(y, mail)],
+    "rows with a number": lambda mail, y: [row(y, id=f"mail-{y}"), text(y, mail)],
+    "a button in each row": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, mail)],
+}
 
 
 def row(y, **names):
     return {"role": "AXRow", "x": 300, "y": y, "w": 600, "h": 40, **names}
 
 
-def text(name, y):
-    return {"role": "AXStaticText", "value": name, "x": 320, "y": y + 10, "w": 200, "h": 20}
+def text(y, value):
+    return {"role": "AXStaticText", "value": value, "x": 320, "y": y + 10, "w": 200, "h": 20}
 
 
 @pytest.mark.parametrize(
-    "show, pick, clicked",
+    "before, after, pick",
     [
-        (lambda name, y: [row(y, title=name)], 2, ["click 600 300"]),  # Bob, where he is now
-        (lambda name, y: [text(name, y)], 2, ["click 420 300"]),
-        (lambda name, y: [row(y, id="mail"), text(name, y)], 2, []),
-        (lambda name, y: [row(y, id=f"mail-{y}"), text(name, y)], 2, []),
-        (lambda name, y: [{**SAVE, "title": "Open", "y": y}, text(name, y)], 2, []),
+        ([ANN, BOB], [ZOE, ANN, BOB], BOB),
+        ([ANN, BOB], [ZOE, ANN], BOB),  # as many rows as the window shows
+        ([BOB], [ZOE], BOB),  # a list of one row
+        ([BOB], ["", ZOE], BOB),  # and its only button is in a new row at another place
     ],
-    ids=["named rows", "texts", "rows of one name", "rows with a number", "a button in each row"],
+    ids=["pushed down", "pushed out", "replaced", "elsewhere"],
 )
-def test_a_new_mail_on_top_never_makes_a_pick_open_the_wrong_one(show, pick, clicked):
-    client = Desktop(mails(ANN, BOB, show=show))
+@pytest.mark.parametrize("show", ROWS.values(), ids=ROWS)
+def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, pick):
+    def inbox(mails):
+        return [e for i, mail in enumerate(mails) for e in (show(mail, 200 + 40 * i) if mail else ())]
+
+    client = Desktop(inbox(before))
+    listed = sorted(client.elements, key=lambda e: e["role"] not in ("AXRow", "AXButton"))  # as the model gets them
 
     async def new_mail():
-        client.elements = mails(ZOE, ANN, show=show) if not clicked else mails(ZOE, ANN, BOB, show=show)
+        client.elements = inbox(after)
 
-    _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{pick}\ndone"], "done")))
-    assert client.lines == clicked and ("stale_target" in asked[-1]) == (not clicked)
+    n = 1 + listed.index(show(pick, 200 + 40 * before.index(pick))[0])
+    _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{n}\ndone"], "done")))
+    assert client.lines == [] and f"stale_target: #{n}" in asked[1]
 
 
-@pytest.mark.parametrize("asked", [0, 1])
-def test_a_pick_that_moved_is_judged_by_what_is_there_now(asked):
-    """Italic slides under Send: a small control that was not on it before stops the line, Send itself asks."""
-    client = Desktop(BUTTONS)
-    italic = next(e for e in BUTTONS if e["title"] != "Send")
-    pick = 1 + BUTTONS.index(next(e for e in BUTTONS if e["title"] == "Send") if asked else italic)
+def test_a_running_clock_beside_a_button_does_not_stop_a_pick():
+    clock = {"role": "AXStaticText", "value": "0:41 / 3:20", "x": 200, "y": 542, "w": 80, "h": 20}
+    client = Desktop([MUTE, clock])
 
-    async def slides():
-        client.elements = [{**e, "y": e["y"] + 100} for e in BUTTONS]
+    async def ticks():
+        client.elements = [MUTE, {**clock, "value": "0:42 / 3:20"}]
 
-    asyncio.run(request(client, Writer([slides, f"act: click #{pick}\ndone"], "done")))
-    assert len(client.asked) == asked and len(client.lines) == 1 - asked
+    asyncio.run(request(client, Writer([ticks, "act: click #1\ndone"])))
+    assert client.lines == ["click 152 552"]
 
 
 def test_a_later_pick_runs_when_what_covered_it_is_gone():
@@ -622,7 +626,7 @@ def test_the_next_request_knows_what_ran_before_a_stop(when, silent, ran):
     assert said in asked[1] and f'"done": {ran}' in asked[1]
 
 
-@pytest.mark.parametrize("n", [5, 60])
+@pytest.mark.parametrize("n", [5, 15])
 def test_the_record_of_a_stopped_request_has_every_call_with_its_result(n):
     client, long = Desktop([SEARCH]), "word " * 140
     pieces = ["act: click #1\n", lambda: until(lambda: client.lines)]

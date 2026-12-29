@@ -37,6 +37,7 @@ class Desktop(MacClient):
         self.elements = [*BUTTONS, ICON, OK, CANCEL, TEXT, CLOSE_BY, BOX]
         self.asked: list[str] = []
         self.stop_at = ""
+        self.silent = False  # accessibility gets no answer from the app
 
     def relist(self, elements):
         if elements is not None:
@@ -45,7 +46,7 @@ class Desktop(MacClient):
     async def send(self, msg):
         ev = json.loads(msg)
         if ev["type"] == "ax.query":
-            found = {"elements": self.elements, "frame": [1280, 800]}
+            found = None if self.silent else {"elements": self.elements, "frame": [1280, 800]}
             self.session.resolve(ev["data"]["query_id"], found)
         elif ev["type"] == "computer.commands" and ev["data"]["cmds"][0]["line"] == self.stop_at:
             self.lines.append(self.stop_at)
@@ -133,11 +134,21 @@ class Grounder:
 
 
 def live(
-    *calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None, stop_at="", responds=False
+    *calls,
+    backend="gemini",
+    approve=False,
+    listed=True,
+    eyes=(),
+    then=None,
+    before=None,
+    stop_at="",
+    responds=False,
+    silent_after=99,
 ):
     """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
     grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`:
-    until then. `stop_at`: the user stops Cantata as this line runs. `responds`: each line changes the screen."""
+    until then. `stop_at`: the user stops Cantata as this line runs. `responds`: each line changes the screen.
+    `silent_after`: the app lists nothing any more after so many calls."""
 
     async def run():
         s, _ = mac_session()
@@ -156,6 +167,7 @@ def live(
             await model.calls(name, args)
             await until(lambda: len(model.results) == n)  # noqa: B023 - awaited here
             client.relist(then)
+            client.silent = n >= silent_after
         s.live = None
         await agent.close()
         return model.results, client
@@ -204,8 +216,8 @@ BOLD = BUTTONS[0]
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "then",
-    [[], [{**BOLD, "title": "Send"}], [BOLD, {**BOLD, "title": "Send", "x": 90, "w": 90}]],
-    ids=["gone", "renamed", "covered"],
+    [[], [{**BOLD, "y": 160}], [{**BOLD, "title": "Send"}], [BOLD, {**BOLD, "title": "Send", "x": 90, "w": 90}]],
+    ids=["gone", "moved", "renamed", "covered"],
 )
 def test_a_find_ref_does_not_act_when_its_target_changed(then, backend):
     find = ("find", {"target": "Bold"})
@@ -228,11 +240,10 @@ def test_the_grounding_model_looks_again_only_when_the_screen_changed(changes, l
     assert client.eyes.looks == looks
 
 
-def test_a_find_ref_goes_where_its_target_is_now():
-    [_, result], client = live(
-        ("find", {"target": "Bold"}), act("click @t1"), then=[{**BOLD, "y": 160}, *BUTTONS[1:]], approve=True
-    )
-    assert result["ok"] and client.lines == ["click 130 175"]
+def test_a_ref_from_the_grounding_model_is_stale_when_the_app_stops_answering():
+    calls = [("find", {"target": "speaker icon"}), act("click @t1")]
+    [found, result], client = live(*calls, eyes=(640, 700), silent_after=1)
+    assert found["ref"] == "t1" and "stale_target: t1" in result["error"] and client.lines == []
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -261,7 +272,7 @@ def test_holding_the_mouse_is_refused_and_points_to_drag(backend):
 
 
 def test_a_find_ref_still_acts_when_something_else_changed():
-    then = [BOX, {**BOLD, "value": "1"}, {**ICON, "title": "Archive"}]
+    then = [BOX, {**BOLD, "value": "1"}, {**ICON, "title": "Archive"}, TEXT]
     [_, result], client = live(("find", {"target": "Bold"}), act("click @t1"), then=then)
     assert result["ok"] and client.lines == ["click 130 115"]
 

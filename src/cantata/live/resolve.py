@@ -397,17 +397,17 @@ class Resolver:
                 pt = await asyncio.wait_for(self.grounder.locate(target, frame), 15)
             except Exception:
                 pt = None
-            if pt:
+            if pt and (found := await self.at(target, pt, cands)) is not None:
                 self.stats["grounder"] += 1
-                return replace(await self.at(target, pt, cands), ms=(time.perf_counter() - t0) * 1000)
+                return replace(found, ms=(time.perf_counter() - t0) * 1000)
         self.stats["miss"] += 1
         return None
 
-    async def at(self, target: str, pt: tuple[int, int], cands: list[dict] | None = ()) -> Found:
-        """The point where the grounding model saw `target`, with what accessibility lists there now, or did when
-        it last answered (`cands`, None: it cannot)."""
-        if cands is not None and self.ax_query is not None and (now := await self.ax_query()) is not None:
-            cands = now
+    async def at(self, target: str, pt: tuple[int, int], cands: list[dict] | None = ()) -> Found | None:
+        """The point where the grounding model saw `target`, with what accessibility lists there now: the model may
+        have taken seconds. None when the app does not answer. With `cands` None it never does, and is not asked."""
+        if cands is not None and self.ax_query is not None and (cands := await self.ax_query()) is None:
+            return None
         words, *there = pressed({"title": target}, self._listed(cands), *pt)
         via = f"grounder:{self.grounder.name}"
         return Found(*pt, target, via, 0.0, [*there, words], 0.7)

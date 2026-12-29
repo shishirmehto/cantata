@@ -678,11 +678,11 @@ class LiveAgent:
                 self._ref(f, changes)
             return f, f"could not find {desc!r} on screen"
         if ref:
-            f, then = self.refs.get(ref, (None, 0))
+            f, since = self.refs.get(ref, (None, 0))
             if f is None:
                 return None, f"unknown ref {ref}"
             if f.then is None and check:  # only the grounding model can say where it is, and it takes seconds
-                f = await (self.resolver.find(f.label) if changes != then else self.resolver.at(f.label, (f.x, f.y)))
+                f = await (self.resolver.find(f.label) if changes != since else self.resolver.at(f.label, (f.x, f.y)))
                 if f is not None:
                     self.refs[ref] = f, changes
                 return f, f"stale_target: {ref} is not there any more"
@@ -695,8 +695,8 @@ class LiveAgent:
         return await self._again(f) if check else f, f"stale_target: {ref or number} moved or changed"
 
     async def _again(self, f: Found) -> Found | None:
-        """What the app listed earlier, where it is now and with what lies on it now. None when it may be
-        something else, or when the app does not answer."""
+        """What the app listed earlier, with what lies on it now. None when it may be something else, or when the
+        app does not answer."""
         el, then = f.then
         frame, now = self.s.ring.newest(), None
         if el is not None and frame is not None:
