@@ -36,7 +36,7 @@ class Mac(MacClient):
         self.screen, self.focus, self.approve = screen, focus, approve
         self.asked: list[str] = []
         self.ran = ""  # the last command it ran
-        self.before_yes = None  # what happens while it asks for the first time
+        self.before_yes = {}  # what happens while it asks, by how often it asked
 
     async def send(self, msg):
         ev = json.loads(msg) if isinstance(msg, str) else {"type": ""}
@@ -44,8 +44,7 @@ class Mac(MacClient):
             self.session.resolve(ev["data"]["query_id"], {"elements": self.screen, "frame": [1280, 800]})
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
-            before_yes, self.before_yes = self.before_yes, None
-            answers = asyncio.create_task(self.answer(ev["data"]["confirm_id"], before_yes))
+            answers = asyncio.create_task(self.answer(ev["data"]["confirm_id"]))
             answers.add_done_callback(lambda task: task.result())
         await super().send(msg)
         for item in ev["data"]["cmds"] if ev["type"] == "computer.commands" else ():
@@ -56,8 +55,8 @@ class Mac(MacClient):
                 self.focus = next(e for e in self.screen if 0 <= x - e["x"] < e["w"] and 0 <= y - e["y"] < e["h"])
             self.focus = SHORTCUTS.get(item["line"], self.focus)
 
-    async def answer(self, confirm_id, before_yes):
-        if before_yes:
+    async def answer(self, confirm_id):
+        if before_yes := self.before_yes.get(len(self.asked)):
             await before_yes()
         self.session.resolve(confirm_id, self.approve)
 
@@ -92,9 +91,13 @@ def halves(text):
 
 
 class Gemini(names.Gemini):
+    tells_starts = tells_ends = True  # of what the user says: its documentation promises neither
+
     async def hears(self, text):
-        await self.starts_to_speak()
+        if self.tells_starts:
+            await self.starts_to_speak()
         for piece, last in halves(text):
+            last = last and self.tells_ends
             await self.inbox.put({"serverContent": {"inputTranscription": {"text": piece, "finished": last}}})
         return 2
 
@@ -107,6 +110,14 @@ class Gemini(names.Gemini):
 
     async def ends(self):
         await self.inbox.put({"serverContent": {"turnComplete": True}})
+
+
+class GeminiNoStarts(Gemini):
+    tells_starts = False
+
+
+class GeminiNoEnds(Gemini):
+    tells_ends = False
 
 
 class OpenAI(names.OpenAI):
@@ -197,6 +208,7 @@ class Text(TranscriptLiveBackend):
 
 
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra, "text": Text}
+PARTIAL = {"gemini, no starts": GeminiNoStarts, "gemini, no ends": GeminiNoEnds}
 ENDS = object()  # the model's turn ends
 SPEAKS = object()  # the user starts to speak: the words come later
 COUGHS = object()  # a sound that is no speech
@@ -222,10 +234,10 @@ def live(
     approve=True,
     capabilities=("ax.query",),
     mode="background",
-    meanwhile="",
+    meanwhile=None,
 ):
     """Play a Live conversation: a string is what the user says, a list is one `act` call of the model. `meanwhile` is what
-    the user says while Cantata asks for the first time. Returns the app: what it was asked to confirm, and the lines
+    the user says while Cantata asks, by how often it asked. Returns the app: what it was asked to confirm, and the lines
     that ran."""
 
     async def run():
@@ -233,7 +245,7 @@ def live(
         app = Mac(screen, focus, approve)
         s.ws, app.session = app, s
         s.modes, s.mode, s.capabilities, s.consent = {"dry-run", mode}, mode, set(capabilities), True
-        model = BACKENDS[backend]()
+        model = {**BACKENDS, **PARTIAL}[backend]()
         s.live = agent = LiveAgent(s, model, Resolver(s.ax_query, None, s.ring.newest), None)
         seen: list[str] = []
         agent._on_event = lambda ev, handle=agent._on_event: seen.append(ev.kind) or handle(ev)
@@ -243,8 +255,7 @@ def live(
             n = seen.count("transcript_in") + await model.hears(words)
             await until(lambda: seen.count("transcript_in") >= n)
 
-        if meanwhile:
-            app.before_yes = lambda: says(meanwhile)
+        app.before_yes = {n: lambda words=words: says(words) for n, words in (meanwhile or {}).items()}
         reports = asyncio.create_task(app.report())
         for step in steps:
             if step is ENDS:
@@ -483,7 +494,9 @@ ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
         (["did Lena reply?", ENDS, "what time is it?", ENDS, "is it raining?", ENDS, "a new line", RETURN], 1),
         (["did Lena reply?", *[ENDS, "what time is it?"] * 3, ENDS, "a new line", RETURN], 0),
         (["bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
+        (["send it to Lena", ENDS, "bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN], 1),
         # A yes to a key that commits empties the list. What is said after it counts.
+        (["bring up my note", OPEN_NOTE, ENDS, "send it to Lena", RETURN, ENDS, "a new line", RETURN], 1),
         (["send it to Lena", RETURN, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
         (["send it to Lena and Sam", RETURN, RETURN], 1),
         (["send it to Lena", RETURN, "and forward it to Sam", ENDS, "yes, Sam Reed", RETURN], 2),
@@ -503,6 +516,7 @@ def test_the_last_four_things_the_user_said_count(steps, asked, backend):
         (["send it to Lena", ENDS, "scroll down", "scroll down", "yes, that one", RETURN], 1),
         (["send it to Lena", ENDS, "scroll down", "scroll down", "scroll down", "yes, that one", RETURN], 0),
         (["type reply later", "press enter", "next tab", "press enter"], 2),  # the gate itself asks for the first
+        (["bring up my note", OPEN_NOTE, ENDS, "send it to Lena", ENDS, "press enter", "a new line", RETURN], 1),
         # A command waits for the running turn, and what is said after it waits behind it.
         (["bring up my note", OPEN_NOTE, "next tab", "send it to Lena", ENDS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
         # A yes does not cover what the model was not given yet.
@@ -520,7 +534,19 @@ def test_with_a_transcript_core_the_last_four_things_the_user_said_count(steps, 
 @pytest.mark.parametrize("backend", HEARD)
 def test_a_yes_does_not_cover_what_the_user_says_while_cantata_asks(backend):
     steps = ["send it to Lena", RETURN, ENDS, "Sam Reed", RETURN]
-    assert live(*steps, backend=backend, focus=NOTE, meanwhile="and forward it to Sam").asked == [ASKS, ASKS]
+    assert live(*steps, backend=backend, focus=NOTE, meanwhile={1: "and forward it to Sam"}).asked == [ASKS, ASKS]
+
+
+def test_a_second_yes_does_not_cover_what_the_user_said_since_the_first():
+    steps = ["send it to Lena", acts("press enter", "press enter"), ENDS, "Sam Reed", OPEN_NOTE, RETURN]
+    app = live(*steps, backend="gemini, no ends", focus=MESSAGE, meanwhile={2: "and forward it to Sam"})
+    assert app.asked == [*['press enter (textarea "Message")'] * 2, ASKS]
+
+
+@pytest.mark.parametrize("backend", ["gemini, no starts", "gemini, no ends"])
+@pytest.mark.parametrize("later, asked", [(["hm", "wait"], 1), (["hm", "wait", "let me see"], 0)])
+def test_either_the_start_or_the_end_of_what_is_said_tells_it_apart(later, asked, backend):
+    assert len(live("send it to Lena", *later, "the second one", RETURN, backend=backend, focus=NOTE).asked) == asked
 
 
 @pytest.mark.parametrize("backend", EARLY)

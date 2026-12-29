@@ -429,9 +429,7 @@ class LiveAgent:
         elif ev.kind == "stop":  # the user said it; finished even when Live is turned off meanwhile
             await asyncio.shield(self._keep(s.stop()))
         elif ev.kind == "transcript_in":
-            if ev.name == "audio":
-                self.asked.known = False
-            else:  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
+            if ev.name != "audio":  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
                 self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text, ev.final)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
