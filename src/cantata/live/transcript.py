@@ -158,6 +158,7 @@ class TranscriptLiveBackend:
         self._turns = 0
         self._turn_calls: set[str] = set()  # tool calls and looks the running turn yielded, still unanswered
         self._turn_acted = False  # the running turn has yielded a tool call
+        self._stopped_calls: set[str] = set()  # calls of a turn that Stop ended, whose answer is still to come
         self._instants = 0
         self._instant: dict[str, asyncio.Future[dict]] = {}  # call_id -> its result
         self._tasks: set[asyncio.Task] = set()  # the workers and warm-ups
@@ -243,6 +244,9 @@ class TranscriptLiveBackend:
             if not future.done():
                 future.set_result(result)
             return
+        if call_id in self._stopped_calls:  # the turn is over, and what the call did goes into its record
+            self._stopped_calls.discard(call_id)
+            await self.turns.tool_result(call_id, name, result, self.frame)
         if call_id not in self._turn_calls:
             return  # from a turn that already ended
         self._turn_calls.discard(call_id)
@@ -271,12 +275,16 @@ class TranscriptLiveBackend:
             while not queue.empty():
                 queue.get_nowait()
                 dropped += 1
+        self._stopped_calls = set(self._turn_calls)
+        never_ran = []
         pending = [self.q.get_nowait() for _ in range(self.q.qsize())]
         for ev in pending:
             if ev.kind not in ("tool_call", "instant"):
                 self.q.put_nowait(ev)
             elif (future := self._instant.get(ev.call_id)) is not None and not future.done():
                 future.set_result({"ok": False, "error": STOPPED})
+            elif ev.call_id in self._stopped_calls:
+                never_ran.append(ev)
         if (turn := self._turn) is not None:
             self._turn = None
             self._no_turn.set()
@@ -285,6 +293,8 @@ class TranscriptLiveBackend:
             turn.cancel()
             self._tasks.add(turn)  # close() still waits for it to wind down
             turn.add_done_callback(self._background_done)
+        for ev in never_ran:
+            self._spawn(self.send_tool_result(ev.call_id, ev.name, {"ok": False, "error": STOPPED}))
         log(f"stop: dropped {dropped} held or queued utterances" + (", ended the turn" if turn else ""))
 
     # ---------------------------------------------------------------- output
@@ -495,6 +505,7 @@ LOOKS = {"find", "check"}  # calls that neither act nor tell the user anything
 IGNORED = "Cantata did nothing about what you said while it worked. Say it again if you still want it."
 UNFINISHED = "Cantata stopped after {steps} steps and may not have finished. Say what is left to do."
 TASK_OPS = {"delegate", "add", "status", "stop"}
+NO_ANSWER = {"ok": False, "error": "no answer yet, it may have run"}  # what the record says until one comes
 HISTORY_ENTRIES = 6
 HISTORY_CHARS = 1500
 STEP_LINES = 20  # this request's calls and results shown to the model
@@ -637,6 +648,18 @@ def result_text(result: dict) -> str:
     return json.dumps({**first, **result}, default=str)[:RESULT_CHARS]
 
 
+@dataclass
+class Step:
+    """One call of a request. The answer goes in whenever it comes: it can meet the user's Stop, which ends the
+    turn, and the next request must still know what ran."""
+
+    call: str
+    result: dict | None = None
+
+    def __str__(self) -> str:
+        return f"{self.call} -> {result_text(self.result or NO_ANSWER)}"
+
+
 class ProviderTurns:
     """TextTurns over any planner Provider (providers/base.py): one stateless stream() per step.
 
@@ -660,11 +683,25 @@ class ProviderTurns:
         self.served_model = ""
         self.system = ""
         self.tools: set[str] = set()
-        self.history: list[tuple[str, str]] = []  # (request, outcome) of earlier requests, oldest first
+        self._past: list[tuple[str, str, list[Step]]] = []  # (request, outcome, steps) of earlier requests
+        self._open: dict[str, Step] = {}  # calls without an answer yet, also those of a turn that Stop ended
         self._requests = 0
         self._calls = 0
         self._waiting: dict[str, asyncio.Future] = {}  # call_id -> (result, frame, said, notes)
         self._replying = False  # the provider writes a reply now, so it is warm
+
+    @property
+    def history(self) -> list[tuple[str, str]]:
+        """(request, outcome) of earlier requests, oldest first."""
+        entries = []
+        for request, outcome, steps in self._past:
+            # What ran before a Stop is what the model must not do again, so those steps are not cut as short.
+            chars = RESULT_CHARS if outcome.startswith(STOPPED) else 120
+            last = "; ".join(str(step)[:chars] for step in steps[-3:])
+            entries.append((request, f"{outcome}: {last}" if last else outcome))
+        while len(entries) > 1 and sum(len(q) + len(a) for q, a in entries) > HISTORY_CHARS:
+            entries.pop(0)
+        return entries
 
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
         if not getattr(self.provider, "supports_images", False):
@@ -688,7 +725,7 @@ class ProviderTurns:
         left_out: list[str] = []  # of what was said, what a "done" may have left out
         old_work = False  # the model had more to do when it was said, so its next lines may not be for it
         closing = NEXT
-        steps: list[str] = []  # this request's calls and results
+        steps: list[Step] = []  # this request's calls and results
         outcome = "not finished"
         reply: Reply | None = None
         try:
@@ -719,9 +756,10 @@ class ProviderTurns:
                     calls += 1
                     chatter = chatter and kind == "say"
                     call_id = self._expect()
+                    self._open[call_id] = Step(by_name(call_text(kind, args), elements))
+                    steps.append(self._open[call_id])
                     yield LiveEvent("tool_call", call_id=call_id, name=kind, args=args)
                     result, _, more, noted = await self._answer(call_id, kind)
-                    steps.append(f"{by_name(call_text(kind, args), elements)} -> {result_text(result)}")
                     notes += noted
                     failed = result.get("ok") is False
                     if kind not in LOOKS and not failed:
@@ -772,9 +810,9 @@ class ProviderTurns:
             raise
         finally:
             self._replying = False
+            self._remember(text, [words for i, words in said.items() if i < acted], notes, steps, outcome)
             if reply is not None:
                 await reply.close()
-            self._remember(text, [words for i, words in said.items() if i < acted], notes, steps, outcome)
 
     def _expect(self) -> str:
         """The id of a call whose result tool_result will bring."""
@@ -785,7 +823,8 @@ class ProviderTurns:
 
     async def _answer(self, call_id: str, what: str) -> tuple[dict, Frame | None, str, Sequence[str]]:
         try:
-            return await asyncio.wait_for(self._waiting[call_id], ANSWER_WAIT_S)
+            async with asyncio.timeout(ANSWER_WAIT_S):  # not wait_for, see Session.request
+                return await self._waiting[call_id]
         except TimeoutError:
             raise ProviderError(f"no result for {what} in {ANSWER_WAIT_S:.0f} s") from None
         finally:
@@ -800,6 +839,8 @@ class ProviderTurns:
         said: str = "",
         notes: Sequence[str] = (),
     ) -> None:
+        if step := self._open.pop(call_id, None):
+            step.result = result
         future = self._waiting.get(call_id)
         if future is not None and not future.done():
             future.set_result((result, frame, said, notes))
@@ -815,7 +856,7 @@ class ProviderTurns:
         text: str,
         said: dict[int, str],
         notes: list[str],
-        steps: list[str],
+        steps: list[Step],
         closing: str,
         frame: Frame,
         elements: ElementTable | None,
@@ -829,7 +870,7 @@ class ProviderTurns:
         out += status_lines(notes)
         if steps:
             out += ["", "Your lines so far for this request, with results:"]
-            for i, line in enumerate(steps, 1):
+            for i, line in enumerate(map(str, steps), 1):
                 if i > len(steps) - STEP_LINES:
                     out.append(f"{i}. {line}")
                 # Where it was heard: above the lines, it reads as still to do on every step, or as done already.
@@ -843,12 +884,9 @@ class ProviderTurns:
         out += ["", f"The image is the current screen, {frame.width}x{frame.height} pixels. {closing}"]
         return "\n".join(out)
 
-    def _remember(self, text: str, said: list[str], notes: list[str], steps: list[str], outcome: str) -> None:
+    def _remember(self, text: str, said: list[str], notes: list[str], steps: list[Step], outcome: str) -> None:
         request = " / ".join(filter(None, [text, *said]))[:300]
         if notes:
             outcome += f" (status from Cantata: {'; '.join(quoted(note[:200]) for note in notes)})"
-        last = "; ".join(s[:120] for s in steps[-3:])
-        self.history.append((request, f"{outcome}: {last}" if last else outcome))
-        del self.history[:-HISTORY_ENTRIES]
-        while len(self.history) > 1 and sum(len(q) + len(a) for q, a in self.history) > HISTORY_CHARS:
-            self.history.pop(0)
+        self._past.append((request, outcome, steps))
+        del self._past[:-HISTORY_ENTRIES]

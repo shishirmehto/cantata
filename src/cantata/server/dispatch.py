@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import uuid
 from io import BytesIO
@@ -188,6 +189,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.cut_off = ""  # the outcome of a line that Stop overtook after it went out
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -233,7 +235,15 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         decided = s.clock.now()
         await s.label("Working")
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        try:
+            reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        except asyncio.CancelledError:
+            if (reply := s.answer_at_stop) is None:
+                status = "error: stopped before the app answered, it may have run"
+            else:
+                status = "ok" if reply.get("ok") is True else f"error: {reply.get('error')}"
+            self.cut_off = f"{cmd.as_written} ({status})"
+            raise
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
@@ -464,6 +474,7 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        s, earlier, self.executor.cut_off = self.executor.s, len(self.confirmed), ""
         try:
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
@@ -472,6 +483,7 @@ class SessionBrain(Brain):
                 if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                     break
         finally:
+            s.ran = [*self.confirmed[earlier:], *filter(None, [self.executor.cut_off])]
             # MCP act, Live act and Insert end here, and the caller then goes
             # back to Listening: never leave the mouse button down.
             await self._let_go_bounded("direct commands ended")

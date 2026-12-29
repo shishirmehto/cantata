@@ -36,6 +36,7 @@ class Desktop(MacClient):
         self.approve = approve
         self.elements = [*BUTTONS, ICON, OK, CANCEL, TEXT, CLOSE_BY, BOX]
         self.asked: list[str] = []
+        self.stop_at = ""
 
     def relist(self, elements):
         if elements is not None:
@@ -46,6 +47,10 @@ class Desktop(MacClient):
         if ev["type"] == "ax.query":
             found = {"elements": self.elements, "frame": [1280, 800]}
             self.session.resolve(ev["data"]["query_id"], found)
+        elif ev["type"] == "computer.commands" and ev["data"]["cmds"][0]["line"] == self.stop_at:
+            self.lines.append(self.stop_at)
+            asyncio.get_running_loop().call_soon(self.session.live.stop)  # and the app never answers
+            return
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
             self.session.resolve(ev["data"]["confirm_id"], self.approve)
@@ -124,14 +129,16 @@ class Grounder:
         return self.point
 
 
-def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None):
+def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None, stop_at=""):
     """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
-    grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`: until then."""
+    grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`: until then. `stop_at`: the user
+    stops Cantata as this line runs."""
 
     async def run():
         s, _ = mac_session()
         client = Desktop(approve)
         client.relist(before)
+        client.stop_at = stop_at
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
@@ -272,6 +279,17 @@ def test_raw_coordinates_are_refused_even_at_a_ref(line):
     [_, result], client = live(("find", {"target": "Send"}), act(line))
     assert not result["ok"] and "not raw coordinates" in result["error"]
     assert client.asked == [] and client.lines == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_stopped_act_still_tells_the_model_what_ran(backend):
+    [result], client = live(act('click @"Bold"', "press tab", "press escape"), backend=backend, stop_at="press tab")
+    assert client.lines == ["click 130 115", "press tab"]
+    assert result == {
+        "ok": False,
+        "error": "stopped by the user",
+        "done": ["click 130 115 (ok)", "press tab (error: stopped before the app answered, it may have run)"],
+    }
 
 
 def test_a_text_models_click_asks_by_name_too():

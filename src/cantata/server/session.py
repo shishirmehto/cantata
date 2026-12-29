@@ -171,6 +171,8 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self.serial = 0
+        self.answer_at_stop: dict | None = None  # what a cancelled `request` had already got
+        self.ran: list[str] = []  # outcomes of the last act's lines, also when Stop cut it off (SessionBrain.raw)
         self.pending = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
@@ -283,9 +285,13 @@ class Session:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
-            return await asyncio.wait_for(future, timeout)
+            async with asyncio.timeout(timeout):  # not wait_for: Python 3.11's swallows a Stop that meets the answer
+                return await future
         except TimeoutError:
             return None
+        except asyncio.CancelledError:
+            self.answer_at_stop = future.result() if future.done() and not future.cancelled() else None
+            raise
         finally:
             self.pending.pop(key, None)
 
@@ -1046,6 +1052,7 @@ class Session:
         if self.turn_busy():
             return ["busy: a delegated task is running (task stop to cancel it)"]
         self.acting = True
+        self.ran = []
         try:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):

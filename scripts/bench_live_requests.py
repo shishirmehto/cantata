@@ -160,11 +160,16 @@ class Desk:
             await asyncio.sleep(0.5)
 
 
-def tap(provider, calls: list[dict]) -> None:
-    """Record each model call: when, how long, and what came back."""
+def tap(provider, calls: list[dict], left: dict) -> None:
+    """Record each model call: when, how long, and what came back. None is made once `left` is used up."""
+    from cantata.providers.base import ProviderError
+
     inner = provider.stream
 
     async def stream(messages, **kw):
+        if len(calls) >= left["calls"]:
+            left["cut"] = True
+            raise ProviderError("the bench reached --max-calls")
         row = {"t": time.monotonic(), "user": messages[-1].content, "reply": "", "first_s": None, "s": None}
         calls.append(row)
         try:
@@ -267,6 +272,7 @@ async def side(args) -> None:
     s.start = refuse
     pumps = [asyncio.create_task(desk.frames()), asyncio.create_task(desk.states())]
     calls: list[dict] = []
+    left = {"calls": 0, "cut": False}  # what the bench allows for this case
     if args.oracle:
 
         class Heard:
@@ -282,12 +288,13 @@ async def side(args) -> None:
     backend = s.live.backend
     if args.oracle:
         oracle(backend.turns.provider, desk)
-    tap(backend.turns.provider, calls)
+    tap(backend.turns.provider, calls, left)
     if warm := getattr(backend.stt, "warm", None):
         await warm()  # loading the speech model takes seconds, once per start of the app
     loop = asyncio.get_running_loop()
     print(json.dumps({"ready": True, "stt": backend.stt.name}), flush=True)
-    while case := (await loop.run_in_executor(None, sys.stdin.readline)).strip():
+    while order := (await loop.run_in_executor(None, sys.stdin.readline)).split():
+        case, left["calls"], left["cut"] = order[0], int(order[1]), False
         app = apps[case]()
         desk.show(app)
         calls.clear()
@@ -318,6 +325,7 @@ async def side(args) -> None:
             "finished_s": round(finished - speech_end, 3) if finished else None,
             "ended_s": round(ended - speech_end, 3),
             "calls": len(calls),
+            "cut": left["cut"],  # --max-calls ended it: not a result
             "asked": desk.asked,
             "wrong": wrong,
             "input_s": round(calls[0]["t"] - speech_end, 3) if calls else None,
@@ -399,7 +407,8 @@ async def bench(args) -> int:
                 for i, case in enumerate(cases):
                     order = list(sides.items())
                     for name, proc in order if (r + i) % 2 == 0 else order[::-1]:
-                        proc.stdin.write(f"{case}\n".encode())
+                        left = args.max_calls - sum(row["calls"] for row in rows)
+                        proc.stdin.write(f"{case} {left}\n".encode())
                         await proc.stdin.drain()
                         line = await proc.stdout.readline()
                         if not line:
@@ -409,7 +418,8 @@ async def bench(args) -> int:
                         record.write(json.dumps(row) + "\n")
                         record.flush()
                         shown = {
-                            k: row[k] for k in ("done", "first_s", "finished_s", "ended_s", "calls", "asked", "wrong")
+                            k: row[k]
+                            for k in ("done", "first_s", "finished_s", "ended_s", "calls", "asked", "wrong", "cut")
                         }
                         print(f"{name:12} {case:9} {json.dumps(shown)}", flush=True)
     finally:
@@ -429,6 +439,9 @@ def main() -> int:
     ap.add_argument("--only-before", action="store_true", help="with --before-ref: run only that side")
     ap.add_argument("--stt", default="parakeet:v3", help="the talk keys' speech model in the config")
     ap.add_argument("--ax-ms", type=float, default=60.0, help="how long the app takes to answer ax.query")
+    ap.add_argument(
+        "--max-calls", type=int, default=200, help="make no more model calls than this, both sides together"
+    )
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds after the end of speech")
     ap.add_argument("--out", help="folder for the rows, the voices and each side's log; a new one by default")
     ap.add_argument("--oracle", action="store_true", help="offline: a scripted model that knows each answer")

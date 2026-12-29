@@ -4,6 +4,7 @@ of what it lands on."""
 
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -292,6 +293,22 @@ def test_a_grounded_point_goes_by_the_text_of_a_button_but_not_of_a_row(role, as
     assert len(client.asked) == asked and client.lines == ([] if asked else ["click 600 220"])
 
 
+def test_a_later_pick_that_was_found_again_is_not_refused_for_its_old_pixels():
+    """A menu covered Save on the screenshot, and closing it changed the pixels there."""
+    client = Desktop([MENU, SAVE])
+
+    def old(s):
+        return Frame(jpeg("black"), 1280, 800, s.clock.now() - 2, meta={"display": 0})
+
+    async def redraws():
+        await until(lambda: client.lines == ["click 200 315"])
+        client.session.ring.push(Frame(jpeg("white"), 1280, 800, client.session.clock.now(), meta={"display": 0}))
+
+    provider = Writer(["act: click #1\n", redraws, "act: click #2\ndone"], "done")
+    asyncio.run(request(client, provider, screen=old))
+    assert client.lines == ["click 200 315", "click 140 415"] and len(provider.calls) == 1
+
+
 def test_a_later_pick_runs_when_only_a_value_changed_or_a_rounding():
     client = Desktop([SEARCH, SAVE])
 
@@ -498,6 +515,85 @@ def test_a_realtime_model_still_may_not_click_a_place_it_only_guessed():
 def test_a_target_a_realtime_model_describes_is_judged_by_its_name(name, asked):
     result, client = on_a_realtime_model(f'click @"{name} button"', BUTTONS)
     assert len(client.asked) == asked and bool(client.lines) == result["ok"] == (not asked)
+
+
+class Unanswered(Desktop):
+    """The app runs each line, and says so only until `silent` of them ran."""
+
+    def __init__(self, silent, **kw):
+        super().__init__([MUTE], **kw)
+        self.silent = silent
+
+    async def send(self, msg):
+        ev = json.loads(msg)
+        if ev["type"] == "computer.commands" and len(self.lines) >= self.silent:
+            self.lines += [item["line"] for item in ev["data"]["cmds"]]
+            return
+        await super().send(msg)
+
+
+@pytest.mark.parametrize("when", ["at once", "a moment later"])
+@pytest.mark.parametrize(
+    "silent, ran",
+    [
+        (0, '["press tab (error: stopped before the app answered, it may have run)"]'),
+        (1, '["press tab (ok)", "press escape (error: stopped before the app answered, it may have run)"]'),
+    ],
+    ids=["the first line", "the second line"],
+)
+def test_the_next_request_knows_what_ran_before_a_stop(when, silent, ran):
+    client = Unanswered(silent)
+
+    class Stops(ScriptedProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append((messages, []))
+            if len(self.calls) > 1:
+                yield "done"
+                return
+            yield "act: press tab\nact: press escape\nact: press enter\n"
+            await until(lambda: len(client.lines) == silent + 1)
+            if when != "at once":
+                await asyncio.sleep(0.05)
+            await client.session.stop()
+            await asyncio.sleep(5)
+
+    _, asked = asyncio.run(request(client, Stops(""), requests=2))
+    assert client.lines == ["press tab", "press escape"][: silent + 1]
+    said = json.dumps("do it") + " -> stopped by the user: act: press tab"
+    assert said in asked[1] and f'"done": {ran}' in asked[1]
+
+
+@pytest.mark.parametrize("moments", range(60))
+def test_whenever_stop_comes_the_record_names_exactly_what_ran(moments):
+    """The app confirms each line at once. Stop comes this many turns of the event loop after the first."""
+    client = Desktop()
+
+    async def stop():
+        for _ in range(moments):
+            await asyncio.sleep(0)
+        client.ran_at_stop = len(client.lines)
+        client.session.live.stop()
+
+    async def confirm(msg):
+        await Desktop.send(client, msg)
+        if json.loads(msg)["type"] == "computer.commands" and len(client.lines) == 1:
+            client.stopping = asyncio.create_task(stop())
+
+    client.send = confirm
+
+    async def pause():
+        for _ in range(8):
+            await asyncio.sleep(0)
+
+    async def thinks():
+        await asyncio.sleep(5)
+
+    writer = Writer(["act: press tab\n", pause, "act: press escape\n", pause, "act: press up\n", thinks])
+    turns, _ = asyncio.run(request(client, writer))
+    record = turns.history[0][1]
+    ran = [line for step in re.findall(r'"done": (\[.*?\])', record) for line in json.loads(step)]
+    assert ran == [f"{line} (ok)" for line in client.lines]
+    assert len(client.lines) <= client.ran_at_stop + 1 and "it may have run" not in record
 
 
 def test_stop_while_the_model_writes_ends_it_and_nothing_more_runs():

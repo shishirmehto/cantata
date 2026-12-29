@@ -531,10 +531,14 @@ class LiveAgent:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        if stopped := bool(asyncio.current_task().cancelling()):  # tool_act still says what ran
+            if self.closed or ev.call_id in self._cancelled_calls:
+                return  # nobody waits for the answer
+            asyncio.current_task().uncancel()
         done = self.s.clock.now()
         self.last_tool_t = done
         acked = self.last_act_t
-        if ev.name == "act" and self.backend.result_frames and acked is not None and acked >= t0:
+        if ev.name == "act" and not stopped and self.backend.result_frames and acked is not None and acked >= t0:
             if any(not act_failed(status) for status in result.get("done") or ()):
                 await self._await_effect(ev, acked)
         if ev.kind != "look":
@@ -647,8 +651,11 @@ class LiveAgent:
             if el is None:
                 return None, f"{number} is not in the list of this screen"
             then = list(table.elements.values())
-            if self._ran_t is not None and not await self._still_there(el, then, LIST_WAIT_S):
-                return None, f"stale_target: {number} moved or changed"
+            if self._ran_t is not None:
+                screen = self.s.ring.newest()
+                if not await self._still_there(el, then, LIST_WAIT_S):
+                    return None, f"stale_target: {number} moved or changed"
+                self.seen.frame = screen  # found again there: the pixels of the older screenshot no longer count
             x, y = centre(el)
             f = Found(x, y, describe(el), "list", 0.0, pressed(el, then, x, y), then=(el, then))
         elif self.seen is None:
@@ -726,17 +733,25 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
-            for line in lines[:MAX_LINES]:
-                resolved, err, landed = await self._resolve_line(line.strip())
-                if err:
-                    return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved], landed, *([self.seen] if self.seen else []))
-                status = out[-1] if out else "no result"
-                done.append(status)
-                self.last_act_t = self.s.clock.now()
-                if act_failed(status):
-                    return {"ok": False, "done": done, "error": status}
-                self._ran_t = self.last_act_t
+            try:
+                for line in lines[:MAX_LINES]:
+                    self.s.ran = []
+                    resolved, err, landed = await self._resolve_line(line.strip())
+                    if err:
+                        return {"ok": False, "done": done, "error": err}
+                    out = await self.s.live_act([resolved], landed, *([self.seen] if self.seen else []))
+                    status = out[-1] if out else "no result"
+                    done.append(status)
+                    self.last_act_t = self.s.clock.now()
+                    if act_failed(status):
+                        return {"ok": False, "done": done, "error": status}
+                    self._ran_t = self.last_act_t
+            except asyncio.CancelledError:
+                done += self.s.ran
+                if not done:
+                    raise  # nothing ran
+                if len(done) < len(lines) or act_failed(done[-1]):
+                    return {"ok": False, "error": STOPPED, "done": done}
         if len(lines) > MAX_LINES:
             return {"ok": False, "done": done, "error": not_run("act", lines[MAX_LINES:])}
         return {"ok": True, "done": done}
