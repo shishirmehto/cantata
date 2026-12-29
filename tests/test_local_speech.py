@@ -190,3 +190,27 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("CANTATA_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+@pytest.mark.parametrize(
+    "talk_keys, language, installed, live, slow",
+    [
+        ("whisper:turbo", "en", {"whisper:turbo", "parakeet:v3"}, "parakeet:v3", ""),
+        ("whisper:small", "", {"whisper:small", "parakeet:v3"}, "parakeet:v3", ""),  # the Mac's language: French
+        ("canary:180m-flash", "en", {"canary:180m-flash", "parakeet:v3"}, "canary:180m-flash", ""),
+        ("openai:gpt-4o-transcribe", "en", {"parakeet:v3"}, "parakeet:v3", ""),
+        ("whisper:turbo", "hi", {"whisper:turbo", "parakeet:v3"}, "whisper:turbo", "does not know the language hi"),
+        ("whisper:turbo", "en", {"whisper:turbo"}, "whisper:turbo", "parakeet:v3 is not downloaded"),
+        ("whisper:turbo", "en", set(), "parakeet:v3", ""),  # neither: the one to download is the fast one
+    ],
+)
+def test_live_listens_with_a_fast_model_whatever_the_talk_keys_use(
+    monkeypatch, talk_keys, language, installed, live, slow
+):
+    monkeypatch.setenv("CANTATA_SPEECH_LANGUAGE", "fr-FR")
+    monkeypatch.setattr(
+        local_speech, "problem", lambda m: None if m in installed else f"The speech model {m} is not downloaded."
+    )
+    model, why = local_speech.for_live(talk_keys, language)
+    assert model == live
+    assert slow in why and bool(why) == bool(slow)

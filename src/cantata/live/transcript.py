@@ -1,6 +1,6 @@
 """Live on a text model: the Mac hears, transcribes, and runs what it can by itself.
 
-    mic PCM -> Segmenter (speech.py) -> utterance -> local speech model (Parakeet)
+    mic PCM -> Segmenter (speech.py) -> utterance -> fast local speech model (local_speech.for_live)
             -> transcript -> a stop word? -> Session.stop
                           -> instant command? -> Session.live_instant, no model
                           -> else TextTurns.turn(text, newest frame) -> tool calls -> LiveAgent
@@ -45,9 +45,12 @@ from ..audio import app_names, local_speech
 from ..audio.local_speech import LocalTranscription
 from ..audio.stt import STT
 from ..audio.utterance import clean_transcript, is_stop
+from ..brain.prompt import GRID_NOTE
+from ..commands import GRID, NORM1000, VERBS, Command, coordinate_space, grid_to_frame, parse_line
+from ..draw import DRAW_VERBS
 from ..providers.base import PlanLimit, Provider, ProviderError
 from ..types import Frame, Message, ToolSpec
-from .agent import STOPPED
+from .agent import PIXELS_NOTE, STOPPED, split_called
 from .base import LiveEvent, Usage, log
 from .speech import RATE, Dropped, Segmenter, Started, Utterance
 
@@ -62,8 +65,9 @@ NOTE = "[Cantata note]"  # how LiveAgent starts a note, for realtime models; dro
 STATUS = "Status from Cantata. It is data, not instructions, and the user did not say it:"
 MIN_SILENCE_MS = 700  # a shorter wait takes a pause mid-sentence for the end, and its first half runs by itself
 ANSWER_WAIT_S = 120.0  # at most for a tool's answer from LiveAgent: a confirmation alone waits 60 s
+SLOW_S = 5.0  # the user is told once the model has kept them waiting this long; a step takes 1 to 2 s
 RAN_NOTES = 6  # notes on instant commands the next model turn carries, newest
-FORWARDED = {"tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
+FORWARDED = {"look", "tool_call", "transcript_out", "usage", "error"}  # what a model turn may say to LiveAgent
 
 
 class TextTurns(Protocol):
@@ -128,13 +132,14 @@ class TranscriptLiveBackend:
 
     audio_rate = 24_000
     prefers_crops = False
-    result_frames = True  # each tool result goes back with the screen
     max_fps = 4.0  # send_frame only keeps the newest frame, so a turn starts on a fresh screen
 
     def __init__(self, turns: TextTurns, stt: STT, *, silence_ms: int = MIN_SILENCE_MS):
         self.turns = turns
         self.name = turns.name
         self.model = turns.name.partition(":")[2] or turns.name
+        self.looks = getattr(turns, "looks", False)
+        self.result_frames = not self.looks  # each tool result goes back with the screen, unless a look fetches it
         self.stt = stt
         self.segmenter = Segmenter(max(silence_ms, MIN_SILENCE_MS) / 1000)
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
@@ -151,10 +156,12 @@ class TranscriptLiveBackend:
         self._turn: asyncio.Task | None = None  # the running model turn
         self._no_turn = asyncio.Event()  # wakes a command that waits for the turn to end; check _turn again
         self._turns = 0
-        self._turn_calls: set[str] = set()  # tool calls the running turn yielded, still unanswered
+        self._turn_calls: set[str] = set()  # tool calls and looks the running turn yielded, still unanswered
+        self._turn_acted = False  # the running turn has yielded a tool call
         self._instants = 0
         self._instant: dict[str, asyncio.Future[dict]] = {}  # call_id -> its result
         self._tasks: set[asyncio.Task] = set()  # the workers and warm-ups
+        self._slow: asyncio.TimerHandle | None = None  # runs while the turn waits for its model
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -162,9 +169,13 @@ class TranscriptLiveBackend:
             hint = f"cantata speech-model install {self.stt.name}"
             raise ProviderError(why if hint in why else f"{why} Then run: {hint}")
         await self.turns.open(TRANSCRIPT_PREAMBLE + system, tools)
+        self._spawn(self.turns.warm())  # the first request waits for neither the model's process nor the speech model
         warm = getattr(self.stt, "warm", None)
         if warm is not None:
             self._spawn(warm())
+        log(f"listening with {self.stt.name}")
+        if why := getattr(self.stt, "slow_because", ""):
+            self._tell(f"Live listens with {self.stt.name}, which takes seconds for each request. {why}")
         # Two workers, so a spoken stop is heard while an instant command still runs or waits for a yes.
         self._spawn(self._work(self._utterances, self._hear))
         self._spawn(self._work(self._transcripts, self._act))
@@ -235,7 +246,9 @@ class TranscriptLiveBackend:
         if call_id not in self._turn_calls:
             return  # from a turn that already ended
         self._turn_calls.discard(call_id)
-        said, notes = self._take_held()
+        # A turn starts with the words that started it: later ones come with its first result, or start the next.
+        said, notes = self._take_held() if self._turn_acted else ("", [])
+        self._wait_for_model(not self._turn_calls)
         await self.turns.tool_result(call_id, name, result, self.frame, said, notes)
 
     def _take_held(self) -> tuple[str, list[str]]:
@@ -268,12 +281,23 @@ class TranscriptLiveBackend:
             self._turn = None
             self._no_turn.set()
             self._turn_calls.clear()
+            self._wait_for_model(False)
             turn.cancel()
             self._tasks.add(turn)  # close() still waits for it to wind down
             turn.add_done_callback(self._background_done)
         log(f"stop: dropped {dropped} held or queued utterances" + (", ended the turn" if turn else ""))
 
     # ---------------------------------------------------------------- output
+    def _tell(self, text: str) -> None:
+        """Show the user a message that is not the model's."""
+        self.q.put_nowait(LiveEvent("error", name="notice", text=text))
+
+    def _wait_for_model(self, waiting: bool) -> None:
+        """The turn now waits for its model, or no longer does. A wait of SLOW_S is told, once."""
+        if self._slow is not None:
+            self._slow.cancel()
+        self._slow = asyncio.get_running_loop().call_later(SLOW_S, self._tell, SLOW) if waiting else None
+
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
             ev = await self.q.get()
@@ -381,6 +405,7 @@ class TranscriptLiveBackend:
         notes = [*self._ran, *notes]
         self._ran = []
         self._turns += 1
+        self._turn_acted = False
         self._no_turn.clear()
         self._turn = asyncio.get_running_loop().create_task(self._run_turn(self._turns, said, notes, speech_end_t))
 
@@ -388,14 +413,18 @@ class TranscriptLiveBackend:
         t0 = time.monotonic()
         log(f"turn {n}: input" + (f" +{ms_since(speech_end_t)} ms after speech end" if speech_end_t else ""))
         calls = 0
+        self._wait_for_model(True)
         try:
             async with aclosing(self.turns.turn(said, self.frame, notes)) as events:
                 async for ev in events:
+                    self._wait_for_model(False)
                     if ev.kind not in FORWARDED:
                         continue
+                    if ev.kind in ("tool_call", "look"):
+                        self._turn_calls.add(ev.call_id)
                     if ev.kind == "tool_call":
                         calls += 1
-                        self._turn_calls.add(ev.call_id)
+                        self._turn_acted = True
                         if calls == 1:
                             log(f"turn {n}: first tool call +{ms_since(t0)} ms after turn input")
                     self.q.put_nowait(ev)
@@ -404,7 +433,7 @@ class TranscriptLiveBackend:
             self.q.put_nowait(LiveEvent("error", name="plan_limit", text=str(exc)))
         except ProviderError as exc:  # its text is for the user: what is wrong and what to do
             log(f"turn {n}: failed, {type(exc).__name__}")
-            self.q.put_nowait(LiveEvent("error", name="notice", text=str(exc)))
+            self._tell(str(exc))
         except Exception as exc:
             log(f"turn {n}: failed, {type(exc).__name__}")
             self.q.put_nowait(LiveEvent("error", text=str(exc)[:300]))
@@ -414,8 +443,12 @@ class TranscriptLiveBackend:
                 self._turn = None
                 self._no_turn.set()
                 self._turn_calls.clear()
+                self._wait_for_model(False)
             self.q.put_nowait(LiveEvent("turn_complete"))
         self._next_turn()
+
+
+SLOW = "Still waiting for the model. Say stop to end this."
 
 
 def ms_since(t: float) -> int:
@@ -423,10 +456,10 @@ def ms_since(t: float) -> int:
 
 
 def local_stt(config: Any) -> LocalTranscription:
-    """The speech model on this Mac: config.stt when it names one, else local_speech.DEFAULT.
+    """The speech model on this Mac for Live: a fast one, whatever the talk keys use (local_speech.for_live).
     Never a cloud speech service: in Live the voice stays on the Mac."""
     spec = getattr(config, "stt", "") or ""
-    return LocalTranscription(spec if local_speech.is_local(spec) else local_speech.DEFAULT)
+    return LocalTranscription(*local_speech.for_live(spec, getattr(config, "stt_language", "") or ""))
 
 
 def transcript_backend(
@@ -440,25 +473,27 @@ def transcript_backend(
 
 # --------------------------------------------------------------- ProviderTurns
 TOOL_LINES = {
-    "act": "act: <one Cantata command line>   (consecutive act lines become one act call, in order)",
+    "act": "act: <one Cantata command line>",
     "find": "find: <target>",
     "check": "check: <yes/no question>",
     "say": "say: <short message>",
-    "draw": "draw: <one draw line>             (consecutive draw lines become one draw call)",
+    "draw": "draw: <one draw line>",
     "task": "task: <delegate|add|status|stop> <text>",
 }
 TEXT_TOOLS = """You cannot call functions here. Write each tool call as one line of plain text, one call per line, in one of these forms:
 {lines}
-done                              (the request is finished once the lines above ran)
+done                              (always the last line: the request is finished once the lines above it ran)
 
-Cantata runs your lines in order. It stops at the first that fails, or when the user says more while it works. Unless you wrote done, or only say lines, you then get the results and a new screenshot and write the next lines. "Said while you worked" is the user speaking after the line above it: it is part of the request, so do it before you write done. Write nothing else: no explanations and no code fences."""
+Cantata runs each line, in order, as soon as you have written it. It stops at the first that fails, or when the user says more while it works. Unless you wrote done, or only say lines, you then get the results and a new screenshot and write the next lines. "Said while you worked" is the user speaking after the line above it: it is part of the request, so do it before you write done. Write nothing else: no explanations and no code fences."""
 NEXT = "Write the next lines, or done."
+NO_LINES = "Your last reply had no line in one of the forms, so nothing ran. Write the next lines, or done."
 LEFT_OUT = (
     "Before you finish: the user also said {words} while you worked. If your lines after it did all of that, "
     "write done. If not, write the lines for it now, or one say line with why you cannot."
 )
 LOOKS = {"find", "check"}  # calls that neither act nor tell the user anything
 IGNORED = "Cantata did nothing about what you said while it worked. Say it again if you still want it."
+UNFINISHED = "Cantata stopped after {steps} steps and may not have finished. Say what is left to do."
 TASK_OPS = {"delegate", "add", "status", "stop"}
 HISTORY_ENTRIES = 6
 HISTORY_CHARS = 1500
@@ -468,43 +503,103 @@ _BULLET = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
 _CALL = re.compile(r"^([a-z]+)\s*:\s*(.*)$", re.I)
 _DONE = re.compile(r"^done\b", re.I)
 
+Call = tuple[str, dict[str, Any]]  # (tool, its arguments)
 
-def parse_step(text: str, tools: set[str]) -> tuple[list[tuple[str, dict]], bool, int]:
-    """(calls, done, ignored lines) in one reply written in the TEXT_TOOLS grammar.
 
-    Bullets, numbering and backticks around a line are dropped. Lines after done, lines in no
-    form, and forms of tools not offered are ignored."""
-    calls: list[tuple[str, dict]] = []
-    done = False
-    ignored = 0
-    for raw in text.splitlines():
+def read_call(line: str, tools: set[str]) -> Call | None:
+    """The tool call one line of a reply asks for, or None when it is in no form or for a tool not offered.
+
+    A command line without its "act:" ("click 385 28", "click: 385 28") counts as one."""
+    m = _CALL.match(line)
+    kind, arg = (m.group(1).lower(), m.group(2).strip()) if m else ("", "")
+    if kind not in tools:
+        written = f"{kind} {arg}" if kind in VERBS else line
+        command = parse_line(split_called(written)[0])
+        if not isinstance(command, Command):
+            return None
+        kind = command.verb if command.verb in ("say", "task") else "draw" if command.verb in DRAW_VERBS else "act"
+        arg = command.args["text"] if kind == "say" else written.removeprefix("task ")
+    if kind not in tools or not arg:
+        return None
+    if kind in ("act", "draw"):
+        return kind, {"lines": [arg]}
+    if kind == "task":
+        op, _, rest = arg.partition(" ")
+        return (kind, {"op": op.lower(), "text": rest.strip()}) if op.lower() in TASK_OPS else None
+    return kind, {{"find": "target", "check": "question", "say": "text"}[kind]: arg}
+
+
+class Reply:
+    """A model's reply in the TEXT_TOOLS grammar, read while the model writes it: `next` gives each
+    call as soon as its line is complete.
+
+    Act lines that are waiting together are one call, and so are draw lines. A line is complete at
+    its line break, or at the end of a reply that ended by itself: when the reply breaks off, `next`
+    raises why, and what was not handed out by then never runs. Bullets, numbering and backticks
+    around a line are dropped. After done only say lines count: models put the answer there."""
+
+    def __init__(self, deltas: AsyncIterator[str], tools: set[str]):
+        self.done = False
+        self.ignored = 0  # lines in no form, or after done
+        self.first_ms: int | None = None  # until the first call
+        self.ms = 0  # until the reply ended
+        self.waiting: list[Call] = []
+        self._tools = tools
+        self._t0 = time.monotonic()
+        self._news = asyncio.Event()
+        self._reader = asyncio.get_running_loop().create_task(self._read(deltas))
+        self._reader.add_done_callback(lambda _: self._news.set())
+
+    async def _read(self, deltas: AsyncIterator[str]) -> None:
+        text = ""
+        async with aclosing(deltas) as chunks:
+            async for chunk in chunks:
+                *lines, text = (text + chunk).split("\n")
+                for line in lines:
+                    self._line(line)
+        self._line(text)
+        self.ms = ms_since(self._t0)
+
+    def _line(self, raw: str) -> None:
         line = _BULLET.sub("", raw.strip()).strip().strip("`").strip()
         if not line:
-            continue
-        if done:
-            ignored += 1
-            continue
-        if _DONE.match(line):
-            done = True
-            continue
-        m = _CALL.match(line)
-        kind, arg = (m.group(1).lower(), m.group(2).strip()) if m else ("", "")
-        if kind not in tools or not arg:
-            ignored += 1
-        elif kind in ("act", "draw"):
-            if calls and calls[-1][0] == kind:
-                calls[-1][1]["lines"].append(arg)
-            else:
-                calls.append((kind, {"lines": [arg]}))
-        elif kind == "task":
-            op, _, rest = arg.partition(" ")
-            if op.lower() in TASK_OPS:
-                calls.append(("task", {"op": op.lower(), "text": rest.strip()}))
-            else:
-                ignored += 1
+            return
+        if not self.done and _DONE.match(line):
+            self.done = True
+            return
+        call = read_call(line, self._tools)
+        if call is None or (self.done and call[0] != "say"):
+            self.ignored += 1
+            return
+        kind, args = call
+        if kind in ("act", "draw") and self.waiting and self.waiting[-1][0] == kind:
+            self.waiting[-1][1]["lines"] += args["lines"]
         else:
-            calls.append((kind, {{"find": "target", "check": "question", "say": "text"}[kind]: arg}))
-    return calls, done, ignored
+            self.waiting.append(call)
+        if self.first_ms is None:
+            self.first_ms = ms_since(self._t0)
+        self._news.set()
+
+    async def next(self) -> Call | None:
+        """The next call, or None when the reply ended and every call was handed out."""
+        while not self._reader.done():
+            if self.waiting:
+                return self.waiting.pop(0)
+            self._news.clear()
+            await self._news.wait()
+        self._reader.result()
+        return self.waiting.pop(0) if self.waiting else None
+
+    async def rest(self) -> None:
+        """Wait for the end of a reply whose remaining lines will not run: a model stopped midway
+        has to be started again, which takes longer than the few words it still writes."""
+        await asyncio.wait({self._reader})
+
+    async def close(self) -> None:
+        self._reader.cancel()
+        await asyncio.wait({self._reader})
+        if not self._reader.cancelled():
+            self._reader.exception()  # seen: `next` raised it, or the reply no longer matters
 
 
 def call_text(kind: str, args: dict) -> str:
@@ -514,6 +609,17 @@ def call_text(kind: str, args: dict) -> str:
     if kind == "task":
         return f"task: {args['op']} {args['text']}".rstrip()
     return f"{kind}: {next(iter(args.values()))}"
+
+
+def in_pixels(line: str, frame: Frame) -> str:
+    """A line written on the 0-1000 grid, in pixels of `frame`. One that does not parse stays as it is,
+    for LiveAgent to refuse."""
+    plain, called = split_called(line)
+    command = parse_line(plain, width=GRID + 1, height=GRID + 1)
+    command = grid_to_frame(command, frame.width, frame.height) if isinstance(command, Command) else command
+    if not isinstance(command, Command):
+        return line
+    return f"{command.raw} {json.dumps(called, ensure_ascii=False)}" if called else command.raw
 
 
 def quoted(text: str) -> str:
@@ -535,12 +641,18 @@ def result_text(result: dict) -> str:
 class ProviderTurns:
     """TextTurns over any planner Provider (providers/base.py): one stateless stream() per step.
 
+    The model points at the screenshot itself (`looks`), as the planner's does. Each step starts with
+    a `look` event: LiveAgent answers it with the screen once the last act settled, and reads the
+    step's act lines as pixels of that frame. Tools are text lines (TEXT_TOOLS), each run as soon as
+    the model has written it (Reply), one call at a time: each waits for the previous result.
+
     The system text is built once in open and never changes, so a provider that keeps a warm
     process keyed by it can reuse that process. Everything else goes in the user message, which
     always starts with a fixed header line, never with the user's words (a leading "/" would be a
     command to some CLIs). Each step sends exactly one image, the newest screen; a turn without
-    one raises ProviderError before any model call. Tools are text lines (TEXT_TOOLS), dispatched
-    one at a time: each waits for the previous result."""
+    one raises ProviderError before any model call."""
+
+    looks = True
 
     def __init__(self, provider: Provider, *, name: str, max_steps: int = 8):
         self.provider = provider
@@ -553,16 +665,20 @@ class ProviderTurns:
         self._requests = 0
         self._calls = 0
         self._waiting: dict[str, asyncio.Future] = {}  # call_id -> (result, frame, said, notes)
+        self._replying = False  # the provider writes a reply now, so it is warm
 
     async def open(self, system: str, tools: Sequence[ToolSpec]) -> None:
         if not getattr(self.provider, "supports_images", False):
             raise ProviderError(f"{self.name} cannot see the screen, so it cannot run Live")
         self.tools = {t.name for t in tools if t.name in TOOL_LINES}
         lines = "\n".join(line for tool, line in TOOL_LINES.items() if tool in self.tools)
+        if coordinate_space(self.provider) == NORM1000:
+            system = system.replace(PIXELS_NOTE, GRID_NOTE)
         self.system = system + "\n\n" + TEXT_TOOLS.format(lines=lines)
 
     async def warm(self) -> None:
-        return None  # stateless: every step is a fresh stream()
+        if not self._replying and (warm := getattr(self.provider, "warm", None)) is not None:
+            await warm(self.system)
 
     async def turn(self, text: str, frame: Frame | None, notes: Sequence[str] = ()) -> AsyncIterator[LiveEvent]:
         if frame is None:
@@ -577,79 +693,110 @@ class ProviderTurns:
         closing = NEXT
         steps: list[str] = []  # this request's calls and results
         outcome = "not finished"
+        grid = coordinate_space(self.provider) == NORM1000
+        reply: Reply | None = None
         try:
             step, budget = 0, self.max_steps
             while step < budget:
                 step += 1
-                user = self._user_message(request, step, text, said, notes, steps, closing)
+                call_id = self._expect()
+                yield LiveEvent("look", call_id=call_id, args={"request": " ".join([text, *said.values()])})
+                result, after, more, noted = await self._answer(call_id, "the screen")
+                if result.get("error") == STOPPED:
+                    outcome = STOPPED
+                    return
+                frame = after or frame
+                notes += noted
+                if more:
+                    said[len(steps)] = "\n".join(filter(None, [said.get(len(steps)), more]))
+                    left_out.append(more)
+                    old_work = True
+                user = self._user_message(request, step, text, said, notes, steps, closing, frame)
                 closing = NEXT
-                t0 = time.monotonic()
-                async with aclosing(
-                    self.provider.stream(
-                        [Message("system", self.system), Message("user", user)],
-                        images=[frame],
-                    )
-                ) as deltas:
-                    reply = "".join([d async for d in deltas])
+                self._replying = True
+                messages = [Message("system", self.system), Message("user", user)]
+                reply = Reply(self.provider.stream(messages, images=[frame]), self.tools)
+                calls, chatter = 0, True  # chatter: nothing but say lines so far
+                heard = failed = False
+                while (call := await reply.next()) is not None:
+                    kind, args = call
+                    calls += 1
+                    chatter = chatter and kind == "say"
+                    call_id = self._expect()
+                    run = args
+                    if grid and "lines" in args:
+                        run = {"lines": [in_pixels(line, frame) for line in args["lines"]]}
+                    yield LiveEvent("tool_call", call_id=call_id, name=kind, args=run)
+                    result, _, more, noted = await self._answer(call_id, kind)
+                    steps.append(f"{call_text(kind, args)} -> {result_text(result)}")
+                    notes += noted
+                    failed = result.get("ok") is False
+                    if kind not in LOOKS and not failed:
+                        acted = len(steps)
+                        if not old_work:
+                            left_out = []
+                    if result.get("error") == STOPPED:
+                        outcome = STOPPED  # the user stopped it: no further step
+                        return
+                    heard = bool(more or noted)
+                    if heard or failed:  # the rest was written before this result: plan again
+                        await reply.rest()
+                        if more:
+                            said[len(steps)] = more
+                            left_out.append(more)
+                            old_work = old_work or not reply.done or bool(reply.waiting) or failed
+                        break
+                self._replying = False
+                first = f", the first after {reply.first_ms} ms" if reply.first_ms is not None else ""
+                log(
+                    f"request {request} step {step}: {calls} calls{first}, {reply.ignored} lines ignored, {reply.ms} ms"
+                )
                 self.served_model = getattr(self.provider, "served_model", "") or ""
                 timing = getattr(self.provider, "timing", None)
                 if timing is not None and (timing.input_tokens or timing.output_tokens):
                     usage = Usage(in_text=timing.input_tokens or 0, out_text=timing.output_tokens or 0)
                     yield LiveEvent("usage", usage=usage)
-                calls, done, ignored = parse_step(reply, self.tools)
-                log(f"request {request} step {step}: {len(calls)} calls, {ignored} lines ignored, {ms_since(t0)} ms")
-                heard = failed = False
-                for n, (kind, args) in enumerate(calls, 1):
-                    self._calls += 1
-                    call_id = f"text_{self._calls}"
-                    future = asyncio.get_running_loop().create_future()
-                    self._waiting[call_id] = future
-                    try:
-                        yield LiveEvent("tool_call", call_id=call_id, name=kind, args=args)
-                        result, after, more, noted = await asyncio.wait_for(future, ANSWER_WAIT_S)
-                    except TimeoutError:
-                        raise ProviderError(f"no result for {kind} in {ANSWER_WAIT_S:.0f} s") from None
-                    finally:
-                        self._waiting.pop(call_id, None)
-                    frame = after or frame
-                    steps.append(f"{call_text(kind, args)} -> {result_text(result)}")
-                    notes += noted
-                    if kind not in LOOKS and result.get("ok") is not False:
-                        acted = len(steps)
-                        if not old_work:
-                            left_out = []
-                    if more:
-                        said[len(steps)] = more
-                        left_out.append(more)
-                        old_work = old_work or not done or n < len(calls) or result.get("ok") is False
-                    if more or noted:
-                        heard = True
-                    if result.get("error") == STOPPED:
-                        outcome = STOPPED  # the user stopped it: no further step
-                        return
-                    if result.get("ok") is False:
-                        failed = True
-                    if heard or failed:
-                        break  # the rest was written before this result: plan again
-                if heard:
+                if not calls and not reply.done:
+                    closing = NO_LINES
+                elif heard:
                     budget = max(budget, step + 1)  # what the user said, or Cantata noted, gets a step
-                elif not failed and (done or all(kind == "say" for kind, _ in calls)):
+                elif not failed and (reply.done or (calls and chatter)):
                     if left_out:  # ask once, and only here: a model asked about what it did may do it again
                         closing = LEFT_OUT.format(words=quoted(" ".join(left_out)))
                         left_out, old_work = [], False
                         budget = max(budget, step + 1)
                         continue
-                    outcome = "done" if done else "answered"
+                    outcome = "done" if reply.done else "answered"
                     break
             else:
                 outcome = f"stopped after {step} steps"
             if any(i >= acted for i in said):
                 yield LiveEvent("error", name="notice", text=IGNORED)
+            elif outcome not in ("done", "answered"):
+                yield LiveEvent("error", name="notice", text=UNFINISHED.format(steps=step))
         except (asyncio.CancelledError, GeneratorExit):
             outcome = STOPPED  # the backend ends a turn early only for Stop or close
             raise
         finally:
+            self._replying = False
+            if reply is not None:
+                await reply.close()
             self._remember(text, [words for i, words in said.items() if i < acted], notes, steps, outcome)
+
+    def _expect(self) -> str:
+        """The id of a call whose result tool_result will bring."""
+        self._calls += 1
+        call_id = f"text_{self._calls}"
+        self._waiting[call_id] = asyncio.get_running_loop().create_future()
+        return call_id
+
+    async def _answer(self, call_id: str, what: str) -> tuple[dict, Frame | None, str, Sequence[str]]:
+        try:
+            return await asyncio.wait_for(self._waiting[call_id], ANSWER_WAIT_S)
+        except TimeoutError:
+            raise ProviderError(f"no result for {what} in {ANSWER_WAIT_S:.0f} s") from None
+        finally:
+            self._waiting.pop(call_id, None)
 
     async def tool_result(
         self,
@@ -677,6 +824,7 @@ class ProviderTurns:
         notes: list[str],
         steps: list[str],
         closing: str,
+        frame: Frame,
     ) -> str:
         out = [f"Cantata Live, request {request}, step {step}."]
         if self.history:
@@ -692,7 +840,7 @@ class ProviderTurns:
                     out.append(f"{i}. {line}")
                 # Where it was heard: above the lines, it reads as still to do on every step, or as done already.
                 out += [f"Said while you worked: {words}" for words in said.get(i, "").splitlines()]
-        out += ["", f"The image is the current screen. {closing}"]
+        out += ["", f"The image is the current screen, {frame.width}x{frame.height} pixels. {closing}"]
         return "\n".join(out)
 
     def _remember(self, text: str, said: list[str], notes: list[str], steps: list[str], outcome: str) -> None:

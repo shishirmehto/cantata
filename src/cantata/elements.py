@@ -125,6 +125,28 @@ class ElementTable:
         return "; ".join(parts)
 
 
+def parse_element(e: Any, width: int, height: int) -> dict | None:
+    """One element a client listed, or None when it is not on the frame: the model cannot see it, so
+    it does not get it. Raises ValueError when malformed."""
+    if not isinstance(e, dict):
+        raise ValueError("invalid element")
+    role = _clean_text(e.get("role"))
+    box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
+    if role is None or None in box:
+        raise ValueError("invalid element")
+    x, y, w, h = box
+    if w <= 0 or h <= 0 or not (0 <= x + w // 2 < width and 0 <= y + h // 2 < height):
+        return None
+    el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": w, "h": h}
+    for k in TEXT_KEYS:
+        v = _clean_text(e.get(k))
+        if v:
+            el[k] = v
+    if e.get("enabled") is False:
+        el["enabled"] = False
+    return el
+
+
 def parse_table(data: dict) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
@@ -143,22 +165,12 @@ def parse_table(data: dict) -> ElementTable:
     w, h = frame
     out: dict[int, dict] = {}
     for e in els:
-        if not isinstance(e, dict):
+        el = parse_element(e, w, h)
+        n = _int(e.get("n"))
+        if n is None or n < 1 or n in out:
             raise ValueError("invalid element")
-        n, role = _int(e.get("n")), _clean_text(e.get("role"))
-        box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
-        if n is None or n < 1 or role is None or None in box or n in out:
-            raise ValueError("invalid element")
-        x, y, ew, eh = box
-        if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
-            continue  # not on the frame: the model cannot see it, so it does not get it
-        el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
-        for k in TEXT_KEYS:
-            v = _clean_text(e.get(k))
-            if v:
-                el[k] = v
-        if e.get("enabled") is False:
-            el["enabled"] = False
+        if el is None:
+            continue
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break

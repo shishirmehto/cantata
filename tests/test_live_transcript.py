@@ -505,7 +505,8 @@ def test_a_missing_speech_model_stops_live_at_start_with_the_install_command(mon
         "On-device speech is not part of this brain. Then run: cantata speech-model install parakeet:v3",
         [],
     )
-    assert asyncio.run(run(Config(stt="whisper:turbo")))[0].endswith("cantata speech-model install whisper:turbo")
+    # Whisper is too slow for Live, so the model to get is the fast one whatever the talk keys use.
+    assert asyncio.run(run(Config(stt="whisper:turbo")))[0].endswith("cantata speech-model install parakeet:v3")
 
 
 # ------------------------------------------------------------------ ProviderTurns
@@ -533,20 +534,26 @@ class ScriptedProvider:
 
 
 async def drive(turns: ProviderTurns, text: str, frame: Frame | None, answer=None, delay: float = 0.0):
-    """Run one turn as LiveAgent would: each tool call answered (after `delay`) with answer(name, args)."""
+    """Run one turn as LiveAgent would: each tool call answered (after `delay`) with answer(name, args),
+    and each look with the newest screen."""
     seen: list[tuple] = []
+    screen = frame
     answer = answer or (lambda name, args: ({"ok": True}, None, ""))
 
     async def reply(ev):
+        nonlocal screen
         await asyncio.sleep(delay)
         result, after, note = answer(ev.name, ev.args)
+        screen = after or screen
         seen.append(("result", ev.name))
         await turns.tool_result(ev.call_id, ev.name, result, after, note)
 
     pending = []
     async with asyncio.timeout(5):  # a turn that waits for a result it never gets fails, not hangs
         async for ev in turns.turn(text, frame):
-            if ev.kind == "tool_call":
+            if ev.kind == "look":
+                await turns.tool_result(ev.call_id, "", {"ok": True}, screen)
+            elif ev.kind == "tool_call":
                 seen.append(("call", ev.name, ev.args))
                 pending.append(asyncio.create_task(reply(ev)))
         await asyncio.gather(*pending)
@@ -690,7 +697,7 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
 
     (first, second, alone), history = asyncio.run(run())
     assert STATUS not in first
-    end = ["", "The image is the current screen. Write the next lines, or done."]
+    end = ["", "The image is the current screen, 1280x800 pixels. Write the next lines, or done."]
     assert second == [
         "Cantata Live, request 1, step 2.",
         "",
@@ -790,7 +797,9 @@ def test_the_user_is_told_when_the_model_does_nothing_about_a_correction():
     async def run_out_of_steps():
         shown = []
         async for ev in turns.turn("find the field", frame(1)):
-            if ev.kind == "tool_call":
+            if ev.kind == "look":
+                await turns.tool_result(ev.call_id, "", {"ok": True}, frame(1))
+            elif ev.kind == "tool_call":
                 await turns.tool_result(ev.call_id, ev.name, {"ok": True}, None, said.pop() if said else "")
             elif ev.kind == "error":
                 shown.append((ev.name, ev.text))
@@ -968,7 +977,7 @@ def test_provider_turns_end_with_an_error_when_a_result_never_comes(monkeypatch)
         async with asyncio.timeout(3):
             return [ev.kind async for ev in turns.turn("go to the next field", frame(1))]  # nobody answers
 
-    with pytest.raises(ProviderError, match="no result for act"):
+    with pytest.raises(ProviderError, match="no result for the screen"):
         asyncio.run(run())
 
 

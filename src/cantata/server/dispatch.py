@@ -10,7 +10,18 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+    presses_at_a_point,
+    quote,
+)
+from ..decide.local import risky
 from ..elements import _clean_text
 from ..safety.gate import MODIFIER_KEYS, SafetyGate
 
@@ -303,6 +314,8 @@ def client_to_session(at, frame):
 
 class SessionBrain(Brain):
     _recoveries = 0
+    _seen = None  # the screen a Live model's line was written from (raw), and what it calls the target
+    _called = ""
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def frontmost_app(self):
@@ -438,11 +451,35 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
-        frame = self.ring.newest()
+    def _plan(self, cmd):
+        """For a line of a Live model that points at the screenshot, `under` also says what it presses
+        in the model's words. When neither those nor accessibility name it, a risky request does."""
+        plan = super()._plan(cmd)
+        if self._seen is not None and presses_at_a_point(cmd):
+            if self._called:
+                plan["under"] = f"what the model calls {quote(self._called[:80])}"
+            elif not plan["targets"] and risky(self._seen.request):
+                plan["under"] = f"something without a name, for {quote(self._seen.request[:80])}"
+        return plan
+
+    async def raw(self, lines, seen=None, called=""):
+        """Run command lines nobody planned here (MCP act, Live act, Insert).
+
+        seen (live/agent.py Seen): the screen a Live model read its coordinates from. A click is then
+        checked against that frame (stale), and the names on it, with what the model `called` the
+        target, tell the safety gate what the click lands on. The model was not shown the element
+        table, so a line cannot act on its numbers."""
+        table = None
+        self._seen, self._called = seen, called
+        if seen is None:
+            frame = self.ring.newest()
+            table = self.elements.for_frame(frame.width, frame.height) if frame and self.elements else None
+        else:
+            frame = seen.frame
+            self.table = seen.names.result() if seen.names.done() and not seen.names.cancelled() else None
+            self._client_stale = False  # lines of an earlier call have run
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ElementStore, ElementTable
+from ..elements import ElementStore, ElementTable, parse_element
 from ..providers.base import Message
 from ..types import Frame
 
@@ -269,6 +269,25 @@ class Resolver:
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+
+    async def table(self, frame: Frame) -> ElementTable | None:
+        """What accessibility lists on `frame`, for the safety gate: the table the client pushed for it,
+        else one ax.query, else an older pushed table. None when the client has none of them."""
+        pushed = None
+        if self.elements is not None:
+            pushed = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            if pushed is not None and pushed.frame_seq >= frame.seq:
+                return pushed
+        found = await self.ax_query() if self.ax_query is not None else None
+        elements = {}
+        for n, e in enumerate(found or (), 1):
+            try:
+                el = parse_element(e, frame.width, frame.height)
+            except ValueError:
+                continue  # this one only: the others still name what a click lands on
+            if el is not None:
+                elements[n] = el
+        return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements) if elements else pushed
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(

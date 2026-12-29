@@ -110,6 +110,14 @@ MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
 
+def presses_at_a_point(cmd: Command) -> bool:
+    """The line puts the mouse button down or lets it go: a click, a double click, a drag, or
+    `hold mouse` and `release mouse`. What is at that point decides what it does."""
+    return cmd.verb in ("click", "double", "drag") or (
+        cmd.verb in ("hold", "release") and cmd.args.get("key") in ("mouse", "all")
+    )
+
+
 def quote(text: str) -> str:
     """Double-quoted, with the escapes `_unquote` (and the Swift parser) read."""
     s = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
