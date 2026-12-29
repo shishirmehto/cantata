@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 import test_live_names as names
@@ -191,6 +192,14 @@ SPEAKS = object()  # the user starts to speak: the words come later
 COUGHS = object()  # a sound that is no speech
 
 
+class SomebodyElse(str):
+    """What another person says. Only my voice is on for it, and rejects it."""
+
+
+async def rejects(pcm16):
+    return False
+
+
 def acts(*lines):
     return list(lines)
 
@@ -223,6 +232,12 @@ def live(*steps, backend="gemini", screen=SCREEN, focus=None, approve=True, capa
                 n = seen.count("activity") + 2
                 await model.coughs()
                 await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
+            elif isinstance(step, SomebodyElse):
+                n = seen.count("activity") + 3  # the speech starts, ends and is ignored
+                model.voice_gate = SimpleNamespace(check=rejects)
+                await model.hears(step)
+                await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
+                model.voice_gate = None
             elif isinstance(step, str):
                 n, ran = seen.count("transcript_in"), len(agent.metrics.tool_calls)
                 n += await model.hears(step)
@@ -533,6 +548,17 @@ def test_with_a_transcript_core_the_words_always_come_before_the_line(line, focu
     app = live("go on", acts(line), SPEAKS, acts(line), backend="text", focus=focus)
     assert app.asked == [] and app.lines == [line, line]
     assert app.events.index("transcript_in") < app.events.index("tool_call")
+
+
+def test_what_only_my_voice_rejects_is_no_request_and_leaves_the_words_known():
+    def conversation(said_by):
+        during, after = said_by("send it to everyone"), said_by("delete it all")
+        steps = ["start a new line", during, RETURN, ENDS, after, "and one more", RETURN]
+        return live(*steps, backend="text", focus=NOTE)
+
+    app = conversation(SomebodyElse)
+    assert app.asked == [] and app.lines == ["press enter", "press enter"]
+    assert len(conversation(str).asked) == 2  # the same words from the user
 
 
 # ------------------------------------------------------------------ everything else keeps its rules
