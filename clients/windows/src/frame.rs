@@ -18,7 +18,7 @@ pub const MAX_WIDTH: u32 = 1920;
 impl Bgra {
     pub fn black(width: u32, height: u32) -> Bgra {
         let mut data = vec![0u8; width as usize * height as usize * 4];
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         Bgra { width, height, data }
@@ -163,7 +163,7 @@ mod tests {
 
     fn solid(w: u32, h: u32, bgr: [u8; 3]) -> Bgra {
         let mut b = Bgra::black(w, h);
-        for px in b.data.chunks_exact_mut(4) {
+        for px in b.data.as_chunks_mut::<4>().0 {
             px[..3].copy_from_slice(&bgr);
         }
         b
