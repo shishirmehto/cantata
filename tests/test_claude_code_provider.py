@@ -316,6 +316,33 @@ def test_auto_counts_claude_code_connected_only_with_a_cli(monkeypatch):
     assert connected("claude-code:", Config())
 
 
+def test_the_grounding_model_counts_as_connected_only_with_its_key(monkeypatch):
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert not connected(Config().grounder, Config())
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    assert connected(Config().grounder, Config())
+
+
+@posix_only
+def test_a_warmed_up_process_serves_the_first_call_and_warming_again_starts_no_other(tmp_path):
+    fake = Fake(tmp_path)
+    p = ClaudeCodeProvider(claude_bin=fake.bin)
+
+    async def go():
+        await asyncio.gather(*(p.warm(MSGS[0].content) for _ in range(3)))
+        await p.warm(MSGS[0].content)
+        await settled()
+        warmed = fake.pids(), len(fake.records("user"))
+        got = await text(p)
+        await settled()
+        return warmed, got
+
+    (warmed, asked), got = asyncio.run(go())
+    assert len(warmed) == 1 and asked == 0  # no model call to warm up
+    assert got == "click 1 2\n" and fake.pids() == warmed
+
+
 @posix_only
 def test_calls_share_one_process_and_each_starts_an_empty_conversation(tmp_path):
     fake = Fake(tmp_path)

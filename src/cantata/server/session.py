@@ -938,6 +938,7 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..providers.auto import connected
 
         if self.live is not None or self.guard_tripped():
             return
@@ -959,7 +960,7 @@ class Session:
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
             grounder = None
-            if cfg.grounder:
+            if cfg.grounder and connected(cfg.grounder, cfg):  # without its key every look for a target fails
                 try:
                     grounder = ProviderGrounder(cfg.grounder, cfg)
                 except Exception:
@@ -1028,8 +1029,14 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, seen=None, elements=()):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
+
+        `elements`: what accessibility lists where the lines act, so the safety gate can name it.
+        `seen` (live/agent.py Seen): the screen the model wrote the lines from. The lines of one screen
+        run in one brain, which then knows the field one of them clicked. A brain is built for one mode
+        and knows only its own lines, so a mode change, a command from anywhere else and the line after
+        one that failed get a new one.
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1045,7 +1052,15 @@ class Session:
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                if seen is None:
+                    return await self.brain().raw(lines, elements=elements)
+                b, mode = seen.brain, self.mode
+                if b is None or seen.ran_at != (mode, self.serial) or b.interrupted.is_set() or b.killswitch.stopped:
+                    b = seen.brain = self.brain()
+                try:
+                    return await b.raw(lines, seen.frame, elements)
+                finally:
+                    seen.ran_at = (mode, self.serial)  # the mode the brain was built for
             finally:
                 await self.label("Listening")
         finally:

@@ -11,7 +11,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
-from ..elements import _clean_text
+from ..elements import ElementTable, _clean_text
 from ..safety.gate import MODIFIER_KEYS, SafetyGate
 
 
@@ -438,11 +438,19 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
-        frame = self.ring.newest()
+    async def raw(self, lines, frame=None, elements=()):
+        """Run command lines nobody planned here (MCP act, Live act, Insert).
+
+        `frame`: the one a Live model chose its targets on, else the newest. `elements`: what
+        accessibility lists where the lines act: the safety gate judges a click by the names of what
+        it lands on, as it does for the planner."""
+        frame = frame or self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        landed = dict(enumerate(elements, 1))
+        self.table = ElementTable("live", frame.seq, frame.width, frame.height, landed) if landed else None
+        self._client_stale = False  # lines of an earlier call have run
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

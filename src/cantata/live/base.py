@@ -62,10 +62,14 @@ class LiveEvent:
           interrupted | activity | turn_complete | usage | error | closed |
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model) |
+          look (a backend whose model `looks` is about to show it the screen: LiveAgent sends the
+          frame once the last act settled, then answers through send_tool_result, with "elements": the
+          ElementTable of what accessibility reports on it, or None) |
           stop (a transcript backend heard the user say only "stop"; never from a model)
 
-    error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
-    failure the user should know about. Either text is shown to the user as Cantata's answer (say).
+    error: name "plan_limit" when the plan's usage limit was reached, or "notice" for something else
+    the user should know: a failure, or a model that keeps them waiting. Either text is shown to the
+    user as Cantata's answer (say).
     """
 
     kind: str
@@ -86,6 +90,7 @@ class LiveBackend(Protocol):
     audio_rate: int  # PCM16 sample rate the provider wants (we resample if needed)
     prefers_crops: bool  # each image is a separate, costly item: send changed regions
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
+    looks: bool  # optional, False: the model picks targets from the numbered elements it gets with each `look`
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None: ...
     async def send_audio(self, pcm: bytes, rate: int) -> None: ...

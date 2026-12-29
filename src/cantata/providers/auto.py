@@ -51,7 +51,13 @@ PREFERENCE: dict[str, tuple[str, ...]] = {
     "general": ("claude-code", "anthropic", "chatgpt", "openai", "gemini"),
 }
 
-VENDOR_FAMILY = {"claude": "anthropic", "codex": "chatgpt", "google": "gemini", "openai-responses": "openai"}
+VENDOR_FAMILY = {
+    "claude": "anthropic",
+    "codex": "chatgpt",
+    "google": "gemini",
+    "gemini-computer-use": "gemini",
+    "openai-responses": "openai",
+}
 KEY_VENDORS = {"anthropic", "openai", "gemini", "openrouter", "deepseek", "vercel"}
 
 _CODE = re.compile(

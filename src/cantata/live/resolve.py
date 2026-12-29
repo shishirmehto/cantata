@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ElementStore, ElementTable
+from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, by_its_text, parse_element
 from ..providers.base import Message
 from ..types import Frame
 
@@ -117,9 +117,18 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    element: dict | None = None  # as the safety gate reads it, when accessibility lists it
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+
+
+def listed(c: dict, width: int = 1 << 20, height: int = 1 << 20) -> dict | None:
+    """One element of an ax.query answer, or None when it is malformed or not on the frame."""
+    try:
+        return parse_element(c, width, height)
+    except ValueError:
+        return None
 
 
 def candidate_text(c: dict) -> str:
@@ -270,6 +279,18 @@ class Resolver:
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
+    async def table(self, frame: Frame) -> ElementTable | None:
+        """What accessibility lists on `frame`, numbered, what a click can press first. None when the
+        client cannot say."""
+        found = await self.ax_query() if self.ax_query is not None else None
+        on_frame = [el for e in found or () if (el := listed(e, frame.width, frame.height)) is not None]
+        if not on_frame:
+            return None
+        on_frame.sort(key=lambda el: el["role"] not in ACTIONABLE)
+        elements = dict(enumerate(on_frame[:MAX_ELEMENTS], 1))
+        cut = len(on_frame) > len(elements)
+        return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements, truncated=cut)
+
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
             int(c["x"] + c["w"] / 2),
@@ -279,6 +300,7 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            by_its_text(el) if (el := listed(c)) else None,
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -352,6 +374,11 @@ class Resolver:
             if c is not None:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8)
+        return await self.ground(target)
+
+    async def ground(self, target: str) -> Found | None:
+        """Ask the grounding model alone, when there is one."""
+        t0 = time.perf_counter()
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
