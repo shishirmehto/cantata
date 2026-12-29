@@ -316,20 +316,43 @@ def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, p
     assert client.lines == [] and f"stale_target: #{n}" in asked[1]
 
 
-@pytest.mark.parametrize("after", [[ZOE, BOB], [ANN, ZOE], [ZOE, ANN]], ids=["replaced", "the other", "pushed down"])
-@pytest.mark.parametrize("n, mail", [(1, ANN), (2, BOB)])
-def test_a_reply_button_under_the_name_on_a_card_never_answers_another_mail(n, mail, after):
+@pytest.mark.parametrize("ids", [False, True], ids=["", "an id for each place"])
+@pytest.mark.parametrize(
+    "after",
+    [[ZOE, BOB, "Mail from Eve"], [ANN, ZOE, "Mail from Eve"], [ZOE, ANN, BOB], ["", ANN, BOB, "Mail from Eve"]],
+    ids=["replaced", "another one replaced", "pushed out", "pushed down with every text still there"],
+)
+@pytest.mark.parametrize("n", [1, 2])
+def test_a_reply_button_under_the_name_on_a_card_never_answers_another_mail(n, after, ids):
     def cards(mails):
-        reply = {**SAVE, "title": "Reply"}
-        return [e for i, m in enumerate(mails) for e in (text(100 + 200 * i, m), {**reply, "y": 240 + 200 * i})]
+        out = []
+        for i, mail in enumerate(mails):
+            place = {"id": f"reply-{i}"} if ids else {}
+            out += [text(100 + 120 * i, mail), {**SAVE, "title": "Reply", "y": 150 + 120 * i, **place}]
+        return [e for mail, e in zip([m for m in mails for _ in range(2)], out) if mail]
 
-    client = Desktop(cards([ANN, BOB]))
+    client = Desktop(cards([ANN, BOB, "Mail from Eve"]))
 
     async def new_mail():
         client.elements = cards(after)
 
     _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{n}\ndone"], "done")))
     assert client.lines == [] and f"stale_target: #{n}" in asked[1]
+
+
+def test_time_slots_that_swap_never_book_another_time():
+    def slots(*times):
+        return [
+            e for i, t in enumerate(times) for e in (text(100 + 60 * i, t), {**SAVE, "title": "Book", "y": 95 + 60 * i})
+        ]
+
+    client = Desktop(slots("10:00", "11:30"))
+
+    async def swap():
+        client.elements = slots("11:30", "10:00")
+
+    _, asked = asyncio.run(request(client, Writer([swap, "act: click #1\ndone"], "done")))
+    assert client.lines == [] and "stale_target: #1" in asked[1]
 
 
 @pytest.mark.parametrize("then, later", [("0:41", "0:42"), ("1:02:03", "1:02:04"), ("0:41 / 3:20", "0:42 / 3:20")])

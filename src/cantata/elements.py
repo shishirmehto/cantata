@@ -201,11 +201,10 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
 
 def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | None:
     """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
-    the client's ElementCheck), the same texts around it, and nothing new where a press on it lands. Else None:
-    a new row on top puts another row, or the button of another row, in the same place under the same name.
-
-    The texts around it are those on its line. With another control of its kind and name, they are all on the
-    screen: in a card, the name can stand above the button."""
+    the client's ElementCheck), and nothing new where a press on it lands. Else None. None too when it may belong to
+    something else now, as in a list that a new row pushed on:
+    - It has a twin, of the same role and visible names: all text on the screen must be the same, in the same place.
+    - It is the only one of its kind: the words on its line must be the same."""
 
     def named(e: dict) -> dict:
         names = names_at(0, 0, e)
@@ -213,19 +212,23 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
             names.pop("value", None)  # typing or a choice changes it
         return names
 
-    then, now, me = list(then), list(now), named(el)
-    alike = [e for e in now if named(e) == me]
-    again = next((e for e in alike if all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))), None)
-    one_of_its_kind = len(alike) == 1 and sum(named(e) == me for e in then) == 1
-    y, reach = centre(el)[1], min(el["h"] // 2, 20)
+    def near(a: dict, b: dict) -> bool:
+        return all(abs(a[k] - b[k]) <= 1 for k in ("x", "y", "w", "h"))
 
-    def texts(listed: list[dict]) -> list[dict]:
-        around = [e for e in listed if e["role"] in CONTENT]
-        if one_of_its_kind:
-            around = [e for e in around if e["y"] < y + reach and y - reach < e["y"] + e["h"]]
-        return [names for e in around if not CLOCK.fullmatch(element_name(names := named(e)))]
+    def on_line(e: dict) -> bool:
+        y, reach = centre(el)[1], min(el["h"] // 2, 20)
+        clock = e["role"] == "AXStaticText" and CLOCK.fullmatch(element_name(named(e)))
+        return not clock and e["y"] < y + reach and y - reach < e["y"] + e["h"]
 
-    if again is None or texts(then) != texts(now):
+    then, now = list(then), list(now)
+    again = next((e for e in now if named(e) == named(el) and near(e, el)), None)
+    was, are = ([e for e in es if e["role"] in CONTENT] for es in (then, now))
+    kind = {**named(el), "id": ""}
+    if any(sum({**named(e), "id": ""} == kind for e in es) > 1 for es in (then, now)):
+        same = len(was) == len(are) and all(named(a) == named(b) and near(a, b) for a, b in zip(was, are))
+    else:
+        same = [named(e) for e in was if on_line(e)] == [named(e) for e in are if on_line(e)]
+    if again is None or not same:
         return None
     parts = [named(e) for e in parts_at(el, then, *centre(el))]
     return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
