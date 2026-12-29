@@ -18,8 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from ..commands import POINTER, Command, element_name, element_names, parse_line
-from ..elements import ACTIONABLE, ElementStore, ElementTable, names_at
+from ..commands import POINTER, Command, parse_line
+from ..elements import ElementStore, ElementTable, names_at
 from ..providers.base import Message
 from ..types import Frame
 
@@ -125,23 +125,6 @@ class Found:
 
 def candidate_text(c: dict) -> str:
     return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
-
-
-def grounded(words: str, x: int, y: int, cands: list[dict]) -> dict:
-    """What a grounding model's point lands on, for the safety gate: the smallest control that accessibility
-    lists there, under its own name. The words the model used and the other controls there only add to its label,
-    so they can add a reason to ask and never remove one. With nothing listed, the words name it."""
-
-    def covers(c: dict) -> bool:
-        cx, cy, w, h = box = [c.get(k) for k in ("x", "y", "w", "h")]
-        return all(isinstance(v, (int, float)) for v in box) and cx <= x < cx + w and cy <= y < cy + h
-
-    there = sorted((c for c in cands if c.get("role") in ACTIONABLE and covers(c)), key=lambda c: c["w"] * c["h"])
-    if not there:
-        return names_at(x, y, {"title": words})
-    el, *others = [names_at(x, y, c) for c in there]
-    names = [name for c in (el, *others) for name in element_names(c)]
-    return {**el, "title": element_name(el) or "unnamed", "label": " ".join([*names, words])}
 
 
 def describe(c: dict) -> str:
@@ -379,15 +362,13 @@ class Resolver:
             except Exception:
                 pt = None
             if pt:
-                if cands:  # the model may have taken seconds
-                    cands = await self.ax_query() or cands
                 self.stats["grounder"] += 1
                 return Found(
                     *pt,
                     target,
                     f"grounder:{self.grounder.name}",
                     (time.perf_counter() - t0) * 1000,
-                    grounded(target, *pt, cands or []),
+                    names_at(*pt, {"title": target}),  # the words it was asked for
                     0.7,
                 )
         self.stats["miss"] += 1
