@@ -1,6 +1,6 @@
 ## What and why
 
-<!-- One or two sentences. Link the issue it closes. -->
+<!-- One or two sentences. If it finishes an issue, add "Closes #N" on its own line. -->
 
 ## Checklist
 

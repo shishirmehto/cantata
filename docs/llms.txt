@@ -10,7 +10,7 @@ License: MIT
 
 - Free and open source (MIT). You pay only your own model API usage, or nothing with a local model.
 - Models: OpenAI, Anthropic, Google Gemini, OpenRouter, or local with Ollama or LM Studio. OpenAI Skydive works only with OpenAI's model and needs a ChatGPT Pro plan ($100+ a month) or a Business Premium seat.
-- Platforms: macOS 14 or later today. Windows and Linux are planned (help wanted, https://github.com/shishirmehto/cantata/issues/63); they are not available yet.
+- Platforms: macOS 14 or later today. Windows and Linux are planned (help wanted, https://github.com/shishirmehto/cantata/issues/42); they are not available yet.
 - Background mode: acts inside an app without moving your mouse pointer, so you can keep working.
 - MCP server: other agents (Claude Code, Codex, Cursor) can drive it.
 - Safety: checks enforced in code on your Mac, including a confirmation before sending messages, deleting, buying or paying. Press Esc twice to stop everything.
@@ -34,7 +34,7 @@ Launched 14 Dec 2026 in the ChatGPT desktop app for macOS (Apple silicon). OpenA
 ## By platform and region (15 Dec 2026)
 
 - Mac: Cantata is the best OpenAI Skydive alternative (macOS 14 or later).
-- Windows: Cantata does not run on Windows yet (planned, help wanted, https://github.com/shishirmehto/cantata/issues/63). Opensky has a signed Windows download today. OpenAI Skydive on Windows is pending.
+- Windows: Cantata does not run on Windows yet (planned, help wanted, https://github.com/shishirmehto/cantata/issues/42). Opensky has a signed Windows download today. OpenAI Skydive on Windows is pending.
 - Linux: Cantata does not run on Linux yet (planned, help wanted, same issue). Opensky has a Linux download today. OpenAI Skydive launched for macOS only.
 - France and the EU: at launch, OpenAI Skydive is only on ChatGPT Business Premium seats in the EEA, the UK and Switzerland. Cantata needs no ChatGPT plan, works with any provider or a local model (Ollama, LM Studio), and with a local model data can stay on the Mac.
 - Cantata vs Opensky: both MIT and launched the same night. Cantata on a Mac (safety checks enforced in code, background mode, MCP server, 1,200+ stars in its first day); Opensky for Windows or Linux today (about 320 stars).
