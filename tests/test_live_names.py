@@ -32,13 +32,14 @@ class Desktop(MacClient):
 
     def __init__(self, approve=False):
         super().__init__()
+        self.elements = [*BUTTONS, ICON, OK, TEXT, CLOSE_BY, BOX]
         self.approve = approve
         self.asked: list[str] = []
 
     async def send(self, msg):
         ev = json.loads(msg)
         if ev["type"] == "ax.query":
-            found = {"elements": [*BUTTONS, ICON, OK, TEXT, CLOSE_BY, BOX], "frame": [1280, 800]}
+            found = {"elements": self.elements, "frame": [1280, 800]}
             self.session.resolve(ev["data"]["query_id"], found)
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
@@ -105,8 +106,18 @@ class Astra(AstraLiveBackend):
 BACKENDS = {"gemini": Gemini, "openai": OpenAI, "astra": Astra}
 
 
-def live(*calls, backend="gemini", approve=False):
-    """The model makes these tool calls, one after the other: (their results, the app)."""
+class Grounder:
+    """A model that finds on the screenshot what accessibility does not list."""
+
+    name = "eyes"
+
+    async def locate(self, target, frame):
+        return 640, 700
+
+
+def live(*calls, backend="gemini", approve=False, listed=True, then=None):
+    """The model makes these tool calls, one after the other: (their results, the app). `then`: what the app
+    lists after the first."""
 
     async def run():
         s, _ = mac_session()
@@ -114,11 +125,13 @@ def live(*calls, backend="gemini", approve=False):
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
-        s.live = agent = LiveAgent(s, model, Resolver(s.ax_query, None, s.ring.newest), None)
+        resolver = Resolver(s.ax_query, None, s.ring.newest) if listed else Resolver(None, Grounder(), s.ring.newest)
+        s.live = agent = LiveAgent(s, model, resolver, None)
         await agent.start()
         for n, (name, args) in enumerate(calls, 1):
             await model.calls(name, args)
             await until(lambda: len(model.results) == n)  # noqa: B023 - awaited here
+            client.elements = client.elements if then is None else then
         s.live = None
         await agent.close()
         return model.results, client
@@ -148,6 +161,46 @@ def test_a_click_on_a_find_ref_asks_by_the_name_that_was_found(backend):
     [found, result], client = live(("find", {"target": "Send button"}), act("click @t1"), backend=backend)
     assert found["ref"] == "t1" and not result["ok"]
     assert len(client.asked) == 1 and client.lines == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name, asked", [("Send", 1), ("Delete button", 1), ("speaker button", 0)])
+def test_what_only_the_grounding_model_finds_goes_by_what_was_asked_for(name, asked, backend):
+    described = [act(f'click @"{name}"')]
+    by_ref = [("find", {"target": name}), act("click @t1")]
+    for calls in (described, by_ref):
+        results, client = live(*calls, backend=backend, listed=False)
+        assert len(client.asked) == asked and results[-1]["ok"] == (not asked)
+        assert client.lines == ([] if asked else ["click 640 700"])
+
+
+BOLD = BUTTONS[0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "then",
+    [[], [{**BOLD, "y": 160}], [{**BOLD, "title": "Send"}], [BOLD, {**BOLD, "title": "Send", "x": 90, "w": 90}]],
+    ids=["gone", "moved", "renamed", "covered"],
+)
+def test_a_find_ref_does_not_act_when_its_target_changed(then, backend):
+    find = ("find", {"target": "Bold"})
+    [_, result], client = live(find, act("click @t1", "press tab"), backend=backend, then=then)
+    assert not result["ok"] and "stale_target: t1 moved or changed" in result["error"]
+    assert client.lines == [] and client.asked == []
+
+
+def test_a_find_ref_still_acts_when_something_else_changed():
+    then = [BOX, {**BOLD, "value": "1"}, {**ICON, "title": "Archive"}]
+    [_, result], client = live(("find", {"target": "Bold"}), act("click @t1"), then=then)
+    assert result["ok"] and client.lines == ["click 130 115"]
+
+
+def test_a_raw_point_between_two_refs_is_refused():
+    finds = [("find", {"target": "Send"}), ("find", {"target": "Underline"})]
+    [*_, result], client = live(*finds, act("click 230 120"))
+    assert not result["ok"] and 'use @"description"' in result["error"]
+    assert client.asked == [] and client.lines == []
 
 
 def test_a_text_models_click_asks_by_name_too():

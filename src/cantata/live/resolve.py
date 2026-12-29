@@ -117,7 +117,9 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
-    element: dict | None = None  # what accessibility lists there (elements.pressed); None: a grounding model found it
+    element: dict | None = None  # every name of what is there (elements.pressed); None: a grounding model found it
+    # What the app listed when this was found, to tell later whether it is still there: the element, and all of them.
+    then: tuple[dict | None, list[dict]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -292,6 +294,9 @@ class Resolver:
         return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements, truncated=cut)
 
     def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict]) -> Found:
+        frame = self.frame()
+        size = (frame.width, frame.height) if frame is not None else ()
+        el, then = listed(c, *size), [e for raw in cands if (e := listed(raw, *size))]
         return Found(
             int(c["x"] + c["w"] / 2),
             int(c["y"] + c["h"] / 2),
@@ -300,7 +305,8 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
-            pressed(listed(c) or c, [el for e in cands if (el := listed(e))]),
+            pressed(el or c, then),
+            (el, then),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:

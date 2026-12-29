@@ -150,20 +150,13 @@ def parse_element(e: Any, width: int, height: int) -> dict | None:
     return el
 
 
-def names_at(x: int, y: int, *found: dict) -> dict:
-    """What a line at x y lands on, for the safety gate: the role of the first element and every name that
-    any of them goes by. A piece of text goes by what it says. Only the point counts, so an element with a
-    malformed box keeps its name."""
-    clean = [{k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))} for e in found]
-    for el in clean:
-        if el.get("role") == "AXStaticText" and "value" in el:
-            el.setdefault("title", el["value"])
-    first, *rest = clean
-    if more := [name for el in rest for name in element_names(el)]:
-        first["label"] = " ".join(dict.fromkeys(filter(None, [first.get("label"), *more])))
-    if dialog := next(filter(None, map(element_dialog, clean)), ""):
-        first["dialog"] = dialog
-    return {"role": "", **first, "x": x, "y": y, "w": 1, "h": 1}
+def names_at(x: int, y: int, e: dict) -> dict:
+    """The element a line at x y lands on, for the safety gate: its role and every text it goes by. A piece of
+    text goes by what it says. Only the point counts, so an element with a malformed box keeps its name."""
+    el = {k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))}
+    if el.get("role") == "AXStaticText" and "value" in el:
+        el.setdefault("title", el["value"])
+    return {"role": "", **el, "x": x, "y": y, "w": 1, "h": 1}
 
 
 def pressed(el: dict, listed: Iterable[dict]) -> dict:
@@ -175,7 +168,13 @@ def pressed(el: dict, listed: Iterable[dict]) -> dict:
     parts = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
     if el.get("role") not in SURFACES:
         parts += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
-    return names_at(x, y, el, *parts)
+    at = names_at(x, y, el)
+    names = [name for e in parts for name in element_names(names_at(x, y, e))]
+    if names:
+        at["label"] = " ".join(dict.fromkeys(filter(None, [at.get("label"), *names])))
+    if "dialog" not in at and (dialog := next(filter(None, map(element_dialog, parts)), "")):
+        at["dialog"] = dialog
+    return at
 
 
 def unchanged(el: dict, then: Iterable[dict], now: Iterable[dict]) -> bool:

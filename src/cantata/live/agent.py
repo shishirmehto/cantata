@@ -636,16 +636,19 @@ class LiveAgent:
         """What a REF stands for, or why there is nothing."""
         desc, number = m.group(1) or m.group(2), m.group(4)
         if ref := m.group(3):
-            return self.refs.get(ref), f"unknown ref {ref}"
+            f = self.refs.get(ref)
+            if f is not None and f.then is not None and not await self._still_there(*f.then):
+                return None, f"stale_target: {ref} moved or changed since it was found"
+            return f, f"unknown ref {ref}"
         if number:
             table = self.seen.elements if self.seen is not None else None
             el = table.get(int(number[1:])) if table is not None else None
             if el is None:
                 return None, f"{number} is not in the list of this screen"
-            if self._ran_t is not None and not await self._still_there(el, table):
+            if self._ran_t is not None and not await self._still_there(el, list(table.elements.values()), LIST_WAIT_S):
                 return None, f"stale_target: {number} moved or changed since the screenshot"
             at = pressed(el, table.elements.values())
-            f = Found(at["x"], at["y"], describe(el), "list", 0.0, element=at)
+            f = Found(at["x"], at["y"], describe(el), "list", 0.0, element=at, then=(el, list(table.elements.values())))
         elif self.seen is None:
             f = await self.resolver.find(desc)
         elif self.seen.elements is None or self.seen.elements.truncated:
@@ -656,17 +659,20 @@ class LiveAgent:
             self._ref(f)
         return f, f"could not find {desc!r} on screen"
 
-    async def _still_there(self, el: dict, table: ElementTable) -> bool:
-        """After a line of this screen ran: is `el` still what the model picked? No answer counts as no. The
-        first line does without: the executor compares the place with the screenshot, for every line."""
-        try:
-            async with asyncio.timeout(LIST_WAIT_S):
-                now = await self.resolver.table(self.seen.frame)
-        except TimeoutError:
-            now = None
-        same = now is not None and unchanged(el, table.elements.values(), now.elements.values())
+    async def _still_there(self, el: dict | None, then: list[dict], wait_s: float = 2.0) -> bool:
+        """Is `el`, which the app listed among `then`, still there under the same name? No answer counts as no.
+        A pick for the first line of a step does without this check: its list was read with the screenshot,
+        and the executor compares the place with that screenshot."""
+        frame, now = self.s.ring.newest(), None
+        if el is not None and frame is not None:
+            try:
+                async with asyncio.timeout(wait_s):
+                    now = await self.resolver.table(frame)
+            except TimeoutError:
+                pass
+        same = now is not None and unchanged(el, then, now.elements.values())
         if not same:
-            log("a target of the list changed after a line ran: looking again")
+            log("a target changed since it was found: looking again")
         return same
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None, list[dict]]:
@@ -705,16 +711,16 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                # A raw point is taken as the refs it is near, whichever of them it hits.
                 at = [f for f in used if (f.x, f.y) == (x, y)] or [
                     f
                     for f in self.refs.values()
                     if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
                 ]
-                if not at:
+                # What only the grounding model found goes by what it was asked for.
+                named = [names_at(x, y, f.element or {"title": f.label}) for f in at]
+                if not named or any(el != named[0] for el in named):  # a raw point near none, or between two
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
-                if named := [f.element for f in at if f.element is not None]:
-                    landed.append(names_at(x, y, *named))
+                landed.append(named[0])
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
