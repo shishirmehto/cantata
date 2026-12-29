@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
@@ -398,17 +398,16 @@ class Resolver:
             except Exception:
                 pt = None
             if pt:
-                if cands is not None and (now := await self.ax_query()) is not None:
-                    cands = now  # the model may have taken seconds
                 self.stats["grounder"] += 1
-                words, *there = pressed({"title": target}, self._listed(cands), *pt)
-                return Found(
-                    *pt,
-                    target,
-                    f"grounder:{self.grounder.name}",
-                    (time.perf_counter() - t0) * 1000,
-                    [*there, words],
-                    0.7,
-                )
+                return replace(await self.at(target, pt, cands), ms=(time.perf_counter() - t0) * 1000)
         self.stats["miss"] += 1
         return None
+
+    async def at(self, target: str, pt: tuple[int, int], cands: list[dict] | None = ()) -> Found:
+        """The point where the grounding model saw `target`, with what accessibility lists there now, or did when
+        it last answered (`cands`, None: it cannot)."""
+        if cands is not None and self.ax_query is not None and (now := await self.ax_query()) is not None:
+            cands = now
+        words, *there = pressed({"title": target}, self._listed(cands), *pt)
+        via = f"grounder:{self.grounder.name}"
+        return Found(*pt, target, via, 0.0, [*there, words], 0.7)

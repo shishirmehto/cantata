@@ -12,12 +12,12 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain, moves_focus
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
-from ..elements import ElementTable, _clean_text, covers
+from ..elements import CONTENT, ElementTable, _clean_text
 from ..live.asked import as_reported, is_search, returns, why
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, is_focus_key, presses_focus
 
 
-PASSIVE = {"AXRow", "AXCell", "AXStaticText", "AXImage"}  # take no keyboard focus from a field they hold or lie in
+PASSIVE = CONTENT | {"AXImage"}  # take no keyboard focus from a field they hold or lie in
 
 
 def target(cmd, frame):
@@ -460,7 +460,7 @@ class SessionBrain(Brain):
         return result
 
     landed: list[dict] = []  # see `raw`
-    seen = None  # see `raw`
+    ran: list[str] = []  # the outcome of each line of the last `raw` that went out, also when Stop cut it off
     field: dict | None = None  # where the last line types or presses, when an earlier one clicked it
 
     def _plan(self, cmd):
@@ -480,8 +480,7 @@ class SessionBrain(Brain):
             return False
         if cmd.verb not in ("click", "double"):
             return cmd.verb == "type" or is_focus_key(cmd) or not moves_focus(cmd)
-        listed = self.seen.now.elements.values() if self.seen and self.seen.now else ()
-        there = [e for e in listed if covers(e, cmd.args["x"], cmd.args["y"]) and e["role"] not in PASSIVE]
+        there = [e for e in self.landed if e["role"] not in PASSIVE]
         return len(there) == 1 and cmd.args.get("button", "left") == "left"
 
     async def _live_reason(self, cmd, asked):
@@ -502,17 +501,15 @@ class SessionBrain(Brain):
                 return reason
         return ""
 
-    async def raw(self, lines, landed=(), seen=None, asked=None):
+    async def raw(self, lines, landed=(), asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
-        when the caller knows: the gate judges a click by its name, as it does for the planner. `seen`: the
-        screen a Live model chose its targets on (live/agent.py Seen), else the newest frame. `asked`: Live only,
+        when the caller knows: the gate judges a click by its name, as it does for the planner. `asked`: Live only,
         what the user asked for: a line that commits is judged by it too."""
-        self.seen = seen
-        frame = seen.frame if seen else self.ring.newest()
+        frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        if landed:  # else those of the last pointer line stay: `hold mouse` and `release mouse` act there
+        if landed:
             self.landed = list(landed)
             names = dict(enumerate(self.landed, 1))
             self.table = ElementTable("live", frame.seq, frame.width, frame.height, names)
@@ -521,7 +518,7 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
-        s, earlier, self.executor.cut_off = self.executor.s, len(self.confirmed), ""
+        earlier, self.executor.cut_off = len(self.confirmed), ""
         if asked is not None:
             self.gate.live_reason = lambda cmd: self._live_reason(cmd, asked)
         try:
@@ -535,7 +532,7 @@ class SessionBrain(Brain):
                 if failed:
                     break
         finally:
-            s.ran = [*self.confirmed[earlier:], *filter(None, [self.executor.cut_off])]
+            self.ran = [*self.confirmed[earlier:], *filter(None, [self.executor.cut_off])]
             # MCP act, Live act and Insert end here, and the caller then goes
             # back to Listening: never leave the mouse button down.
             await self._let_go_bounded("direct commands ended")

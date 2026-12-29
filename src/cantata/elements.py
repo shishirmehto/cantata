@@ -52,6 +52,7 @@ ACTIONABLE = {
     "AXColorWell",
 }
 
+CONTENT = {"AXStaticText", "AXRow", "AXCell"}  # their value is what they show, not what was typed or chosen
 # What a press on goes to the thing itself, whatever text is shown there.
 SURFACES = {"AXCell", "AXRow", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 
@@ -84,6 +85,10 @@ class ElementTable:
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
+
+    def shown(self, n: int) -> dict | None:
+        """What `lines` gave the model as #n."""
+        return self.elements.get(n) if n in list(self.elements)[:MAX_ELEMENTS] else None
 
     def __len__(self) -> int:
         return len(self.elements)
@@ -170,14 +175,19 @@ def centre(e: dict) -> tuple[int, int]:
 def parts_at(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
     """What a press at x y on `el` lands on besides it, smallest first: each control under the point, whatever was
     picked, and the text shown there. The text of a row or a field does not count: a mail about sending is not a
-    Send button. An `el` without a role is only a description: the row or field there counts too."""
+    Send button. Another field under a field counts: one of them takes the typing. An `el` without a role is only
+    a description: the row or field there counts too."""
     under = sorted((e for e in listed if e != el and covers(e, x, y)), key=lambda e: e["w"] * e["h"])
     controls = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
     surfaces = [e for e in under if e["role"] in SURFACES]
     on_control = controls or el.get("role") in ACTIONABLE - SURFACES
     if on_control or not (surfaces or el.get("role") in SURFACES):
         controls += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
-    return controls if el.get("role") else controls + surfaces
+    if el.get("role") in SURFACES - CONTENT:
+        surfaces = [e for e in surfaces if e["role"] not in CONTENT]
+    elif el.get("role"):
+        surfaces = []
+    return controls + surfaces
 
 
 def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
@@ -186,19 +196,33 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
     return [names_at(x, y, e) for e in (el, *parts_at(el, listed, x, y))]
 
 
-def unchanged(el: dict, then: Iterable[dict], now: Iterable[dict]) -> bool:
-    """Is `el`, listed among `then`, still there `now`, with the same role, names and frame (within a pixel,
-    as the client's ElementCheck), and nothing new where a press on it lands?"""
+def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | None:
+    """`el`, listed among `then`, as it is listed `now`, or None when that may be something else, or something new
+    lies where a press on it lands.
 
-    def named(e: dict) -> dict:  # a value may change: typing does that
-        return {k: v for k, v in names_at(0, 0, e).items() if k != "value"}
+    With a name of its own that nothing else has, it counts wherever it is now. Otherwise it must be where it was,
+    within a pixel as in the client's ElementCheck, and no text on the screen may have changed: rows without a
+    name, or a button in each row, look the same after a new row pushed them down."""
 
-    now = list(now)
-    twin = next(
-        (e for e in now if named(e) == named(el) and all(abs(e[k] - el[k]) <= 1 for k in ("x", "y", "w", "h"))), None
-    )
-    was = [named(e) for e in parts_at(el, then, *centre(el))]
-    return twin is not None and all(named(e) in was for e in parts_at(twin, now, *centre(twin)))
+    def named(e: dict) -> dict:
+        names = names_at(0, 0, e)
+        if e["role"] not in CONTENT:
+            names.pop("value", None)  # typing or a choice changes it
+        return names
+
+    then, now, me = list(then), list(now), named(el)
+    was, are = ([e for e in es if named(e) == me] for es in (then, now))
+    if len(was) == len(are) == 1 and any(me.get(k) for k in ("title", "label", "placeholder", "value")):
+        again = are[0]
+    else:
+        texts, texts_now = ([named(e) for e in es if e["role"] in CONTENT] for es in (then, now))
+        if texts != texts_now or len(was) != len(are):
+            return None
+        again = are[was.index(el)]
+        if any(abs(again[k] - el[k]) > 1 for k in ("x", "y", "w", "h")):
+            return None
+    parts = [named(e) for e in parts_at(el, then, *centre(el))]
+    return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
 
 
 def parse_table(data: dict) -> ElementTable:

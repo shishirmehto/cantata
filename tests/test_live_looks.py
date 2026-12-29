@@ -242,30 +242,84 @@ MENU = {"role": "AXPopUpButton", "title": "Country", "x": 100, "y": 300, "w": 20
 SAVE = {"role": "AXButton", "title": "Save", "x": 100, "y": 400, "w": 80, "h": 30}
 
 
+@pytest.mark.parametrize("first", [True, False], ids=["the first pick", "a later one"])
 @pytest.mark.parametrize(
     "after",
     [
         [MENU],  # gone
-        [MENU, {**SAVE, "y": 440}],  # moved
-        [MENU, {**SAVE, "title": "Discard"}],  # another control, same place
+        [MENU, {**SAVE, "title": "Delete everything"}],  # another control, same place
         [MENU, {**SAVE, "role": "AXLink"}],
         [MENU, SAVE, {**SAVE, "title": "Close", "x": 90, "w": 100}],  # covered
+        [MENU, {**SAVE, "y": 440}, {**SAVE, "y": 480}],  # which of the two is it?
         None,  # the app does not answer
     ],
-    ids=["gone", "moved", "renamed", "another role", "covered", "no answer"],
+    ids=["gone", "renamed", "another role", "covered", "two of them", "no answer"],
 )
-def test_a_later_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, after):
-    monkeypatch.setattr("cantata.live.agent.LIST_WAIT_S", 0.05)
+def test_a_pick_does_not_run_when_the_app_changed_under_it(monkeypatch, after, first):
+    monkeypatch.setattr("cantata.live.agent.CHECK_WAIT_S", 0.05)
     client = Desktop([MENU, SAVE])
+    before = [] if first else ["click 200 315"]
 
     async def changes():
-        await until(lambda: client.lines == ["click 200 315"])
+        await until(lambda: client.lines == before)
         client.elements, client.names_s = after or [], 0 if after else 5
 
-    provider = Writer(["act: click #1\n", changes, "act: click #2\nact: press tab\ndone"], "done")
+    pieces = [] if first else ["act: click #1\n"]
+    provider = Writer([*pieces, changes, "act: click #2\nact: press tab\ndone"], "done")
     _, asked = asyncio.run(request(client, provider))
-    assert client.lines == ["click 200 315"]  # and nothing after it
+    assert client.lines == before and client.asked == []  # and nothing after it
     assert "stale_target: #2 moved or changed" in asked[1]
+
+
+ANN, BOB, ZOE = "Mail from Ann", "Mail from Bob", "New mail from Zoe"
+
+
+def mails(*names, show):
+    """A list of mails, the newest on top. `show`: what the app lists for one of them, `name` at height `y`."""
+    return [e for i, name in enumerate(names) for e in show(name, 200 + 40 * i)]
+
+
+def row(y, **names):
+    return {"role": "AXRow", "x": 300, "y": y, "w": 600, "h": 40, **names}
+
+
+def text(name, y):
+    return {"role": "AXStaticText", "value": name, "x": 320, "y": y + 10, "w": 200, "h": 20}
+
+
+@pytest.mark.parametrize(
+    "show, pick, clicked",
+    [
+        (lambda name, y: [row(y, title=name)], 2, ["click 600 300"]),  # Bob, where he is now
+        (lambda name, y: [text(name, y)], 2, ["click 420 300"]),
+        (lambda name, y: [row(y, id="mail"), text(name, y)], 2, []),
+        (lambda name, y: [row(y, id=f"mail-{y}"), text(name, y)], 2, []),
+        (lambda name, y: [{**SAVE, "title": "Open", "y": y}, text(name, y)], 2, []),
+    ],
+    ids=["named rows", "texts", "rows of one name", "rows with a number", "a button in each row"],
+)
+def test_a_new_mail_on_top_never_makes_a_pick_open_the_wrong_one(show, pick, clicked):
+    client = Desktop(mails(ANN, BOB, show=show))
+
+    async def new_mail():
+        client.elements = mails(ZOE, ANN, show=show) if not clicked else mails(ZOE, ANN, BOB, show=show)
+
+    _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{pick}\ndone"], "done")))
+    assert client.lines == clicked and ("stale_target" in asked[-1]) == (not clicked)
+
+
+@pytest.mark.parametrize("asked", [0, 1])
+def test_a_pick_that_moved_is_judged_by_what_is_there_now(asked):
+    """Italic slides under Send: a small control that was not on it before stops the line, Send itself asks."""
+    client = Desktop(BUTTONS)
+    italic = next(e for e in BUTTONS if e["title"] != "Send")
+    pick = 1 + BUTTONS.index(next(e for e in BUTTONS if e["title"] == "Send") if asked else italic)
+
+    async def slides():
+        client.elements = [{**e, "y": e["y"] + 100} for e in BUTTONS]
+
+    asyncio.run(request(client, Writer([slides, f"act: click #{pick}\ndone"], "done")))
+    assert len(client.asked) == asked and len(client.lines) == 1 - asked
 
 
 def test_a_later_pick_runs_when_what_covered_it_is_gone():
@@ -315,7 +369,7 @@ def test_only_my_voice_also_filters_what_is_said_while_the_model_writes():
     assert not [text for text in asked if "Bob" in text or "delete" in text]
 
 
-def test_a_later_pick_that_was_found_again_is_not_refused_for_its_old_pixels():
+def test_a_pick_that_was_found_again_is_not_refused_for_its_old_pixels():
     """A menu covered Save on the screenshot, and closing it changed the pixels there."""
     client = Desktop([MENU, SAVE])
 
@@ -323,10 +377,9 @@ def test_a_later_pick_that_was_found_again_is_not_refused_for_its_old_pixels():
         return Frame(jpeg("black"), 1280, 800, s.clock.now() - 2, meta={"display": 0})
 
     async def redraws():
-        await until(lambda: client.lines == ["click 200 315"])
         client.session.ring.push(Frame(jpeg("white"), 1280, 800, client.session.clock.now(), meta={"display": 0}))
 
-    provider = Writer(["act: click #1\n", redraws, "act: click #2\ndone"], "done")
+    provider = Writer([redraws, "act: click #1\nact: click #2\ndone"], "done")
     asyncio.run(request(client, provider, screen=old))
     assert client.lines == ["click 200 315", "click 140 415"] and len(provider.calls) == 1
 
@@ -340,13 +393,14 @@ def test_a_later_pick_runs_when_only_a_value_changed_or_a_rounding():
 
     provider = Writer(['act: click #1\nact: type "tea"\n', typed, "act: click #2\nact: click #1\ndone"])
     asyncio.run(request(client, provider))
-    assert client.lines == ["click 1000 54", 'type "tea"', "click 140 415", "click 1000 54"]
+    assert client.lines == ["click 1000 54", 'type "tea"', "click 140 415", "click 1001 54"]
 
 
-def test_holding_the_mouse_on_a_control_is_judged_like_a_click():
-    client = Desktop(BUTTONS)
-    asyncio.run(request(client, Writer("act: move #1\nact: hold mouse\nact: release mouse\ndone")))
-    assert len(client.asked) == 1 and client.lines == ["move 730 135"]
+def test_a_drag_by_holding_the_mouse_is_refused_and_points_to_drag():
+    client = Desktop([MENU, SAVE])
+    hold = "act: move #1\nact: hold mouse\nact: move #2\nact: release mouse\n"
+    _, asked = asyncio.run(request(client, Writer(hold, "act: drag #1 #2\ndone")))
+    assert client.lines == ["move 200 315", "drag 200 315 140 415"] and "drag #1 #2" in asked[1]
 
 
 def test_one_malformed_element_does_not_hide_the_others():
@@ -386,34 +440,12 @@ def test_return_in_a_field_the_request_just_clicked_neither_asks_nor_waits_for_a
     assert client.lines == ["click 1000 54", 'type "flight receipts"', "press enter"] and client.asked == []
 
 
-def test_a_click_where_the_screen_changed_since_the_model_saw_it_does_not_run():
-    client = Desktop([MUTE, SEARCH])
-
-    def old(s):
-        return Frame(jpeg("black"), 1280, 800, s.clock.now() - 2, meta={"display": 0})
-
-    async def changes():
-        client.session.ring.push(Frame(jpeg("white"), 1280, 800, client.session.clock.now(), meta={"display": 0}))
-
-    async def fresh():  # the app takes frames all the time: acting after a refusal waits for one
-        await asyncio.sleep(0.05)
-        client.session.ring.push(Frame(jpeg("white"), 1280, 800, client.session.clock.now(), meta={"display": 0}))
-
-    async def run():
-        pump = asyncio.create_task(forever(fresh))
-        try:
-            return await request(client, Writer([changes, "act: click #1\ndone"], "act: click #2\ndone"), screen=old)
-        finally:
-            pump.cancel()
-
-    async def forever(step):
-        await until(lambda: client.session is not None and client.session.live is not None and client.session.live.seen)
-        while True:
-            await step()
-
-    _, asked = asyncio.run(run())
-    assert client.lines == ["click 1000 54"]
-    assert "stale_target" in asked[1]
+def test_a_number_the_model_was_not_shown_is_refused():
+    many = [{**MUTE, "title": f"B{n}", "x": 10 + n % 40 * 30, "y": 10 + n // 40 * 40} for n in range(200)]
+    client = Desktop(many)
+    _, asked = asyncio.run(request(client, Writer("act: click #180\ndone", "act: click #150\ndone")))
+    assert "#180 " not in asked[0] and "#180 is not in the list of this screen" in asked[1]
+    assert len(client.lines) == 1
 
 
 def test_an_answer_written_after_done_is_shown():
@@ -422,15 +454,20 @@ def test_an_answer_written_after_done_is_shown():
     assert client.shown == ["Two results"] and client.lines == ["press tab"]
 
 
-def test_a_command_line_counts_without_its_act():
-    provider = ScriptedProvider('click #3\nclick: #4\ntype "tea"\nThe box is ready.\nsay "Typed"\ncircle #5 30\ndone')
-    turns = opened(provider)
-    seen = asyncio.run(drive(turns, "order tea", frame(1)))
-    assert [step for step in seen if step[0] == "call"] == [
-        ("call", "act", {"lines": ["click #3", "click #4", 'type "tea"']}),
-        ("call", "say", {"text": "Typed"}),
-        ("call", "draw", {"lines": ["circle #5 30"]}),
-    ]
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Press cmd+w\ndone",
+        "To close it:\n1. Press cmd+w\n2. Press enter to confirm.\ndone",
+        'click #1\nclick: #1\ntype "tea"\nsay "Typed"\ncircle #1 30\nopen: Safari',
+    ],
+)
+def test_an_explanation_never_runs_and_the_model_is_asked_for_an_answer(reply):
+    client = Desktop([MUTE])
+    provider = Writer(reply, "say: Press Command W\n1. Press cmd+w\ndone")
+    _, asked = asyncio.run(request(client, provider, "how do I close a window?"))
+    assert client.lines == [] and client.shown == ["Press Command W"]
+    assert "Your last reply had no line in one of the forms" in asked[1] and len(asked) == 2
 
 
 def test_a_reply_with_no_line_cantata_can_run_is_asked_again():
@@ -583,6 +620,48 @@ def test_the_next_request_knows_what_ran_before_a_stop(when, silent, ran):
     assert client.lines == ["press tab", "press escape"][: silent + 1]
     said = json.dumps("do it") + " -> stopped by the user: act: press tab"
     assert said in asked[1] and f'"done": {ran}' in asked[1]
+
+
+@pytest.mark.parametrize("n", [5, 60])
+def test_the_record_of_a_stopped_request_has_every_call_with_its_result(n):
+    client, long = Desktop([SEARCH]), "word " * 140
+    pieces = ["act: click #1\n", lambda: until(lambda: client.lines)]
+    for i in range(n):  # each line is a call of its own
+        pieces += [f'act: type "{i} {long}{i}"\n', lambda i=i: until(lambda: len(client.lines) > i + 1)]
+
+    async def stops():
+        await asyncio.sleep(0.05)
+        await client.session.stop()
+        await asyncio.sleep(5)
+
+    _, asked = asyncio.run(request(client, Writer([*pieces, stops], "done"), requests=2))
+    record = asked[1].split("What the user said")[0]
+    told = [i for i in range(n) if f'act: type "{i} word' in record]
+    assert told == list(range(n - len(told), n)) and told
+    if n == 5:
+        assert len(told) == 5 and "act: click #1" in record and record.count("(ok)") == 6
+    else:
+        assert f"calls left out before these: {n + 1 - len(told)};" in record and record.count("(ok)") == len(told)
+
+
+def test_the_record_of_a_stopped_request_never_names_what_another_client_ran():
+    client = Desktop([MENU, SAVE])
+
+    async def another():
+        await until(lambda: client.lines == ["click 200 315"] and not client.session.turn_busy())
+        client.names_s = 0.3  # the app takes its time to say whether #2 is still there
+
+        async def acts():
+            await asyncio.sleep(0.1)
+            await client.session.call("act", lines=["press escape"])
+            await client.session.stop()
+
+        client.other = asyncio.create_task(acts())
+
+    provider = Writer(["act: click #1\n", another, "act: click #2\n", lambda: asyncio.sleep(3)], "done")
+    turns, asked = asyncio.run(request(client, provider, requests=2))
+    assert client.lines == ["click 200 315", "press escape"]
+    assert "click 200 315 (ok)" in turns.history[0][1] and "escape" not in turns.history[0][1]
 
 
 @pytest.mark.parametrize("moments", range(60))

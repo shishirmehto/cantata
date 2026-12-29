@@ -173,7 +173,6 @@ class Session:
         self.consent = False
         self.serial = 0
         self.answer_at_stop: dict | None = None  # what a cancelled `request` had already got
-        self.ran: list[str] = []  # outcomes of the last act's lines, also when Stop cut it off (SessionBrain.raw)
         self.pending = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
@@ -1086,11 +1085,12 @@ class Session:
         task, an instant command, or `task` delegate can start while this
         click is in flight: both share `cmd_id`, the first acknowledgement is
         dropped, and the model retries an action that already ran.
+
+        A cancel (Stop) that comes after a line went out returns how far the lines got.
         """
         if self.turn_busy():
             return ["busy: a delegated task is running (task stop to cancel it)"]
         self.acting = True
-        self.ran = []
         try:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
@@ -1098,15 +1098,18 @@ class Session:
             await self.fresh()
             try:
                 asked = self.live.asked if self.live is not None else Asked()
-                if seen is None:
-                    return await self.brain().raw(lines, landed, asked=asked)
-                b, mode = seen.brain, self.mode
+                b, mode = seen.brain if seen else None, self.mode
                 if b is None or seen.ran_at != (mode, self.serial) or b.interrupted.is_set() or b.killswitch.stopped:
-                    b = seen.brain = self.brain()
+                    b = self.brain()
                 try:
-                    return await b.raw(lines, landed, seen, asked)
+                    return await b.raw(lines, landed, asked)
+                except asyncio.CancelledError:
+                    if not b.ran:
+                        raise
+                    return b.ran  # stopped, and what ran by then: the caller's task still counts as cancelled
                 finally:
-                    seen.ran_at = (mode, self.serial)  # the mode the brain was built for
+                    if seen:
+                        seen.brain, seen.ran_at = b, (mode, self.serial)  # the mode the brain was built for
             finally:
                 await self.label("Listening")
         finally:

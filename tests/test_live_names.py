@@ -124,27 +124,32 @@ class Grounder:
     def __init__(self, *point, meanwhile=lambda: None):
         self.point, self.meanwhile = point, meanwhile
 
+    looks = 0
+
     async def locate(self, target, frame):
+        self.looks += 1
         self.meanwhile()
         return self.point
 
 
-def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None, stop_at=""):
+def live(
+    *calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None, stop_at="", responds=False
+):
     """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
-    grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`: until then. `stop_at`: the user
-    stops Cantata as this line runs."""
+    grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`:
+    until then. `stop_at`: the user stops Cantata as this line runs. `responds`: each line changes the screen."""
 
     async def run():
         s, _ = mac_session()
         client = Desktop(approve)
         client.relist(before)
-        client.stop_at = stop_at
+        client.stop_at, client.responds = stop_at, responds
         s.ws, client.session = client, s
-        s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
+        s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query", "draw"}
         model = BACKENDS[backend]()
         ax, grounder = s.ax_query if listed else None, None
         if eyes:
-            grounder = Grounder(*eyes, meanwhile=lambda: client.relist(then))
+            grounder = client.eyes = Grounder(*eyes, meanwhile=lambda: client.relist(then))
         s.live = agent = LiveAgent(s, model, Resolver(ax, grounder, s.ring.newest), None)
         await agent.start()
         for n, (name, args) in enumerate(calls, 1):
@@ -199,8 +204,8 @@ BOLD = BUTTONS[0]
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "then",
-    [[], [{**BOLD, "y": 160}], [{**BOLD, "title": "Send"}], [BOLD, {**BOLD, "title": "Send", "x": 90, "w": 90}]],
-    ids=["gone", "moved", "renamed", "covered"],
+    [[], [{**BOLD, "title": "Send"}], [BOLD, {**BOLD, "title": "Send", "x": 90, "w": 90}]],
+    ids=["gone", "renamed", "covered"],
 )
 def test_a_find_ref_does_not_act_when_its_target_changed(then, backend):
     find = ("find", {"target": "Bold"})
@@ -209,10 +214,50 @@ def test_a_find_ref_does_not_act_when_its_target_changed(then, backend):
     assert client.lines == [] and client.asked == []
 
 
-def test_a_find_ref_from_the_grounding_model_is_looked_up_again():
+def test_a_find_ref_from_the_grounding_model_is_judged_by_what_is_there_now():
     calls = [("find", {"target": "speaker button"}), act("click @t1")]
     [_, result], client = live(*calls, eyes=(130, 115), then=[{**BOLD, "title": "Send"}])
     assert len(client.asked) == 1 and client.lines == [] and not result["ok"]
+
+
+@pytest.mark.parametrize("changes, looks", [(False, 1), (True, 2)])
+def test_the_grounding_model_looks_again_only_when_the_screen_changed(changes, looks):
+    calls = [("find", {"target": "speaker icon"}), act("click @t1"), act("move @t1")]
+    results, client = live(*calls, eyes=(640, 700), responds=changes)
+    assert client.lines == ["click 640 700", "move 640 700"] and all(r["ok"] for r in results)
+    assert client.eyes.looks == looks
+
+
+def test_a_find_ref_goes_where_its_target_is_now():
+    [_, result], client = live(
+        ("find", {"target": "Bold"}), act("click @t1"), then=[{**BOLD, "y": 160}, *BUTTONS[1:]], approve=True
+    )
+    assert result["ok"] and client.lines == ["click 130 175"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "line, drawn",
+    [
+        ('answer "PR #59 is merged"', 'answer "PR #59 is merged"'),
+        (
+            'answer "Choose option #1 or @t1, then @\\"Bold\\" (#2)"',
+            'answer "Choose option #1 or @t1, then @\\"Bold\\" (#2)"',
+        ),
+        ('label @"Bold" "Step #2"', 'label 130 115 "Step #2"'),
+        ('step 1 @"Bold" "See @t9"', 'step 1 130 115 "See @t9"'),
+    ],
+)
+def test_a_number_or_a_name_in_a_text_stays_as_it_is(line, drawn, backend):
+    [result], client = live(("draw", {"lines": [line]}), backend=backend)
+    assert result["ok"], result
+    assert client.lines == [drawn]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_holding_the_mouse_is_refused_and_points_to_drag(backend):
+    [result], client = live(act('move @"Bold"', "hold mouse", 'move @"Italic"', "release mouse"), backend=backend)
+    assert not result["ok"] and "drag" in result["error"] and client.lines == ["move 130 115"]
 
 
 def test_a_find_ref_still_acts_when_something_else_changed():

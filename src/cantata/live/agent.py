@@ -19,7 +19,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from typing import Any
 
@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import ElementTable, centre, pressed, unchanged
+from ..elements import ElementTable, centre, found_again, pressed
 from ..types import Frame, ToolSpec
 from .asked import Asked
 from .base import LiveBackend, LiveEvent, Usage, log
@@ -140,18 +140,19 @@ TOOLS = [
 
 SCREEN_TOOLS = [t for t in TOOLS if t.name not in ("find", "check")]  # a model that looks needs neither
 
-_VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
+_VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?(?:ink\s+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))(?:@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)|(#\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
-# Guide's `point` (it shows a place, never acts), whose target is only the
-# word right after it: `point "instruction"` is text and stays verbatim.
+# Guide's `point` (it shows a place, never acts).
 REF_VERBS = POINTER | {"point"}
+_GAP, _NUMBER = re.compile(r"[\s(,]*"), re.compile(r"-?\d+(?:\.\d+)?(?![\w.])")
 STOPPED = "stopped by the user"  # the error of a tool call that Stop cancelled
 MAX_LINES = 12  # an act or draw call runs at most this many lines; the result names the rest
 POST_ACTION_WAIT_S = 1.2  # an act result waits at most this long for the screen to change
 # Once the screen changed, the result still waits until this long after the action: the first change is often
 # only the pointer, and an app answers in ~0.17 s (median) plus up to one 0.25 s capture interval (4 fps).
 EFFECT_SETTLE_S = 0.45
+CHECK_WAIT_S = 2.0  # a line waits this long for the app to say whether its target is still there
 LIST_WAIT_S = 0.8  # a step waits this long for what accessibility reports on its screen, then goes without
 MISS_WAIT_S = 0.3  # a target that a model with a screenshot describes is there now, not about to appear
 
@@ -172,13 +173,25 @@ class LiveMetrics:
     speech_events: list[tuple[float, bool]] = field(default_factory=list)
 
 
+def refs(line: str) -> list[re.Match]:
+    """The targets in a command line: what stands where coordinates go, right after the verb. The rest is text,
+    where "#2" and @"name" are just words."""
+    out, head = [], _VERB.match(line)
+    at = head.end() if head else len(line)
+    while True:
+        at = _GAP.match(line, at).end()
+        if m := REF.match(line, at):
+            out.append(m)
+        elif not (m := _NUMBER.match(line, at)):
+            return out
+        at = m.end()
+
+
 @dataclass
 class Seen:
     """The screen a model that looks wrote its lines from: one per step."""
 
-    frame: Frame
     elements: ElementTable | None  # the numbered list the model got with it
-    now: ElementTable | None = None  # what the app listed when a later pick was found again
     # Session.live_act: the brain that ran the step's lines so far, so it knows which field one of them clicked,
     # and the mode and command it was at then.
     brain: Any = None
@@ -607,7 +620,7 @@ class LiveAgent:
                 elements = await self.resolver.table(frame) if self.resolver is not None else None
         except Exception as exc:
             log(f"reading the elements on screen failed: {type(exc).__name__}")
-        self.seen = Seen(frame, elements, elements)
+        self.seen = Seen(elements)
         return {"ok": True, "elements": elements}
 
     def _answer(self, ev: LiveEvent, result: dict) -> asyncio.Task:
@@ -629,12 +642,13 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
-    def _ref(self, found: Found) -> str:
+    def _ref(self, found: Found, changes: int) -> str:
         key = f"t{len(self.refs) + 1}"
-        self.refs[key] = found
+        self.refs[key] = found, changes
         return key
 
     async def tool_find(self, target: str = "") -> dict:
+        changes = self.s.ring.changes
         f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
@@ -645,87 +659,88 @@ class LiveAgent:
             color="#4285ff",
             ttl_ms=900,
         )
-        return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
+        return {"ok": True, "found": True, "ref": self._ref(f, changes), "label": f.label, "via": f.via}
 
-    async def _locate(self, m: re.Match) -> tuple[Found | None, str]:
-        """What a REF stands for, or why there is nothing."""
-        desc, number = m.group(1) or m.group(2), m.group(4)
-        if ref := m.group(3):
-            f = self.refs.get(ref)
+    async def _locate(self, m: re.Match, check: bool = True) -> tuple[Found | None, str]:
+        """What a REF stands for as it is now, or why there is nothing. `check`: see whether what was listed or
+        found earlier is still there. A drawing goes without: it acts on nothing."""
+        desc, ref, number = m.group(1) or m.group(2), m.group(3), m.group(4)
+        changes = self.s.ring.changes
+        if desc:
+            table = self.seen.elements if self.seen is not None else None
+            if self.seen is None:
+                f = await self.resolver.find(desc)
+            elif table is None or table.truncated:
+                f = await self.resolver.find(desc, wait_s=MISS_WAIT_S)
+            else:  # not in the list, or the model had picked it there: a name that looks like it is something else
+                f = await self.resolver.ground(desc, list(table.elements.values()))
+            if f is not None:
+                self._ref(f, changes)
+            return f, f"could not find {desc!r} on screen"
+        if ref:
+            f, then = self.refs.get(ref, (None, 0))
             if f is None:
                 return None, f"unknown ref {ref}"
-            if f.then is None:  # a grounding model found it, so there is nothing to compare: look again
-                return await self.resolver.find(f.label), f"stale_target: {ref} is not there any more"
-            now = await self._still_there(*f.then)
-            return f if now is not None else None, f"stale_target: {ref} moved or changed"
-        if number:
+            if f.then is None and check:  # only the grounding model can say where it is, and it takes seconds
+                f = await (self.resolver.find(f.label) if changes != then else self.resolver.at(f.label, (f.x, f.y)))
+                if f is not None:
+                    self.refs[ref] = f, changes
+                return f, f"stale_target: {ref} is not there any more"
+        else:
             table = self.seen.elements if self.seen is not None else None
-            el = table.get(int(number[1:])) if table is not None else None
+            el = table.shown(int(number[1:])) if table is not None else None
             if el is None:
                 return None, f"{number} is not in the list of this screen"
-            then = list(table.elements.values())
-            if self._ran_t is not None:
-                screen = self.s.ring.newest()
-                if (now := await self._still_there(el, then, LIST_WAIT_S)) is None:
-                    return None, f"stale_target: {number} moved or changed"
-                # Found again there: the older screenshot and list no longer count.
-                self.seen.frame, self.seen.now = screen, now
-            x, y = centre(el)
-            f = Found(x, y, describe(el), "list", 0.0, pressed(el, then, x, y), then=(el, then))
-        elif self.seen is None:
-            f = await self.resolver.find(desc)
-        elif self.seen.elements is None or self.seen.elements.truncated:
-            f = await self.resolver.find(desc, wait_s=MISS_WAIT_S)
-        else:  # not in the list, or the model had picked it there: a name that looks like it is something else
-            f = await self.resolver.ground(desc, list(self.seen.elements.elements.values()))
-        if f is not None:
-            self._ref(f)
-        return f, f"could not find {desc!r} on screen"
+            f = Found(*centre(el), describe(el), "list", 0.0, [], then=(el, list(table.elements.values())))
+        return await self._again(f) if check else f, f"stale_target: {ref or number} moved or changed"
 
-    async def _still_there(self, el: dict | None, then: list[dict], wait_s: float = 2.0) -> ElementTable | None:
-        """What the app lists now, when `el`, which it listed among `then`, is still there under the same name.
-        A pick for the first line of a step does without this check: its list was read with the screenshot,
-        and the executor compares the place with that screenshot."""
+    async def _again(self, f: Found) -> Found | None:
+        """What the app listed earlier, where it is now and with what lies on it now. None when it may be
+        something else, or when the app does not answer."""
+        el, then = f.then
         frame, now = self.s.ring.newest(), None
         if el is not None and frame is not None:
             try:
-                async with asyncio.timeout(wait_s):
+                async with asyncio.timeout(CHECK_WAIT_S):
                     now = await self.resolver.table(frame)
             except TimeoutError:
                 pass
-        if now is None or not unchanged(el, then, now.elements.values()):
+        listed = list(now.elements.values()) if now is not None else []
+        if not listed or (el := found_again(el, then, listed)) is None:
             log("a target changed since it was found: looking again")
             return None
-        return now
+        x, y = centre(el)
+        return replace(f, x=x, y=y, on=pressed(el, listed, x, y), then=(el, listed))
+
+    async def _place(self, line: str, check: bool = True) -> tuple[str, list[Found], str]:
+        """`line` with coordinates for its targets, what those are, and why one of them cannot be used."""
+        placed, used, at = "", [], 0
+        for m in refs(line):
+            f, why = await self._locate(m, check)
+            if f is None:
+                return line, used, why
+            used.append(f)
+            placed += f"{line[at : m.start()]}{f.x} {f.y}"
+            at = m.end()
+        return placed + line[at:], used, ""
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None, list[dict]]:
         """Replace @"target" / @tN / #N with coordinates. Returns (line, error, what a pointer line lands on)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
-        resolved = line
-        used: list[Found] = []
-        if verb in REF_VERBS and REF.search(resolved):
-            parts: list[str] = []
-            pos = 0
-            target_at = len(line) - len(line[m_verb.end() :].lstrip())
-            for m in REF.finditer(resolved):
-                if verb == "point" and m.start() != target_at:
-                    continue
-                parts.append(resolved[pos : m.start()])
-                f, why = await self._locate(m)
-                if f is None:
-                    return None, why, []
-                used.append(f)
-                parts.append(f"{f.x} {f.y}")
-                pos = m.end()
-            parts.append(resolved[pos:])
-            resolved = "".join(parts)
+        resolved, used = line, []
+        if verb in REF_VERBS:
+            resolved, used, why = await self._place(line)
+            if why:
+                return None, why, []
         frame = self.s.ring.newest()
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
             return None, f"bad line {line!r}: {p.reason}", []
         if p is None:
             return None, f"not a command: {line!r}", []
+        if p.verb == "hold" and p.args["key"] == "mouse":  # it is let go as each line ends
+            return None, f'{line!r} drags nothing here: write one line, drag #1 #2 or drag @"file" @"folder"', []
         landed = []
         if p.verb in POINTER:
             pts = (
@@ -747,25 +762,23 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
-            try:
-                for line in lines[:MAX_LINES]:
-                    self.s.ran = []
+            for i, line in enumerate(lines[:MAX_LINES], 1):
+                try:
                     resolved, err, landed = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved], landed, *([self.seen] if self.seen else []))
-                    status = out[-1] if out else "no result"
-                    done.append(status)
-                    self.last_act_t = self.s.clock.now()
-                    if act_failed(status):
-                        return {"ok": False, "done": done, "error": status}
-                    self._ran_t = self.last_act_t
-            except asyncio.CancelledError:
-                done += self.s.ran
-                if not done:
-                    raise  # nothing ran
-                if len(done) < len(lines) or act_failed(done[-1]):
+                except asyncio.CancelledError:
+                    if not done:
+                        raise  # nothing ran
                     return {"ok": False, "error": STOPPED, "done": done}
+                status = out[-1] if out else "no result"
+                done.append(status)
+                self.last_act_t = self.s.clock.now()
+                stopped = asyncio.current_task().cancelling()  # as this line ran: `out` says how far it got
+                if act_failed(status) or (stopped and i < len(lines)):
+                    return {"ok": False, "done": done, "error": STOPPED if stopped else status}
+                self._ran_t = self.last_act_t
         if len(lines) > MAX_LINES:
             return {"ok": False, "done": done, "error": not_run("act", lines[MAX_LINES:])}
         return {"ok": True, "done": done}
@@ -789,12 +802,9 @@ class LiveAgent:
         frame = self.s.ring.newest()
         ready: list[str] = []
         for line in lines[:MAX_LINES]:
-            line = line.strip()
-            while m := REF.search(line):
-                f, why = await self._locate(m)
-                if f is None:
-                    return {"ok": False, "error": why}
-                line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
+            line, _, why = await self._place(line.strip(), check=False)
+            if why:
+                return {"ok": False, "error": why}
             p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:
                 reason = p.reason if isinstance(p, Rejected) else "not a draw line"

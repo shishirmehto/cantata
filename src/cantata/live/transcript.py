@@ -45,12 +45,11 @@ from ..audio import app_names, local_speech
 from ..audio.local_speech import LocalTranscription
 from ..audio.stt import STT
 from ..audio.utterance import clean_transcript, is_stop
-from ..commands import VERBS, Command, coordinate_space, element_describe, parse_line
-from ..draw import DRAW_VERBS
+from ..commands import coordinate_space, element_describe
 from ..elements import ElementTable, names_at
 from ..providers.base import PlanLimit, Provider, ProviderError
 from ..types import Frame, Message, ToolSpec
-from .agent import REF, STOPPED
+from .agent import STOPPED, refs
 from .base import LiveEvent, Usage, log
 from .speech import RATE, Dropped, Segmenter, Started, Utterance
 from .voiceprint import VoiceGate
@@ -503,7 +502,7 @@ TEXT_TOOLS = """You cannot call functions here. Write each tool call as one line
 {lines}
 done                              (always the last line: the request is finished once the lines above it ran)
 
-Cantata runs each line, in order, as soon as you have written it. It stops at the first that fails, or when the user says more while it works. Unless you wrote done, or only say lines, you then get the results and a new screenshot and write the next lines. "Said while you worked" is the user speaking after the line above it: it is part of the request, so do it before you write done. Write nothing else: no explanations and no code fences."""
+Cantata runs each line, in order, as soon as you have written it. It stops at the first that fails, or when the user says more while it works. Unless you wrote done, or only say lines, you then get the results and a new screenshot and write the next lines. "Said while you worked" is the user speaking after the line above it: it is part of the request, so do it before you write done. Cantata ignores every line that does not start with one of these words and its colon: it does not run, and the user does not see it. So write no explanations and no code fences, and put an answer in a say line."""
 NEXT = "Write the next lines, or done."
 NO_LINES = "Your last reply had no line in one of the forms, so nothing ran. Write the next lines, or done."
 LEFT_OUT = (
@@ -517,6 +516,7 @@ TASK_OPS = {"delegate", "add", "status", "stop"}
 NO_ANSWER = {"ok": False, "error": "no answer yet, it may have run"}  # what the record says until one comes
 HISTORY_ENTRIES = 6
 HISTORY_CHARS = 1500
+STOPPED_CHARS = 4000  # of the calls of a request that Stop ended
 STEP_LINES = 20  # this request's calls and results shown to the model
 RESULT_CHARS = 600  # of each result shown to the model: enough for an error naming lines that did not run
 _BULLET = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
@@ -527,18 +527,10 @@ Call = tuple[str, dict[str, Any]]  # (tool, its arguments)
 
 
 def read_call(line: str, tools: set[str]) -> Call | None:
-    """The tool call one line of a reply asks for, or None when it is in no form or for a tool not offered.
-
-    A command line without its "act:" ("click #4", "click: #4") counts as one."""
+    """The tool call one line of a reply asks for, or None when it does not start with the name of a tool offered
+    and a colon. "Press cmd+w" is an answer to the user, not a command."""
     m = _CALL.match(line)
     kind, arg = (m.group(1).lower(), m.group(2).strip()) if m else ("", "")
-    if kind not in tools:
-        written = f"{kind} {arg}" if kind in VERBS else line
-        command = parse_line(REF.sub("1 1", written))
-        if not isinstance(command, Command):
-            return None
-        kind = command.verb if command.verb in ("say", "task") else "draw" if command.verb in DRAW_VERBS else "act"
-        arg = command.args["text"] if kind == "say" else written.removeprefix("task ")
     if kind not in tools or not arg:
         return None
     if kind in ("act", "draw"):
@@ -633,12 +625,17 @@ def call_text(kind: str, args: dict) -> str:
 
 def by_name(call: str, elements: ElementTable | None) -> str:
     """A call with the name of each element beside its number: the next screen numbers them anew."""
-
-    def named(m: re.Match) -> str:
-        el = elements.get(int(m.group(4)[1:])) if elements is not None and m.group(4) else None
-        return f"{m.group(0)} ({element_describe(names_at(0, 0, el))})" if el else m.group(0)
-
-    return REF.sub(named, call)
+    lines = []
+    for line in call.split("\n"):
+        tool, colon, command = line.partition(": ")
+        named, at = "", 0
+        for m in refs(command) if tool in ("act", "draw") else ():
+            el = elements.shown(int(m.group(4)[1:])) if elements is not None and m.group(4) else None
+            if el:
+                named += f"{command[at : m.end()]} ({element_describe(names_at(0, 0, el))})"
+                at = m.end()
+        lines.append(f"{tool}{colon}{named}{command[at:]}")
+    return "\n".join(lines)
 
 
 def quoted(text: str) -> str:
@@ -649,6 +646,12 @@ def quoted(text: str) -> str:
 def status_lines(notes: Sequence[str]) -> list[str]:
     """Message lines that show the model Cantata's notes, apart from what the user said."""
     return ["", STATUS, *(f"- {quoted(note)}" for note in notes)] if notes else []
+
+
+def short(text: str, chars: int = 240) -> str:
+    """`text` with its middle left out when it is longer: what it is stays at the start, how it went at the end."""
+    half = (chars - 3) // 2
+    return text if len(text) <= chars else f"{text[:half]}...{text[-half:]}"
 
 
 def result_text(result: dict) -> str:
@@ -667,6 +670,20 @@ class Step:
 
     def __str__(self) -> str:
         return f"{self.call} -> {result_text(self.result or NO_ANSWER)}"
+
+
+def all_that_ran(steps: list[Step]) -> str:
+    """Every call of a request that Stop ended, so that the model does none of it again."""
+    out, left = [], 0
+    for step in steps:
+        result = step.result or NO_ANSWER
+        if done := result.get("done"):
+            result = {**result, "done": [short(str(line)) for line in done]}
+        out.append(f"{short(step.call)} -> {json.dumps(result, default=str)}")
+    while len(out) > 1 and sum(map(len, out)) > STOPPED_CHARS:
+        out.pop(0)
+        left += 1
+    return "; ".join([f"calls left out before these: {left}"] * bool(left) + out)
 
 
 class ProviderTurns:
@@ -703,10 +720,9 @@ class ProviderTurns:
     def history(self) -> list[tuple[str, str]]:
         """(request, outcome) of earlier requests, oldest first."""
         entries = []
-        for request, outcome, steps in self._past:
-            # What ran before a Stop is what the model must not do again, so those steps are not cut as short.
-            chars = RESULT_CHARS if outcome.startswith(STOPPED) else 120
-            last = "; ".join(str(step)[:chars] for step in steps[-3:])
+        for i, (request, outcome, steps) in enumerate(self._past, 1):
+            stopped = outcome.startswith(STOPPED) and i == len(self._past)
+            last = all_that_ran(steps) if stopped else "; ".join(str(step)[:120] for step in steps[-3:])
             entries.append((request, f"{outcome}: {last}" if last else outcome))
         while len(entries) > 1 and sum(len(q) + len(a) for q, a in entries) > HISTORY_CHARS:
             entries.pop(0)
@@ -796,7 +812,7 @@ class ProviderTurns:
                 if timing is not None and (timing.input_tokens or timing.output_tokens):
                     usage = Usage(in_text=timing.input_tokens or 0, out_text=timing.output_tokens or 0)
                     yield LiveEvent("usage", usage=usage)
-                if not calls and not reply.done:
+                if not calls and (not reply.done or (reply.ignored and not steps)):
                     closing = NO_LINES
                 elif heard:
                     budget = max(budget, step + 1)  # what the user said, or Cantata noted, gets a step
