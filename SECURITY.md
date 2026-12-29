@@ -20,6 +20,8 @@ Please report privately to the maintainers (open a private security advisory on 
 
 - Screenshots of your screen are sent to the model provider you choose, and to the decision provider for risk and verification checks. Use a local server (`ollama:`, `lmstudio:`) if that is not acceptable.
 - `runs/*.jsonl` contains the prompts, typed text and model output. Keep it private.
+- **Only my voice is a convenience, not security.** With it, Live ignores speech that does not sound like you. A recording of you can pass, and so can a similar voice. When someone talks into your request, or goes on within 0.7 seconds of it, Live ignores the whole request. It usually misses this when they say a second or less, which is enough for a few words, and sometimes when they say more from further away. Do not count on it to keep anyone out. The same actions ask first, whoever speaks, and a spoken "stop" works for everyone. It covers only the Live models that get your speech as text. The others hear everyone.
+- `~/.cantata/voiceprint.json` holds your voiceprint, which is 192 numbers made from your voice. Only your user account can read it, and Cantata never sends it. Delete it in Settings > Voice, or with `cantata voiceprint delete`. The recording is never written to disk.
 - Exclude apps from capture with `--exclude-app <bundle id>` (for example a password manager).
 - Grant Screen Recording, Accessibility and Input Monitoring only to the terminal you run it from.
 
@@ -30,7 +32,7 @@ Please report privately to the maintainers (open a private security advisory on 
 - **Your input.** Cantata can move the mouse, click and type.
 - **What Cantata sees and hears.** Screen frames, your voice, and the text of the app in use.
 - **Your keys and sign-ins.** The app keeps API keys in your login Keychain, never in a file. The command line reads them from your environment. The `claude` and `codex` CLIs keep their own sign-in, which Cantata never reads.
-- **Files on your Mac.** `runs/*.jsonl`, and the memory and app notes in `~/.cantata/`.
+- **Files on your Mac.** `runs/*.jsonl`, and the memory, app notes and voiceprint in `~/.cantata/`.
 - **The app itself.** The next version of Cantata has the same powers as this one.
 
 ### Who is trusted
