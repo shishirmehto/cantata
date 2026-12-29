@@ -124,4 +124,35 @@ import Testing
         #expect(s.shownConsent.contains("OpenAI") && s.shownConsent.contains(Disclosure.liveVoice("OpenAI")))
         #expect(brain.sessions == 1 && brain.liveStarts == ["claude-code-live:sonnet"])
     }
+
+    /// The model field saves each keystroke. Leaving it without Return must
+    /// apply the new model too, once, or Settings names a model that is not running.
+    @Test func leavingTheModelFieldAppliesATypedModelOnce() async throws {
+        let s = try state(provider: "Claude Code", model: "sonnet")
+        s.modelFieldLeft()
+        #expect(s.status == .off && !s.needsDisclosure)  // nothing connected yet: nothing to apply
+        let brain = try await FakeBrain()
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+
+        s.model = "opus"
+        s.modelFieldLeft()
+        s.modelFieldLeft()
+        await eventually { s.liveDetail?.contains("fps") == true }
+        #expect(brain.liveStarts == ["claude-code-live:sonnet", "claude-code-live:opus"])
+        #expect(brain.sessions == 2)
+    }
+
+    /// No brain after a change: Live is off, not "Starting" with an open microphone.
+    @Test func liveTurnsOffWhenNoBrainComesBack() async throws {
+        let s = try state(provider: "Claude Code", model: "sonnet")
+        let brain = try await FakeBrain()
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        s.brainURL = "not a url"
+        s.model = "opus"
+        s.brainSettingsChanged()
+        #expect(!s.live)
+        #expect(s.liveDetail == nil)
+    }
 }
