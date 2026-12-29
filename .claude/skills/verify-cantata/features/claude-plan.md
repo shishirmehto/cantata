@@ -12,7 +12,7 @@ The user picks Claude Code as the model. Cantata plans, and runs Live, through t
 ## How to get to it (user POV)
 
 - Planner: Settings > Models > Claude Code.
-- Live: `app/build/cantata-client connect --live --live-provider claude-code-live:<model>`.
+- Live: the same, then the **Live** switch in the popover. Live runs the model picked there. Headless: `app/build/cantata-client connect --live --live-provider claude-code-live:<model>`.
 
 ## Driving it with verify.sh
 

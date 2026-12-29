@@ -23,6 +23,7 @@ You talk, and Cantata does it on your Mac. It sees the screen, hears you, and st
 | Confirmations | On |
 | What the model sees | The whole screen. Private mode sends one app. |
 | Live mode | Off |
+| Live model | The model you pick, when it can run Live. Otherwise `gemini-4-live`. |
 | Spoken replies | Off |
 | Daily update check | Off |
 | Planning on a Claude plan (`claude-code:`) | Off, until you pick it |

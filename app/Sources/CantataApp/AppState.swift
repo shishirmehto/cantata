@@ -298,7 +298,11 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
-    @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Live follows the provider and model above (LiveModel): every use of it
+    /// here (start, consent, keys, Settings) reads this one answer.
+    var liveModel: LiveModel { .picked(provider: provider, model: model, saved: savedLiveProvider) }
+    var liveProvider: String { liveModel.spec }
+    private let savedLiveProvider: String?
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -370,7 +374,7 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
-        liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        savedLiveProvider = d.string(forKey: "liveProvider")
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -448,14 +452,14 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveProvider : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
     }
 
     /// Consent needed: the recipients, plus the voice for Live (`Disclosure.liveVoice`).
     func consentItems(includeLive: Bool) -> [String] {
         Disclosure.consentItems(recipients: recipients(includeLive: includeLive),
-                                liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil)
+                                liveProvider: includeLive ? liveProvider : nil)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -535,7 +539,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: liveProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -561,18 +565,11 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
-        let attempt = UUID()
-        connectionAttempt = attempt
-        session?.close()
-        session = nil
-        overlay.model.forgetBrain()
-        brainReportsVoiceLocal = nil  // the next brain says for itself
-        brainRefusesLive = nil
+        endSession()
+        let attempt = connectionAttempt
         // Nothing is captured or sent before the user accepted the disclosure.
-        guard disclosureAccepted else {
+        guard consented(live: live || wantsLive) else {
             status = .off
-            needsDisclosure = true
-            showDisclosure()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
@@ -611,14 +608,70 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The one consent check, for the provider and model picked at this moment.
+    /// A session opens and Live starts only through it, because the choice can
+    /// change while a brain starts or answers. When someone not accepted would
+    /// receive data, Live goes off and the disclosure is shown (accepting turns
+    /// Live on), and the session ends unless only the Live model's company is new.
+    private func consented(live wanted: Bool) -> Bool {
+        if consent.covers(consentItems(includeLive: wanted)) { return true }
+        if live || wanted {
+            endLive(notify: false)
+            wantsLive = true
+        }
+        if session != nil, !consent.covers(consentItems(includeLive: false)) {
+            endSession()
+            status = .off
+        }
+        needsDisclosure = true
+        showDisclosure()
+        return false
+    }
+
+    /// The only way Live starts in a session.
+    private func startLive(in s: ClientSession) {
+        guard consented(live: true) else { return }
+        s.startLive(provider: liveProvider)
+    }
+
+    /// Ends the session at once, or the attempt to open one, so nothing more
+    /// goes to its model. The next one uses the settings as they are now; Live
+    /// stays on and starts again in it.
+    private func endSession() {
+        connectionAttempt = UUID()
+        brainNote = nil
+        appliedSpec = providerSpec
+        session?.close()
+        session = nil
+        overlay.model.forgetBrain()
+        brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainRefusesLive = nil
+        if live { liveDetail = "Starting" }
+    }
+
+    /// The planner spec in use since the last connect(), nil before the first.
+    private var appliedSpec: String?
+
+    /// The user left the model field without pressing Return: a new model
+    /// applies now, so what runs is what the field shows.
+    func modelFieldLeft() {
+        guard let appliedSpec, appliedSpec != providerSpec else { return }
+        applyBrainSettings()
+    }
+
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
+        // While connecting there may be no session and no process yet: the
+        // attempt under way still has the old settings, so it starts over.
+        let open = session != nil || status == .connecting
+        switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: open) {
         case .nothing:
             return
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
+            endSession()  // before the brain exits: a lost connection would turn Live off
+            status = .connecting
             DispatchQueue.global().async { [self] in
                 brain.stop()
                 DispatchQueue.main.async { self.connect() }
@@ -646,7 +699,9 @@ final class AppState: ObservableObject {
         applyBrainSettings()
     }
 
+    /// There is no brain: drop what waited for it, and turn Live off.
     func failPending(_ why: String) {
+        if live { endLive(notify: false) }
         pendingText.removeAll()
         if demo == .running {
             demo = .failed(why)
@@ -655,6 +710,10 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
+        guard consented(live: live || wantsLive) else {  // asked again: starting the brain takes seconds
+            status = .off
+            return
+        }
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
@@ -686,6 +745,7 @@ final class AppState: ObservableObject {
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            guard self.consented(live: false) else { return }  // before memory and queued requests go out
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
@@ -697,7 +757,7 @@ final class AppState: ObservableObject {
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.liveRefused {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                self.startLive(in: s)
             } else if self.live {
                 self.endLive(notify: false)
                 self.overlay.model.showError("Voice stays on this Mac: Live is off")
@@ -709,7 +769,6 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.overlay.model.forgetBrain()
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -832,14 +891,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Voice stays on this Mac: Live is off")
             return
         }
-        // The Live model's company must be in what the user accepted; if it
-        // is new, ask first (accepting turns Live on). No audio or frame before.
-        guard consent.covers(consentItems(includeLive: true)) else {
-            wantsLive = true
-            needsDisclosure = true
-            showDisclosure()
-            return
-        }
+        guard consented(live: true) else { return }  // no audio or frame before
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
@@ -855,8 +907,8 @@ final class AppState: ObservableObject {
         live = true
         liveDetail = "Starting"
         overlay.model.microphoneOpen = true
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+        if let session, status == .connected { startLive(in: session) } else if status != .connecting { connect() }
     }
 
     func endLive(notify: Bool) {

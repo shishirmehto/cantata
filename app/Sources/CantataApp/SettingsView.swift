@@ -2,6 +2,25 @@ import CantataClient
 import CantataCore
 import SwiftUI
 
+/// For the model name field (Settings and onboarding), which saves each
+/// keystroke: the model applies on Return, or when the user leaves the field or
+/// its window. Closing the window or opening the popover does not end the focus.
+struct AppliesModel: ViewModifier {
+    let state: AppState
+    @FocusState private var editing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onSubmit { state.applyBrainSettings() }
+            .focused($editing)
+            .onChange(of: editing) { _, now in if !now { state.modelFieldLeft() } }
+            .onDisappear { state.modelFieldLeft() }  // another Settings pane, or the next onboarding step
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+                state.modelFieldLeft()
+            }
+    }
+}
+
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
@@ -179,7 +198,7 @@ struct SettingsView: View {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                        .modifier(AppliesModel(state: state))
                 }
             }
             ChatGPTPlanRow(state: state)
@@ -207,6 +226,9 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            Section(header: FormHeader("Live")) {
+                Text(state.liveModel.line).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
