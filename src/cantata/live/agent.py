@@ -30,6 +30,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..elements import ElementTable, centre, pressed, unchanged
 from ..types import Frame, ToolSpec
+from .asked import Asked
 from .base import LiveBackend, LiveEvent, Usage, log
 from .resolve import Found, Resolver, describe
 
@@ -177,6 +178,7 @@ class Seen:
 
     frame: Frame
     elements: ElementTable | None  # the numbered list the model got with it
+    now: ElementTable | None = None  # what the app listed when a later pick was found again
     # Session.live_act: the brain that ran the step's lines so far, so it knows which field one of them clicked,
     # and the mode and command it was at then.
     brain: Any = None
@@ -327,6 +329,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.asked = Asked()  # what the user asked for, for the safety gate
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -480,6 +483,10 @@ class LiveAgent:
         elif ev.kind == "stop":  # the user said it; finished even when Live is turned off meanwhile
             await asyncio.shield(self._keep(s.stop()))
         elif ev.kind == "transcript_in":
+            if ev.name == "audio":
+                self.asked.hear("\n", known=False)
+            else:  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
+                self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
@@ -496,12 +503,15 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.asked.hear("\n", known=getattr(self.backend, "words_first", False))
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             self.seen = None
+            if not ev.active:
+                self.asked.turn_ended()
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -597,7 +607,7 @@ class LiveAgent:
                 elements = await self.resolver.table(frame) if self.resolver is not None else None
         except Exception as exc:
             log(f"reading the elements on screen failed: {type(exc).__name__}")
-        self.seen = Seen(frame, elements)
+        self.seen = Seen(frame, elements, elements)
         return {"ok": True, "elements": elements}
 
     def _answer(self, ev: LiveEvent, result: dict) -> asyncio.Task:
@@ -646,7 +656,8 @@ class LiveAgent:
                 return None, f"unknown ref {ref}"
             if f.then is None:  # a grounding model found it, so there is nothing to compare: look again
                 return await self.resolver.find(f.label), f"stale_target: {ref} is not there any more"
-            return f if await self._still_there(*f.then) else None, f"stale_target: {ref} moved or changed"
+            now = await self._still_there(*f.then)
+            return f if now is not None else None, f"stale_target: {ref} moved or changed"
         if number:
             table = self.seen.elements if self.seen is not None else None
             el = table.get(int(number[1:])) if table is not None else None
@@ -655,9 +666,10 @@ class LiveAgent:
             then = list(table.elements.values())
             if self._ran_t is not None:
                 screen = self.s.ring.newest()
-                if not await self._still_there(el, then, LIST_WAIT_S):
+                if (now := await self._still_there(el, then, LIST_WAIT_S)) is None:
                     return None, f"stale_target: {number} moved or changed"
-                self.seen.frame = screen  # found again there: the pixels of the older screenshot no longer count
+                # Found again there: the older screenshot and list no longer count.
+                self.seen.frame, self.seen.now = screen, now
             x, y = centre(el)
             f = Found(x, y, describe(el), "list", 0.0, pressed(el, then, x, y), then=(el, then))
         elif self.seen is None:
@@ -670,8 +682,8 @@ class LiveAgent:
             self._ref(f)
         return f, f"could not find {desc!r} on screen"
 
-    async def _still_there(self, el: dict | None, then: list[dict], wait_s: float = 2.0) -> bool:
-        """Is `el`, which the app listed among `then`, still there under the same name? No answer counts as no.
+    async def _still_there(self, el: dict | None, then: list[dict], wait_s: float = 2.0) -> ElementTable | None:
+        """What the app lists now, when `el`, which it listed among `then`, is still there under the same name.
         A pick for the first line of a step does without this check: its list was read with the screenshot,
         and the executor compares the place with that screenshot."""
         frame, now = self.s.ring.newest(), None
@@ -681,10 +693,10 @@ class LiveAgent:
                     now = await self.resolver.table(frame)
             except TimeoutError:
                 pass
-        same = now is not None and unchanged(el, then, now.elements.values())
-        if not same:
+        if now is None or not unchanged(el, then, now.elements.values()):
             log("a target changed since it was found: looking again")
-        return same
+            return None
+        return now
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None, list[dict]]:
         """Replace @"target" / @tN / #N with coordinates. Returns (line, error, what a pointer line lands on)."""
@@ -763,6 +775,8 @@ class LiveAgent:
         A transcript backend asks this before it calls its model."""
         async with self.act_lock:
             result = await self.s.live_instant(text)
+        if result is not None:
+            self.asked.turn_ended()  # no model turn follows
         return {"ok": True, "matched": False} if result is None else result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:

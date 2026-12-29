@@ -133,6 +133,7 @@ class TranscriptLiveBackend:
 
     audio_rate = 24_000
     prefers_crops = False
+    words_first = True
     max_fps = 4.0  # send_frame only keeps the newest frame, so a turn starts on a fresh screen
 
     def __init__(self, turns: TextTurns, stt: STT, *, silence_ms: int = MIN_SILENCE_MS):

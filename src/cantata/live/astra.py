@@ -194,7 +194,8 @@ class AstraLiveBackend:
             route = f"held behind {len(self.waiting)} waiting until turn {self._turns} can take it"
         log(f"utterance {seconds:.1f} s, voiced {ev.voiced_s:.1f} s, {floor} -> {route}")
         where = "sent to Astra" if not self.running else "added to what Astra is doing"
-        await self.q.put(LiveEvent("transcript_in", text=f"(your voice, {seconds:.1f} s, {where})", final=True))
+        text = f"(your voice, {seconds:.1f} s, {where})"
+        await self.q.put(LiveEvent("transcript_in", name="audio", text=text, final=True))
         self.waiting.append(pcm16)
         self._cap()
         self._wake.set()

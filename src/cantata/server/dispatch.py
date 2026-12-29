@@ -9,11 +9,15 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import Brain
+from ..brain.loop import Brain, moves_focus
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
-from ..elements import ElementTable, _clean_text
-from ..safety.gate import MODIFIER_KEYS, SafetyGate
+from ..elements import ElementTable, _clean_text, covers
+from ..live.asked import as_reported, is_search, returns, why
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, is_focus_key, presses_focus
+
+
+PASSIVE = {"AXRow", "AXCell", "AXStaticText", "AXImage"}  # take no keyboard focus from a field they hold or lie in
 
 
 def target(cmd, frame):
@@ -104,6 +108,8 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.live_reason = None  # Live: async (cmd) -> why a line that no rule here stops asks, or ""
+        self.said_yes = False  # the user confirmed the last line
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -150,6 +156,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
+        if v.action == "allow" and self.confirmations and self.live_reason and (reason := await self.live_reason(cmd)):
+            v = Verdict("confirm", reason, v.risk, v.decision_ms, v.backend)
         v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(
@@ -159,7 +167,10 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        asks = v.action == "confirm"
+        v = await super().finalize(cmd, v)
+        self.said_yes = asks and v.action != "deny"
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -449,19 +460,55 @@ class SessionBrain(Brain):
         return result
 
     landed: list[dict] = []  # see `raw`
+    seen = None  # see `raw`
+    field: dict | None = None  # where the last line types or presses, when an earlier one clicked it
 
     def _plan(self, cmd):
         """A Live line can land on several things at one point: each is a target of its own for the gate."""
+        self.field = self._focus
         plan = super()._plan(cmd)
+        if self.gate.live_reason and not self._stays(cmd, plan["held"]):
+            self._focus = None  # a Return after this waits for the app's report
         hit = {(e["x"], e["y"]) for e in self.landed if any(e is t for t in plan["targets"])}
         there = [e for e in self.landed if (e["x"], e["y"]) in hit]
         return {**plan, "targets": there + [t for t in plan["targets"] if not any(t is e for e in there)]}
 
-    async def raw(self, lines, landed=(), frame=None):
+    def _stays(self, cmd, held):
+        """Whether keyboard focus is sure to be in the planned field after this Live line: after a click on a
+        field with no other control or field at that point, and plain typing in it."""
+        if held or returns(cmd):
+            return False
+        if cmd.verb not in ("click", "double"):
+            return cmd.verb == "type" or is_focus_key(cmd) or not moves_focus(cmd)
+        listed = self.seen.now.elements.values() if self.seen and self.seen.now else ()
+        there = [e for e in listed if covers(e, cmd.args["x"], cmd.args["y"]) and e["role"] not in PASSIVE]
+        return len(there) == 1 and cmd.args.get("button", "left") == "left"
+
+    async def _live_reason(self, cmd, asked):
+        """Why a Live line that commits asks (live/asked.py), or "". It goes by the focus the app reports and, as
+        `_focused` does, by the field an earlier line clicked: a report comes over a second after the click."""
+        if not presses_focus(cmd):
+            return ""
+        focused = [f for f in (self.client_focus(), self.field and as_reported(self.field)) if f]
+        if not focused:
+            return UNKNOWN_FOCUS
+        s, listed = self.executor.s, None
+        for focus in focused:
+            if not (reason := why(cmd, focus, asked)):
+                continue
+            if listed is None:
+                listed = (await s.ax_query() if "ax.query" in s.capabilities else None) or ()
+            if not is_search(focus, listed):
+                return reason
+        return ""
+
+    async def raw(self, lines, landed=(), seen=None, asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
-        when the caller knows: the gate judges a click by its name, as it does for the planner. `frame`: the
-        one a Live model chose its targets on, else the newest."""
-        frame = frame or self.ring.newest()
+        when the caller knows: the gate judges a click by its name, as it does for the planner. `seen`: the
+        screen a Live model chose its targets on (live/agent.py Seen), else the newest frame. `asked`: Live only,
+        what the user asked for: a line that commits is judged by it too."""
+        self.seen = seen
+        frame = seen.frame if seen else self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
@@ -475,12 +522,17 @@ class SessionBrain(Brain):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         s, earlier, self.executor.cut_off = self.executor.s, len(self.confirmed), ""
+        if asked is not None:
+            self.gate.live_reason = lambda cmd: self._live_reason(cmd, asked)
         try:
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
-                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                failed = self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft")
+                if asked is not None and cmd.verb in MUTATING:
+                    asked.line(cmd, not failed, self.gate.said_yes)
+                if failed:
                     break
         finally:
             s.ran = [*self.confirmed[earlier:], *filter(None, [self.executor.cut_off])]

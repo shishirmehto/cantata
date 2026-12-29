@@ -34,6 +34,7 @@ from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
+from ..live.asked import Asked
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
@@ -1073,7 +1074,8 @@ class Session:
 
     async def live_act(self, lines, landed=(), seen=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
-        lists where the lines act (elements.pressed), so the gate can judge a click by its name.
+        lists where the lines act (elements.pressed), so the gate can judge a click by its name. It judges
+        a line that commits by what the user asked for as well (live/asked.py).
 
         `seen` (live/agent.py Seen): the screen the model wrote the lines from. The lines of one screen
         run in one brain, which then knows the field one of them clicked. A brain is built for one mode
@@ -1095,13 +1097,14 @@ class Session:
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:
+                asked = self.live.asked if self.live is not None else Asked()
                 if seen is None:
-                    return await self.brain().raw(lines, landed)
+                    return await self.brain().raw(lines, landed, asked=asked)
                 b, mode = seen.brain, self.mode
                 if b is None or seen.ran_at != (mode, self.serial) or b.interrupted.is_set() or b.killswitch.stopped:
                     b = seen.brain = self.brain()
                 try:
-                    return await b.raw(lines, landed, seen.frame)
+                    return await b.raw(lines, landed, seen, asked)
                 finally:
                     seen.ran_at = (mode, self.serial)  # the mode the brain was built for
             finally:
