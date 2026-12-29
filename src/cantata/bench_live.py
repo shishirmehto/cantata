@@ -89,9 +89,9 @@ class RunResult:
 
 
 # ------------------------------------------------------------------ audio
-def make_wav(text: str, out: Path) -> Path:
+def make_wav(text: str, out: Path, voice: str | None = None) -> Path:
     aiff = out.with_suffix(".aiff")
-    subprocess.run(["say", "-o", str(aiff), text], check=True)
+    subprocess.run(["say", *(["-v", voice] if voice else []), "-o", str(aiff), text], check=True)
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@24000", "-c", "1", str(aiff), str(out)], check=True)
     aiff.unlink(missing_ok=True)
     return out
