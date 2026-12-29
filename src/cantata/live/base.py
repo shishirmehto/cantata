@@ -62,7 +62,8 @@ class LiveEvent:
           interrupted | activity | turn_complete | usage | error | closed |
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model) |
-          stop (a transcript backend heard the user say only "stop"; never from a model)
+          stop (a transcript backend heard the user say only "stop"; never from a model) |
+          turn_start (a transcript backend gives its model `text`, which the user may have said during the last turn)
 
     activity: name "ignored" when Only my voice is on and what was said did not sound like the enrolled voice.
 

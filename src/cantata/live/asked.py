@@ -15,7 +15,7 @@ from ..brain.loop import TEXT_ROLES
 from ..commands import Command, element_describe, element_name
 from ..decide.local import readings, risky
 from ..elements import names_at
-from ..safety.gate import TEXT_VERBS, has_line_break
+from ..safety.gate import CHORD_MODIFIERS, TEXT_VERBS, has_line_break
 
 # What fields for messages and for searches are called, in the languages of the gate's risk words (decide/local.py).
 MESSAGE = re.compile(
@@ -23,49 +23,69 @@ MESSAGE = re.compile(
     r"संदेश|मैसेज|टिप्पणी|चैट|消息|訊息|短信|簡訊|私信|留言|评论|評論|聊天|メッセージ|コメント|チャット|메시지|댓글|채팅"
 )
 SEARCH = re.compile(
-    r"\bsearch|\bbusca|\bbusqueda|\bpesquis|\b(?:re)?cherch|\bsuche|durchsuch|\bпоиск|\bискать|بحث|खोज|搜索|搜尋|検索|검색"
+    r"\bsearch|\bbusca|\bbusqueda|\bpesquis|\b(?:re)?cherch|\bsuch(?:e|leiste)|durchsuch|\bпоиск|\bискать|بحث|खोज|"
+    r"搜索|搜尋|検索|검색"
 )
+VERB_LAST = re.compile("[ऀ-ॿぁ-ヿ가-힣]|nachrichten durchsuchen")  # from a message word on: its language, or the name
+QUESTION = re.compile("[?？؟]")
 OWN_NAMES = ("title", "label", "placeholder")
 
 
 @dataclass
 class Asked:
-    """What the user asked for. A request is everything said until a model turn that ran a line ends."""
+    """What the user asked for. A request is everything said until a model turn ends. It goes on when that turn ran no
+    line and left it open: the model asked back, or was cut short."""
 
     said: str = ""  # the request in full, after what was left of the one directly before it
-    left: str = ""  # what the user said since confirming a line that commits: the yes completes what came before it
+    left: str = ""  # what the user said since a yes to a key that commits: the yes completes what came before it
     acted: bool = False  # a line ran for it
-    ended: bool = False  # its turn ended too: the next words are a new request
+    ended: bool = False  # its turn ended, and the user said nothing since
+    open: bool = False  # the model's last words to the user were a question, or it was cut short
     known: bool = False  # the words of what was said last are here
 
     def hear(self, words: str, known: bool = True) -> None:
-        if self.ended:
-            self.said, self.left, self.acted, self.ended = self.left + "\n", "", False, False
+        """What the user said, or a sound with no words."""
+        if self.ended and words.strip():
+            if self.acted or not self.open:
+                self.said, self.left, self.acted = self.left + "\n", "", False
+            self.ended = False
         self.said += words
         self.left += words
         self.known = known
 
-    def line(self, cmd: Command, ran: bool, confirmed: bool) -> None:
+    def told(self, words: str) -> None:
+        """What the model said to the user."""
+        if words.strip():
+            self.open = bool(QUESTION.search(words))
+
+    def line(self, ran: bool, committed: bool) -> None:
+        """A line `ran`. `committed`: the user said yes to it, and it is a key that commits."""
         self.acted = self.acted or ran
         if not ran:
             self.left = self.said  # refused or failed: the next request may still be about it
-        elif confirmed and (cmd.verb not in TEXT_VERBS or has_line_break(cmd.args["text"])):
-            self.left = ""  # a confirmed click on Send finishes a send as Return does
+        elif committed and self.known:
+            self.left = ""
 
-    def turn_ended(self) -> None:
-        self.ended = self.acted
+
+def commits(keys: set[str], focus: dict | None) -> bool:
+    """Whether `keys` commit: Return anywhere, and Space on a control. Cmd+Space opens Spotlight."""
+    if "return" in keys:
+        return True
+    return "space" in keys and not keys & CHORD_MODIFIERS and focus is not None and focus["role"] not in TEXT_ROLES
 
 
 def why(cmd: Command, focus: dict, asked: Asked) -> str:
     """Why `cmd`, which types or presses Return or Space, asks before it reaches `focus`, or ""."""
     if cmd.verb in TEXT_VERBS:
-        returns = has_line_break(cmd.args["text"])
+        keys = {"return" if has_line_break(cmd.args["text"]) else "space"}
     else:
-        returns = "return" in cmd.args.get("keys", ()) or cmd.args.get("key") == "return"
-    if not returns and focus["role"] in TEXT_ROLES:
-        return ""  # a space in a text field
+        keys = set(cmd.args.get("keys") or [cmd.args["key"]])
+    if not commits(keys, focus):
+        return ""
     what = element_describe(focus)
-    if returns and ("Secure" in focus["role"] or any(MESSAGE.search(r) for r in readings(element_name(focus)))):
+    if "return" in keys and (
+        "Secure" in focus["role"] or any(MESSAGE.search(r) for r in readings(element_name(focus)))
+    ):
         return f"target is {what}"
     if risky(asked.said):
         return f"target is {what}, to send, delete, pay or sign in"
@@ -84,6 +104,11 @@ def is_search(focus: dict, elements: Iterable[dict]) -> bool:
 
 
 def _says_search(name: str) -> bool:
-    """`Search messages`, but not `Message #search`: the first word says what the field is for."""
-    found = [(SEARCH.search(r), MESSAGE.search(r)) for r in readings(name)]
-    return any(s for s, _ in found) and not any(m and (not s or m.start() < s.start()) for s, m in found)
+    """`Search messages`, but not `Message #search`: what comes first says what the field is for, and what comes last
+    where the verb does (`メッセージを検索`, but not `#search へのメッセージ`)."""
+    found = [(r, SEARCH.search(r), MESSAGE.search(r)) for r in readings(name)]
+    return any(s for _, s, _ in found) and all(
+        s and (m.start() < s.start() if VERB_LAST.match(r, m.start()) else not r[: s.start()].strip())
+        for r, s, m in found
+        if m
+    )

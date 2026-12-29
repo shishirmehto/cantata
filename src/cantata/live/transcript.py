@@ -391,6 +391,8 @@ class TranscriptLiveBackend:
         self._ran = []
         self._turns += 1
         self._no_turn.clear()
+        if said:
+            self.q.put_nowait(LiveEvent("turn_start", text=said))
         self._turn = asyncio.get_running_loop().create_task(self._run_turn(self._turns, said, notes, speech_end_t))
 
     async def _run_turn(self, n: int, said: str, notes: list[str], speech_end_t: float | None) -> None:

@@ -12,7 +12,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import ElementTable, _clean_text
-from ..live.asked import is_search, why
+from ..live.asked import commits, is_search, why
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, presses_focus
 
 
@@ -480,11 +480,14 @@ class SessionBrain(Brain):
         try:
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
+                focus = self.client_focus()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
                 failed = self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft")
                 if asked is not None and cmd.verb in MUTATING:
-                    asked.line(cmd, not failed, self.gate.said_yes)
+                    keys = self.gate.keys_down(cmd)
+                    sends = commits(keys, focus) or any(c <= keys for c in self.gate.send_combos)
+                    asked.line(not failed, self.gate.said_yes and sends)
                 if failed:
                     break
         finally:

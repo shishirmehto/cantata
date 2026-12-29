@@ -436,8 +436,11 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+        elif ev.kind == "turn_start":  # the words may have come during the last turn: the request starts here
+            self.asked.hear(f"\n{ev.text}\n")
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
+            self.asked.told(self.agent_text)
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak:
@@ -453,10 +456,11 @@ class LiveAgent:
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
+            self.asked.open = True
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if not ev.active:
-                self.asked.turn_ended()
+                self.asked.ended = True
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -465,6 +469,7 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            self.asked.open = True
             if ev.name in ("plan_limit", "notice"):  # nothing came of the request: the user is told why
                 await s.emit("say", text=ev.text[:300])
 
@@ -638,7 +643,7 @@ class LiveAgent:
         async with self.act_lock:
             result = await self.s.live_instant(text)
         if result is not None:
-            self.asked.turn_ended()  # no model turn follows
+            self.asked.ended = True  # no model turn follows
         return {"ok": True, "matched": False} if result is None else result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
@@ -687,6 +692,7 @@ class LiveAgent:
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
 
     async def tool_say(self, text: str = "") -> dict:
+        self.asked.told(text)
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
