@@ -163,34 +163,53 @@ def test_closing_the_stream_closes_the_member():
     assert claude.closed
 
 
-def test_create_keeps_only_connected_members(monkeypatch):
+def connect(monkeypatch, *, claude=False, codex=False, **keys):
+    """Only these CLIs and keys exist, whatever this computer has."""
     for k in KEYS:
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: None)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    for k, v in keys.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(
+        "cantata.providers.claude_code.find_claude", lambda config=None: "/x/claude" if claude else None
+    )
+    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: "/x/codex" if codex else None)
+
+
+def test_create_keeps_only_connected_members(monkeypatch):
+    connect(monkeypatch, claude=True, GEMINI_API_KEY="AIza-test")
     p = get_provider("auto:", Config())
-    assert p.members == ["anthropic:claude-haiku-5-5", "gemini:gemini-3.1-flash-lite"]
+    assert p.members == ["claude-code:haiku", "gemini:gemini-3.1-flash-lite"]
     p.route("open Safari")
     assert p.name == "auto:gemini:gemini-3.1-flash-lite"
+    p.route("plan my weekend trip")
+    assert p.name == "auto:claude-code:haiku"
+
+
+def test_an_anthropic_key_is_used_only_when_the_members_name_it(monkeypatch):
+    connect(monkeypatch, claude=True, ANTHROPIC_API_KEY="sk-ant-test")
+    assert get_provider("auto:", Config()).members == ["claude-code:haiku"]
+    named = Config(auto_members=["claude-code:haiku", "anthropic:claude-haiku-5-5"])
+    assert get_provider("auto:", named).members == ["claude-code:haiku", "anthropic:claude-haiku-5-5"]
 
 
 def test_create_with_codex_includes_the_chatgpt_plan(monkeypatch):
-    for k in KEYS:
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: "/usr/local/bin/codex")
+    connect(monkeypatch, codex=True)
     p = get_provider("auto:", Config())
     assert p.members == ["chatgpt:"]
 
 
 def test_with_nothing_connected_it_builds_and_a_task_says_what_to_do(monkeypatch):
-    for k in KEYS:
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: None)
+    connect(monkeypatch)
     p = get_provider("auto:", Config())  # act and Insert typing need no planner
     p.route("open Safari")
-    with pytest.raises(ProviderError, match="no model is connected.*ANTHROPIC_API_KEY"):
+    with pytest.raises(ProviderError, match=r"no model is connected.*claude, then /login.*codex login.*OPENAI_API_KEY"):
         collect(p)
+    # What the app shows is cut at 300 characters: the advice and every member must fit.
+    from cantata.server.session import failure_message
+
+    brain, _ = _brain(get_provider("auto:", Config()))
+    shown = failure_message(asyncio.run(brain.run("open Safari")))
+    assert shown.startswith("Task failed") and shown.endswith("gemini:gemini-3.1-flash-lite")
 
 
 def test_unknown_member_is_refused_by_name():
