@@ -330,7 +330,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         lines.append(
             f"Selected model: {cfg.provider}, routing each task among: {', '.join(ready) or 'none'}"
             + (f". Not connected here: {', '.join(missing)}" if missing else "")
-            + ("" if ready else ". Set a key or sign in to the Codex CLI.")
+            + ("" if ready else ". Sign in to the Claude Code or Codex CLI, or set a key.")
         )
     elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
