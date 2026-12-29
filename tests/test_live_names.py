@@ -124,13 +124,14 @@ class Grounder:
         return self.point
 
 
-def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None):
+def live(*calls, backend="gemini", approve=False, listed=True, eyes=(), then=None, before=None):
     """The model makes these tool calls, one after the other: (their results, the app). `eyes`: where the
-    grounding model finds any target. `then`: what the app lists after that, or after the first call."""
+    grounding model finds any target. `then`: what the app lists after that, or after the first call, and `before`: until then."""
 
     async def run():
         s, _ = mac_session()
         client = Desktop(approve)
+        client.relist(before)
         s.ws, client.session = client, s
         s.modes, s.mode, s.capabilities = {"dry-run", "background"}, "background", {"ax.query"}
         model = BACKENDS[backend]()
@@ -244,6 +245,19 @@ def test_the_models_words_never_excuse_the_control_they_land_on(monkeypatch, but
     spot = {**button, "x": 600}
     [result], client = live(act('click @"Close"'), eyes=(640, 515), then=[spot])
     assert len(client.asked) == asked and result["ok"] == (not asked)
+
+
+def test_every_control_under_a_grounded_point_is_judged_by_its_own_dialog():
+    """A small control of the page behind, without a dialog, over the OK button of a delete dialog."""
+    behind = {"role": "AXButton", "title": "Close", "x": 630, "y": 510, "w": 20, "h": 10}
+    for then in ([behind, OK], [OK, behind]):
+        _, client = live(act('click @"Close"'), eyes=(640, 515), then=then)
+        assert len(client.asked) == 1 and client.lines == []
+
+
+def test_a_grounded_point_is_judged_by_a_list_that_was_empty_before():
+    _, client = live(act('click @"speaker button"'), eyes=(230, 115), then=[BUTTONS[1]], before=[])
+    assert len(client.asked) == 1 and client.lines == []
 
 
 def test_a_grounded_point_is_judged_by_what_is_listed_after_the_model_looked():

@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .commands import element_dialog, element_name, element_names, element_role, quote
+from .commands import element_name, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -167,33 +167,23 @@ def centre(e: dict) -> tuple[int, int]:
     return e["x"] + e["w"] // 2, e["y"] + e["h"] // 2
 
 
-def smallest_control(x: int, y: int, listed: Iterable[dict]) -> dict | None:
-    there = [e for e in listed if e["role"] in ACTIONABLE and covers(e, x, y)]
-    return min(there, key=lambda e: e["w"] * e["h"], default=None)
-
-
 def parts_at(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
-    """What a press at x y on `el` lands on besides it: each control under the point, whatever was picked, and the
-    text shown there. The text of a row or a field does not count: a mail about sending is not a Send button."""
-    under = [e for e in listed if e != el and covers(e, x, y)]
+    """What a press at x y on `el` lands on besides it, smallest first: each control under the point, whatever was
+    picked, and the text shown there. The text of a row or a field does not count: a mail about sending is not a
+    Send button. An `el` without a role is only a description: the row or field there counts too."""
+    under = sorted((e for e in listed if e != el and covers(e, x, y)), key=lambda e: e["w"] * e["h"])
     controls = [e for e in under if e["role"] in ACTIONABLE - SURFACES]
+    surfaces = [e for e in under if e["role"] in SURFACES]
     on_control = controls or el.get("role") in ACTIONABLE - SURFACES
-    if on_control or not any(e.get("role") in SURFACES for e in (el, *under)):
+    if on_control or not (surfaces or el.get("role") in SURFACES):
         controls += [e for e in under if e["role"] in ("AXStaticText", "AXImage")]
-    return controls
+    return controls if el.get("role") else controls + surfaces
 
 
-def pressed(el: dict, listed: Iterable[dict], x: int, y: int, words: str = "") -> dict:
-    """What a press at x y on `el` lands on, for the safety gate: `el` under its own name. What else is there and
-    the `words` a model used for it only add to its label, so they can add a reason to ask and never remove one."""
-    at, parts = names_at(x, y, el), [names_at(x, y, e) for e in parts_at(el, listed, x, y)]
-    more = [*(name for e in parts for name in element_names(e)), *filter(None, [words])]
-    if more:
-        label = " ".join(dict.fromkeys([*element_names(at), *more]))
-        at = {**at, "title": element_name(at) or "unnamed", "label": label}
-    if "dialog" not in at and (dialog := next(filter(None, map(element_dialog, parts)), "")):
-        at["dialog"] = dialog
-    return at
+def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
+    """What a press at x y on `el` lands on, for the safety gate: `el` and what else is there, each a target of
+    its own, by its own name and dialog."""
+    return [names_at(x, y, e) for e in (el, *parts_at(el, listed, x, y))]
 
 
 def unchanged(el: dict, then: Iterable[dict], now: Iterable[dict]) -> bool:

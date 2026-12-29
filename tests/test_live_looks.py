@@ -304,6 +304,12 @@ def test_a_later_pick_runs_when_only_a_value_changed_or_a_rounding():
     assert client.lines == ["click 1000 54", 'type "tea"', "click 140 415", "click 1000 54"]
 
 
+def test_holding_the_mouse_on_a_control_is_judged_like_a_click():
+    client = Desktop(BUTTONS)
+    asyncio.run(request(client, Writer("act: move #1\nact: hold mouse\nact: release mouse\ndone")))
+    assert len(client.asked) == 1 and client.lines == ["move 730 135"]
+
+
 def test_one_malformed_element_does_not_hide_the_others():
     broken = [{"role": "AXButton", "title": "Bold", "x": None, "y": 1, "w": 5, "h": 5}, {"title": "no role"}]
     client = Desktop([*broken, *BUTTONS])

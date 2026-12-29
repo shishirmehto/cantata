@@ -646,10 +646,11 @@ class LiveAgent:
             el = table.get(int(number[1:])) if table is not None else None
             if el is None:
                 return None, f"{number} is not in the list of this screen"
-            if self._ran_t is not None and not await self._still_there(el, list(table.elements.values()), LIST_WAIT_S):
+            then = list(table.elements.values())
+            if self._ran_t is not None and not await self._still_there(el, then, LIST_WAIT_S):
                 return None, f"stale_target: {number} moved or changed"
-            at = pressed(el, table.elements.values(), *centre(el))
-            f = Found(at["x"], at["y"], describe(el), "list", 0.0, at, then=(el, list(table.elements.values())))
+            x, y = centre(el)
+            f = Found(x, y, describe(el), "list", 0.0, pressed(el, then, x, y), then=(el, then))
         elif self.seen is None:
             f = await self.resolver.find(desc)
         elif self.seen.elements is None or self.seen.elements.truncated:
@@ -715,7 +716,7 @@ class LiveAgent:
                 at = next((f for f in used if (f.x, f.y) == (x, y)), None)
                 if at is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
-                landed.append(at.element)
+                landed += at.on
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:

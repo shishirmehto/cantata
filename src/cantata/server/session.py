@@ -1031,7 +1031,7 @@ class Session:
 
     async def live_act(self, lines, landed=(), seen=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
-        lists where the lines act (elements.names_at), so the gate can judge a click by its name.
+        lists where the lines act (elements.pressed), so the gate can judge a click by its name.
 
         `seen` (live/agent.py Seen): the screen the model wrote the lines from. The lines of one screen
         run in one brain, which then knows the field one of them clicked. A brain is built for one mode

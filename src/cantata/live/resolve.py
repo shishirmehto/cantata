@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed, smallest_control
+from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed
 from ..providers.base import Message
 from ..types import Frame
 
@@ -115,7 +115,7 @@ class Found:
     label: str
     via: str  # "ax" | "grounder:<name>"
     ms: float
-    element: dict  # what is there, for the safety gate (elements.names_at)
+    on: list[dict]  # what is there, for the safety gate (elements.pressed)
     score: float = 1.0
     role: str = ""
     # What the app listed when this was found, to tell later whether it is still there: the element, and all of them.
@@ -398,24 +398,16 @@ class Resolver:
             except Exception:
                 pt = None
             if pt:
-                if cands:  # the model may have taken seconds
-                    cands = await self.ax_query() or cands
+                if cands is not None and (now := await self.ax_query()) is not None:
+                    cands = now  # the model may have taken seconds
                 self.stats["grounder"] += 1
-                there = self._listed(cands)
-                spot = smallest_control(*pt, there) or {
-                    "role": "",
-                    "title": target,
-                    "x": pt[0],
-                    "y": pt[1],
-                    "w": 1,
-                    "h": 1,
-                }
+                words, *there = pressed({"title": target}, self._listed(cands), *pt)
                 return Found(
                     *pt,
                     target,
                     f"grounder:{self.grounder.name}",
                     (time.perf_counter() - t0) * 1000,
-                    pressed(spot, there, *pt, words=target),
+                    [*there, words],
                     0.7,
                 )
         self.stats["miss"] += 1

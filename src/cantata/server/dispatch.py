@@ -438,6 +438,15 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
+    landed: list[dict] = []  # see `raw`
+
+    def _plan(self, cmd):
+        """A Live line can land on several things at one point: each is a target of its own for the gate."""
+        plan = super()._plan(cmd)
+        hit = {(e["x"], e["y"]) for e in self.landed if any(e is t for t in plan["targets"])}
+        there = [e for e in self.landed if (e["x"], e["y"]) in hit]
+        return {**plan, "targets": there + [t for t in plan["targets"] if not any(t is e for e in there)]}
+
     async def raw(self, lines, landed=(), frame=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
         when the caller knows: the gate judges a click by its name, as it does for the planner. `frame`: the
@@ -446,8 +455,10 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        names = dict(enumerate(landed, 1))
-        self.table = ElementTable("live", frame.seq, frame.width, frame.height, names) if landed else None
+        if landed:  # else those of the last pointer line stay: `hold mouse` and `release mouse` act there
+            self.landed = list(landed)
+            names = dict(enumerate(self.landed, 1))
+            self.table = ElementTable("live", frame.seq, frame.width, frame.height, names)
         self._client_stale = False  # lines of an earlier call have run
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
