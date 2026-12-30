@@ -431,6 +431,21 @@ def test_a_long_form_is_filled_in_with_no_stale_pick(n):  # one `act` call runs 
     assert len(asked) <= 3 and "stale_target" not in "".join(asked)
 
 
+@pytest.mark.parametrize("pressed", [False, True], ids=["", "after Live pressed it"])
+@pytest.mark.parametrize("then, later", [("10:00", "11:30"), (ANN, ZOE)])
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXMenuItem", "AXRow", "AXCell"])
+def test_a_lone_item_that_shows_another_value_is_another_item(role, then, later, pressed):
+    client = Desktop([row(200, role=role, value=then)])
+
+    async def replaced():
+        await until(lambda: len(client.lines) == pressed)
+        client.elements = [row(200, role=role, value=later)]
+
+    first = ["act: click #1\n"] if pressed else []
+    _, asked = asyncio.run(request(client, Writer([*first, replaced, "act: click #1\ndone"], "done")))
+    assert len(client.lines) == pressed and "stale_target: #1" in asked[1]
+
+
 @pytest.mark.parametrize("role", ["AXSlider", "AXProgressIndicator", "AXTextField"])
 def test_a_number_that_changes_by_itself_does_not_stop_a_pick(role):
     client = Desktop([{**SAVE, "title": "", "role": role, "value": "0:41"}])
