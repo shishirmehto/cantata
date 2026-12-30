@@ -12,6 +12,7 @@ from test_live_transcript import ScriptedProvider, ScriptedSTT, mac_session, say
 
 from cantata.config import Config
 from cantata.live.agent import LiveAgent
+from cantata.live.asked import Asked
 from cantata.live.resolve import Resolver
 from cantata.live.tasks import Tasks, place
 from cantata.live.transcript import MAX_STEPS, ProviderTurns, transcript_backend
@@ -541,11 +542,65 @@ def test_the_model_cannot_take_a_send_off_the_list_and_then_send_it(said, during
     assert app.lines.count("press enter") == 1 and app.asked == [ASKS]
 
 
-def test_a_yes_does_not_cover_a_send_that_was_merged_into_the_task():
-    app = App()
-    model = Script("act: press tab\nuser: send it to Sam", "task: now send it to Sam\nact: press enter", RETURN)
-    play(app, model, "send it to Lena")
+@pytest.mark.parametrize(
+    "said, replies",
+    [
+        ("delete the last word", ["act: press tab\ndone"]),
+        ("go up", ["act: press tab\nuser: send it to Sam", "task: drop send it to Sam\ndone"]),
+        ("go up", ["act: press tab\nuser: send it to Sam", "task: now send it to Sam\ndone"]),
+        ("send it to Lena", ["act: press tab\nuser: forget that", "task: stop"]),
+    ],
+    ids=["done", "dropped", "merged", "stopped by the model"],
+)
+def test_the_first_return_after_a_risky_task_asks_and_the_yes_covers_it(said, replies):
+    app, model = App(), Script(*replies, RETURN, RETURN)
+    lines = ["start a new line", ended("start a new line")(app), "and one more"]
+    play(app, model, said, over(app, model, len(replies)), *lines)
+    assert app.lines.count("press enter") == 2 and app.asked == [ASKS]
+
+
+BETWEEN = {
+    "nothing": ["done"],
+    "the model stops all": ["act: press tab\nuser: forget that", "task: stop"],
+    "the model merges one": ["act: press tab\nuser: a bit more", "task: now a bit more\ndone"],
+}
+
+
+@pytest.mark.parametrize("between", BETWEEN.values(), ids=BETWEEN)
+@pytest.mark.parametrize("ends", ["failed: no Lena here", "say: Which Lena?"])
+def test_a_send_that_was_not_done_still_asks_after_a_yes_to_another_task(ends, between):
+    app, model = App(), Script(ends, *between, RETURN, RETURN)
+    said, calls = [], 0
+    for words, replies in [("send it to Lena", 1), ("go up", len(between)), ("start a new line", 1), ("Lena Ortiz", 1)]:
+        calls += replies
+        said += [words, over(app, model, calls)]
+    play(app, model, *said)
     assert app.lines.count("press enter") == 2 and app.asked == [ASKS] * 2
+
+
+@pytest.mark.parametrize("between", BETWEEN.values(), ids=BETWEEN)
+def test_a_send_that_waits_still_asks_after_a_yes_to_another_task(between):
+    app = App()
+    waits = "\n".join(["act: press tab", "user: send it to Sam", *ROWS])
+    model = Script(*between, waits, RETURN, RETURN)
+    play(app, model, "go up", over(app, model, len(between)), "start a new line")
+    assert app.lines.count("press enter") == 2 and app.asked == [ASKS] * 2
+
+
+def test_a_yes_clears_what_is_over_and_never_what_failed_waits_or_needs_the_user():
+    tasks = Tasks()
+    asked = Asked(tasks=tasks)
+    for said, state in [("send A", "stopped"), ("send B", "needs_you"), ("send C", "done"), ("send H", "stopped")]:
+        tasks.hear(said)
+        tasks.begin()
+        tasks.end(state)
+    for said in ("send D", "send E", "send F", "send G"):
+        tasks.hear(said)
+    tasks.begin()
+    assert [tasks.tell(*tell) for tell in (("drop", "send E"), ("now", "send F"), ("drop", "send H"))] == [""] * 3
+    assert set("ABCDEFGH") <= set(asked.said)
+    asked.yes()
+    assert asked.said.split("\n") == ["send G", "send A", "send B"]
 
 
 @pytest.mark.parametrize("rows, asks", [(6, [ASKS]), (7, [])])

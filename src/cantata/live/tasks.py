@@ -7,8 +7,8 @@ task of its own, or it is about the task that runs, or nobody wants it. The mode
 cannot write a task, so what it reads on the screen cannot add one.
 
 The model decides when a task is over, so that takes no words off what the safety gate goes by. However a task leaves
-the list, what the user said for it counts from then on as if they had said it just now (`left`): until they said eight
-more things, or said yes to it, or said stop.
+the list, what the user said for it counts from then on as if they had said it just now (`left`), until they said eight
+more things or stop. The next yes to a key that commits clears it too, but not for a task that failed or needs the user.
 
 What the user says to Live is private. The list is here and in the app's panel, which `changed` tells of each change.
 It never goes into the session's task store, which the planner and other clients read.
@@ -33,7 +33,7 @@ class Task:
     told: bool = False  # the model that works knows that it waits
     key: str = field(default_factory=lambda: f"live_{uuid4().hex}")  # its row in the panel
     shown: bool = False  # it has one
-    state: str = QUEUED
+    undone: bool = False  # it failed or needs the user, who can come back to it
     later: int = 0  # how many things the user said since it left the list
 
 
@@ -60,7 +60,6 @@ class Tasks:
 
     def _changed(self, task: Task, state: str, reason: str) -> None:
         """One that ends before it got a row does not get one."""
-        task.state = state
         if task.title and (task.shown or state in (ACTIVE, QUEUED)):
             task.shown = True
             self._report(task, state, reason)
@@ -80,7 +79,8 @@ class Tasks:
 
     def end(self, state: str, reason: str = "") -> None:
         task, self.now = self.now, None
-        if task:
+        if task and task.title:
+            task.undone = state != DONE
             self._end(task, state, reason)
 
     def stop(self, reason: str) -> None:
@@ -88,6 +88,13 @@ class Tasks:
         for task in self.open:
             self._changed(task, FAILED, reason)
         self.now, self.waiting, self.left = None, [], []
+
+    def yes(self) -> None:
+        """The user said yes to a key that commits. It is for the task that runs. After it, a task that the model called
+        done, dropped or merged no longer counts. One that failed, needs the user or waits still does."""
+        if self.now:
+            self.now.words = ""
+            self.left = [task for task in self.left if task.undone]
 
     def _end(self, task: Task, state: str, reason: str) -> None:
         """The one way off the list, but for the user's Stop."""
@@ -107,13 +114,13 @@ class Tasks:
         """What the model says about the task with these `words` of the user. Returns what is wrong, or ""."""
         if op == "add":
             return self._add(words)
-        known = [*self.waiting, *(task for task in self.left if task.state != DONE and task.title)]
+        known = [*self.waiting, *(task for task in self.left if task.undone)]
         fit = [task for task in known if place(words, task.title, whole=True) is not None]
         if len(fit) != 1:
             titles = ", ".join(f'"{task.title}"' for task in known) or "nothing"
             return f"these words fit {'more than one' if fit else 'no'} task. On the list: {titles}"
         task, now = fit[0], self.now
-        again = task in self.left
+        again, task.undone = task.undone, False
         (self.left if again else self.waiting).remove(task)
         if op == "drop":
             self._end(task, FAILED, "You did not want it any more.")

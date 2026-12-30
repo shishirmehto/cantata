@@ -5,11 +5,11 @@ task. For a Live line the gate also asks `why`, which goes by the control that h
 things the user said, and by what they said for every task that is open or was so lately (`Asked`). This only adds
 questions: what the gate asks or refuses stays.
 
-A model can act on a task early, or call it done too early, so a line is judged by all of them, and a yes covers one
-task. That costs questions: after "delete the last word", or a yes to a click on Send, each Return outside a search field
-asks during the next seven things the user says. A Live model that hears the user itself keeps no task list, and there a
-yes covers all that was said before. A send with eight or more things said after it no longer asks, in a field whose
-name says nothing about messages.
+A model can act on a task early, or call it done too early, so a line is judged by all of them. That costs a question
+now and then: after "did Lena reply?", or a yes to a click on Send, Return outside a search field may ask during the next
+seven things the user says. The yes to it covers what is over, but no task that waits, failed or needs the user (`Tasks`).
+A Live model that hears the user itself keeps no task list, which leaves a limit: a send with eight or more things said
+after it no longer asks, in a field whose name says nothing about messages.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ OWN_NAMES = ("title", "label", "placeholder")
 
 @dataclass
 class Asked:
-    """What the user said last, and for their tasks. Only a yes to a key that commits takes it off, or their Stop."""
+    """What the user said last, and for their tasks. Only a yes to a key that commits, or their Stop, takes it off."""
 
     heard: list[str] = field(default_factory=lambda: [""])  # oldest first; the last one can still get words
     later: int = 0  # how many at the end the model did not have when it wrote the line that runs
@@ -68,9 +68,9 @@ class Asked:
         self.later = (len(self.tasks.waiting) if self.tasks else 0) + (not self.heard[-1].strip())
 
     def yes(self) -> None:
-        """The user said yes to a key that commits: it covers the task that runs, and no other."""
-        if self.tasks and self.tasks.now:
-            self.tasks.now.words = ""
+        """The user said yes to a key that commits."""
+        if self.tasks:
+            self.tasks.yes()
         if self.known:
             self.heard = self.heard[max(0, len(self.heard) - self.later) :] or [""]
             self.later = len(self.heard)
