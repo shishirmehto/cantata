@@ -5,8 +5,8 @@ macOS only, no model, no key, no input and no screen. From the repo root, after 
     .venv/bin/python scripts/bench_focus_wait.py --n 7
 
 The safety gate judges the text (it has a space) and the Return by the element with keyboard focus,
-so each waits for the app's report of it. Two brains run the same three Live lines in turn: the one
-at --before-ref and this checkout's. Each line goes through the real gate and the real macOS client
+so each waits for the app's report of it. Two brains run the same three lines in turn, one `act` call
+each, as Live and MCP do: the one at --before-ref and this checkout's. Each line goes through the real gate and the real macOS client
 session (app/Tests/CantataClientTests/FocusWaitBench.swift). Only the app under the client is a fake
 one: focus goes to the clicked field --delays seconds after the click. "before" also takes the proof
 of a handled command away from the client, which leaves the reports of an app without this change.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import statistics
@@ -39,31 +40,25 @@ SIDES = {BEFORE: (BEFORE, False), AFTER: (AFTER, True), OLD_APP: (AFTER, False),
 async def serve(text: str) -> None:
     """One brain on a free loopback port: it runs the three lines in each session that connects."""
     from websockets.asyncio.server import serve as listen
+    from websockets.exceptions import ConnectionClosed
 
     from cantata.config import Config
     from cantata.server import Hub
 
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:x"))
-
-    async def scenario() -> None:
-        while not hub.sessions:
-            await asyncio.sleep(0.01)
-        s = next(iter(hub.sessions))
-        await s.ring.wait_first()
-        for line in ("click 200 200", f'type "{text}"', "press return"):
-            await s.live_act([line])
-        await s.emit("say", text="bench done")
-
-    async def session(ws) -> None:
-        task = asyncio.create_task(scenario())
-        try:
-            await hub.websocket(ws)
-        finally:
-            task.cancel()
-
-    async with listen(session, "127.0.0.1", 0, max_size=None) as server:
+    async with listen(hub.websocket, "127.0.0.1", 0, max_size=None) as server:
         print(json.dumps(dict(port=server.sockets[0].getsockname()[1])), flush=True)
-        await asyncio.Future()
+        while True:
+            while not hub.sessions:
+                await asyncio.sleep(0.01)
+            s = next(iter(hub.sessions))
+            with contextlib.suppress(ConnectionClosed):
+                await s.ring.wait_first()
+                for line in ("click 200 200", f'type "{text}"', "press return"):
+                    await s.call("act", lines=[line])
+                await s.emit("say", text="bench done")
+            while s in hub.sessions:
+                await asyncio.sleep(0.01)
 
 
 def start_brain(src: Path, cwd: str, text: str) -> tuple[subprocess.Popen, str]:

@@ -24,9 +24,9 @@ def settled(focus, cmd):
 
 
 async def play(monkeypatch, report, *, lag=60.0, wait=0.5, lines=LINES, refuse=None, times=1):
-    """Live runs `lines` one by one. After each acknowledged command the client sends the ax_focus
+    """Runs `lines` one `act` call at a time. After each acknowledged command the client sends the ax_focus
     `report(cmd, ran)`, `times` times. Every question is refused. Returns (commands that reached the
-    client, questions, what Live is told, seconds from each command to the next)."""
+    client, questions, what the caller is told, seconds from each command to the next)."""
     monkeypatch.setenv("CANTATA_FAKE_ANSWERS", json.dumps({"risk": 0.4}))
     monkeypatch.setattr("cantata.server.dispatch.FOCUS_REPORT_LAG_S", lag)
     monkeypatch.setattr("cantata.server.dispatch.SessionBrain.FOCUS_WAIT_S", wait)
@@ -59,7 +59,7 @@ async def play(monkeypatch, report, *, lag=60.0, wait=0.5, lines=LINES, refuse=N
         try:
             async with asyncio.timeout(30):
                 for line in lines:
-                    told += await s.live_act([line])
+                    told += await s.call("act", lines=[line])
         finally:
             for task in tasks:
                 task.cancel()
@@ -118,6 +118,6 @@ def test_a_settled_report_that_proves_nothing_does_not_count(monkeypatch, claim)
     assert [c["line"] for c in ran] == ["click 20 20"] and len(asked) == 1
 
 
-def test_live_hears_that_focus_moved_before_the_return(monkeypatch):
+def test_the_caller_hears_that_focus_moved_before_the_return(monkeypatch):
     ran, asked, told, _ = run(monkeypatch, lambda c, _: settled(FIELD, c), wait=20, refuse="press return")
     assert asked == [] and told[-1] == "press return (error: stale_target)"
