@@ -1,13 +1,15 @@
 """When a Live line that commits asks the user first.
 
 Return, a typed line break and Space on a control commit what was prepared. The planner's gate judges them next to the
-task. A Live line has no task, so the gate also asks `why`, which goes by the control that has keyboard focus and by
-the last eight things the user said (`Asked`). This only adds questions: what the gate asks or refuses stays.
+task. For a Live line the gate also asks `why`, which goes by the control that has keyboard focus, by the last eight
+things the user said, and by what they said for every task that is open or was so lately (`Asked`). This only adds
+questions: what the gate asks or refuses stays.
 
-Cantata cannot tell which request a line belongs to, so it does not guess. That costs a question now and then: after
-"did Lena reply?", or a yes to a click on Send, Return outside a search field may ask during the next seven things the
-user says. It also has a limit: a send with eight or more things said after it no longer asks, in a field whose name
-says nothing about messages.
+A model can act on a task early, or call it done too early, so a line is judged by all of them, and a yes covers one
+task. That costs questions: after "delete the last word", or a yes to a click on Send, each Return outside a search field
+asks during the next seven things the user says. A Live model that hears the user itself keeps no task list, and there a
+yes covers all that was said before. A send with eight or more things said after it no longer asks, in a field whose
+name says nothing about messages.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from ..commands import Command, element_describe, element_name
 from ..decide.local import readings, risky
 from ..elements import names_at
 from ..safety.gate import CHORD_MODIFIERS, TEXT_VERBS, has_line_break
+from .tasks import LAST, Tasks
 
 # What fields for messages and for searches are called, in the languages of the gate's risk words (decide/local.py).
 MESSAGE = re.compile(
@@ -33,20 +36,20 @@ SEARCH = re.compile(
 )
 VERB_LAST = re.compile("[ऀ-ॿぁ-ヿ가-힣]|nachrichten durchsuchen")  # from a message word on: its language, or the name
 OWN_NAMES = ("title", "label", "placeholder")
-LAST = 8  # how many things the user said count
 
 
 @dataclass
 class Asked:
-    """The last things the user said. Only a yes to a key that commits takes them off the list."""
+    """What the user said last, and for their tasks. Only a yes to a key that commits takes it off, or their Stop."""
 
     heard: list[str] = field(default_factory=lambda: [""])  # oldest first; the last one can still get words
     later: int = 0  # how many at the end the model did not have when it wrote the line that runs
     known: bool = False  # the words of what was said last are here
+    tasks: Tasks | None = None  # from a backend that keeps a list
 
     @property
     def said(self) -> str:
-        return "\n".join([*filter(str.strip, self.heard)][-LAST:])
+        return "\n".join([*filter(str.strip, self.heard)][-LAST:] + (self.tasks.words if self.tasks else []))
 
     def next(self) -> None:
         """What the user says from here on is a new thing. A sound with no words is none."""
@@ -60,12 +63,14 @@ class Asked:
         if final:
             self.next()
 
-    def line(self, not_given: int) -> None:
-        """The model's line starts. The last `not_given` things did not reach the model yet."""
-        self.later = not_given + (not self.heard[-1].strip())
+    def line(self) -> None:
+        """The model's line starts. What waits on the list is not what it is for."""
+        self.later = (len(self.tasks.waiting) if self.tasks else 0) + (not self.heard[-1].strip())
 
     def yes(self) -> None:
-        """The user said yes to a key that commits."""
+        """The user said yes to a key that commits: it covers the task that runs, and no other."""
+        if self.tasks and self.tasks.now:
+            self.tasks.now.words = ""
         if self.known:
             self.heard = self.heard[max(0, len(self.heard) - self.later) :] or [""]
             self.later = len(self.heard)

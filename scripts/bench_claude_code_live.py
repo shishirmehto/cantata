@@ -35,6 +35,7 @@ from cantata.config import Config
 from cantata.elements import ElementTable
 from cantata.live import make_backend
 from cantata.live.agent import SCREEN_PROMPT, SCREEN_TOOLS
+from cantata.live.tasks import Tasks
 from cantata.live.transcript import TRANSCRIPT_PREAMBLE, ProviderTurns
 from cantata.providers.claude_code import NOT_FOUND, find_claude
 from cantata.types import Frame
@@ -96,13 +97,16 @@ async def request(turns, mode: str, i: int, model: str) -> dict:
     t0 = time.monotonic()
     first, calls, error = None, [], None
     try:
-        async for ev in turns.turn(REQUEST, screenshot()):
+        tasks = Tasks()
+        tasks.hear(REQUEST)
+        tasks.begin()
+        async for ev in turns.turn(tasks, screenshot()):
             if ev.kind == "look":
                 await turns.tool_result(ev.call_id, "", {"ok": True, "elements": LISTED}, screenshot())
             elif ev.kind == "tool_call":
                 first = first or time.monotonic() - t0
                 calls.append((ev.name, ev.args))
-                await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screenshot(), "")
+                await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screenshot())
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:160]}"
     return {

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
 
 from ..types import Frame, ToolSpec
+from .tasks import Tasks
 
 # $ per 1M tokens, from research/08-pricing.md (paid tier, 2026-12-14).
 # Keys: in_text, in_audio, in_image, out_text, out_audio.
@@ -65,7 +66,9 @@ class LiveEvent:
           look (a backend whose model `looks` is about to show it the screen: LiveAgent sends the
           frame once the last act settled, then answers through send_tool_result, with "elements": the
           ElementTable of what accessibility reports on it, or None) |
-          stop (a transcript backend heard the user say only "stop"; never from a model)
+          stop (a transcript backend heard the user say only "stop"; never from a model) |
+          task (a backend that keeps `tasks`: the one with args["key"] and args["title"] is now in the state
+          `name`, because of `text`)
 
     activity: name "ignored" when Only my voice is on and what was said did not sound like the enrolled voice.
 
@@ -93,7 +96,7 @@ class LiveBackend(Protocol):
     max_fps: float  # frames per second the provider accepts
     audio_rate: int  # PCM16 sample rate the provider wants (we resample if needed)
     prefers_crops: bool  # each image is a separate, costly item: send changed regions
-    not_given: int  # optional, 0: how many things the user said did not reach the model yet
+    tasks: Tasks  # optional: what the user asked for and is still to do (tasks.py). Without it the model keeps track
     words_first: bool  # optional, False: the model gets the transcript, so no line comes before the words it is for
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
     looks: bool  # optional, False: the model picks targets from the numbered elements it gets with each `look`

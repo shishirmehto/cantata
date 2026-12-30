@@ -16,6 +16,7 @@ from cantata.config import Config
 from cantata.live.agent import TOOLS, LiveAgent
 from cantata.live.base import LiveEvent
 from cantata.live.fake import FakeLiveBackend
+from cantata.live.tasks import Tasks
 from cantata.live.transcript import ProviderTurns, transcript_backend
 from cantata.providers.base import PlanLimit, ProviderError
 from cantata.server.session import HEADER, Session
@@ -117,8 +118,7 @@ class FakeTurns:
         self.texts: list[str] = []
         self.notes: list[list[str]] = []  # Cantata's notes with each turn
         self.frames: list[Frame | None] = []
-        self.results: list[tuple[str, str, dict, Frame | None, str]] = []
-        self.result_notes: list[list[str]] = []  # Cantata's notes with each tool result
+        self.results: list[tuple[str, str, dict, Frame | None]] = []
         self.warmed = 0
         self.closed = 0
         self.gate = asyncio.Event()
@@ -130,8 +130,8 @@ class FakeTurns:
     async def warm(self):
         self.warmed += 1
 
-    async def turn(self, text, frame, notes=()):
-        self.texts.append(text)
+    async def turn(self, tasks, frame, notes=()):
+        self.texts.append(tasks.now.title)
         self.notes.append(list(notes))
         self.frames.append(frame)
         for n, step in enumerate(self.scripts.pop(0) if self.scripts else [], 1):
@@ -145,9 +145,8 @@ class FakeTurns:
             yield LiveEvent("tool_call", call_id=call_id, name=step[0], args=step[1])
             await self._answers[call_id]
 
-    async def tool_result(self, call_id, name, result, frame, said="", notes=()):
-        self.results.append((call_id, name, result, frame, said))
-        self.result_notes.append(list(notes))
+    async def tool_result(self, call_id, name, result, frame):
+        self.results.append((call_id, name, result, frame))
         if (future := self._answers.pop(call_id, None)) is not None:
             future.set_result(None)
 
@@ -235,17 +234,17 @@ def test_a_request_goes_to_the_model_with_the_newest_screen_and_results_come_bac
 
     turns, newest, client = asyncio.run(run())
     assert turns.texts == ["click the search box"] and turns.frames == [newest]
-    (_, act, result, after, note), (_, said, spoken, _, _) = turns.results
-    assert (act, result, note) == ("act", {"ok": True, "done": ["press tab (ok)"]}, "")
+    (_, act, result, after), (_, said, spoken, _) = turns.results
+    assert (act, result) == ("act", {"ok": True, "done": ["press tab (ok)"]})
     assert after is not None and after.jpeg == jpeg("white")  # the screen after the key press
     assert (said, spoken) == ("say", {"ok": True})
     assert client.lines == ["press tab"]
 
 
-def test_a_correction_said_during_a_turn_reaches_it_with_the_next_tool_result_and_nothing_is_cancelled():
+def test_what_is_said_during_a_turn_waits_on_the_list_and_nothing_is_cancelled():
     async def run():
         s, client = mac_session()
-        turns = FakeTurns(["wait", ("act", {"lines": ["press tab"]})])
+        turns = FakeTurns(["wait", ("act", {"lines": ["press tab"]})], [("act", {"lines": ["press up"]})])
         agent = await live(s, turns, ScriptedSTT("fill in the form", "type marmalade instead"))
         events: list[str] = []
         agent._on_event = lambda ev, record=agent._on_event: events.append(ev.kind) or record(ev)
@@ -253,16 +252,16 @@ def test_a_correction_said_during_a_turn_reaches_it_with_the_next_tool_result_an
         await until(lambda: turns.texts)
         await say(agent)
         await until(lambda: agent.user_text == "type marmalade instead")
+        waiting = list(turns.texts), [task.title for task in agent.backend.tasks.waiting]
+        assert waiting == (["fill in the form"], ["type marmalade instead"])
         turns.gate.set()
-        await until(lambda: turns.results)
-        await until(lambda: "turn_complete" in events)
+        await until(lambda: events.count("turn_complete") == 2)
         await agent.close()
         return turns, client, events
 
     turns, client, events = asyncio.run(run())
-    assert turns.texts == ["fill in the form"]  # no second turn
-    assert [(name, said) for _, name, _, _, said in turns.results] == [("act", "type marmalade instead")]
-    assert client.lines == ["press tab"]
+    assert turns.texts == ["fill in the form", "type marmalade instead"]
+    assert client.lines == ["press tab", "press up"]
     assert "tool_cancel" not in events and "interrupted" not in events
 
 
@@ -296,7 +295,7 @@ def test_a_short_pause_does_not_split_a_request_when_the_app_starts_live(monkeyp
     assert asyncio.run(run()) == (["Next tab but only if it is the docs one."], [])
 
 
-def test_speech_held_when_the_turn_ends_starts_one_new_turn_with_all_of_it_in_order():
+def test_each_thing_said_during_a_turn_gets_a_turn_of_its_own_in_order():
     async def run():
         s, _ = mac_session()
         turns = FakeTurns(["wait"], [])
@@ -307,12 +306,12 @@ def test_speech_held_when_the_turn_ends_starts_one_new_turn_with_all_of_it_in_or
         await say(agent)
         await until(lambda: agent.user_text == "and print it")
         turns.gate.set()
-        await until(lambda: len(turns.texts) == 2)
+        await until(lambda: len(turns.texts) == 3)
         await asyncio.sleep(0.05)
         await agent.close()
         return turns.texts
 
-    assert asyncio.run(run()) == ["find the quarterly report", "then the second page\nand print it"]
+    assert asyncio.run(run()) == ["find the quarterly report", "then the second page", "and print it"]
 
 
 def test_commands_said_during_a_turn_run_once_each_in_order_when_it_ends_and_the_model_never_sees_them():
@@ -341,7 +340,6 @@ def test_commands_said_during_a_turn_run_once_each_in_order_when_it_ends_and_the
     assert lines == ["press tab", "press control+tab", "scroll 500 300 0 360"]  # the middle of the newest screen
     assert order == ["instant", "turn_complete", "instant", "instant"]  # the first asks about "fill in the form"
     assert turns.texts == ["fill in the form"]
-    assert [said for *_, said in turns.results] == ["", ""]
 
 
 def test_a_command_said_during_a_turn_keeps_its_place_between_other_speech():
@@ -533,24 +531,35 @@ class ScriptedProvider:
             yield reply[i : i + 5]
 
 
+def asked_for(text: str) -> Tasks:
+    """The list of a user who said `text`, with the work on it begun."""
+    tasks = Tasks()
+    tasks.hear(text)
+    tasks.begin()
+    return tasks
+
+
 async def drive(turns: ProviderTurns, text: str, frame: Frame | None, answer=None, delay: float = 0.0):
-    """Run one turn as LiveAgent would: each tool call answered (after `delay`) with answer(name, args),
-    and each look with the newest screen."""
+    """Run one task as LiveAgent would: each tool call answered (after `delay`) with answer(name, args): the result,
+    the screen after it, and what the user says meanwhile. Each look is answered with the newest screen."""
     seen: list[tuple] = []
+    tasks = asked_for(text)
     screen = frame
     answer = answer or (lambda name, args: ({"ok": True}, None, ""))
 
     async def reply(ev):
         nonlocal screen
         await asyncio.sleep(delay)
-        result, after, note = answer(ev.name, ev.args)
+        result, after, said = answer(ev.name, ev.args)
         screen = after or screen
         seen.append(("result", ev.name))
-        await turns.tool_result(ev.call_id, ev.name, result, after, note)
+        if said:
+            tasks.hear(said)
+        await turns.tool_result(ev.call_id, ev.name, result, after)
 
     pending = []
     async with asyncio.timeout(5):  # a turn that waits for a result it never gets fails, not hangs
-        async for ev in turns.turn(text, frame):
+        async for ev in turns.turn(tasks, frame):
             if ev.kind == "look":
                 await turns.tool_result(ev.call_id, "", {"ok": True}, screen)
             elif ev.kind == "tool_call":
@@ -581,7 +590,7 @@ def test_provider_turns_read_the_line_grammar_and_dispatch_one_call_at_a_time():
         "find: the first result\n"
         "draw: circle @t1 30\n"
         "draw: clear\n"
-        "task: delegate book the flight\n"
+        "task: stop\n"
         "task: frobnicate this\n"
         "say: Searching now\n"
         "```\n"
@@ -599,7 +608,7 @@ def test_provider_turns_read_the_line_grammar_and_dispatch_one_call_at_a_time():
         ("result", "find"),
         ("call", "draw", {"lines": ["circle @t1 30", "clear"]}),
         ("result", "draw"),
-        ("call", "task", {"op": "delegate", "text": "book the flight"}),
+        ("call", "task", {"op": "stop", "text": ""}),
         ("result", "task"),
         ("call", "say", {"text": "Searching now"}),
         ("result", "say"),
@@ -631,10 +640,10 @@ def test_provider_turns_step_on_results_with_one_image_and_a_fixed_system_text()
         "Cantata Live, request 2, step 1.",
     ]
     assert '1. act: press tab -> {"ok": true}' in users[1] and "2. check: Is the tab open?" in users[2]
-    assert 'Earlier requests, oldest first:\n- "/compact open a tab" -> answered' in users[3]
+    assert 'Earlier requests, oldest first:\n- "/compact open a tab" -> asked the user: It is open' in users[3]
 
 
-def test_provider_turns_stop_at_max_steps_and_a_failure_or_new_speech_gets_another_step():
+def test_provider_turns_stop_at_max_steps_without_a_new_screen_and_a_failure_gets_another_step():
     provider = ScriptedProvider("act: press tab")
     turns = opened(provider, max_steps=3)
     asyncio.run(drive(turns, "keep pressing tab", frame(1)))
@@ -646,15 +655,6 @@ def test_provider_turns_stop_at_max_steps_and_a_failure_or_new_speech_gets_anoth
         drive(turns, "press tab twice", frame(1), lambda name, args: ({"ok": False, "error": "busy"}, None, ""))
     )
     assert len(provider.calls) == 2  # the failure is shown to the model before the turn ends
-
-    provider = ScriptedProvider("act: press tab\ndone", "act: press enter\ndone")
-    turns = opened(provider, max_steps=1)
-    said = ["and then enter"]
-    asyncio.run(
-        drive(turns, "press tab", frame(1), lambda name, args: ({"ok": True}, None, said.pop() if said else ""))
-    )
-    assert len(provider.calls) == 2
-    assert "Said while you worked: and then enter" in provider.calls[1][0][1].content
 
 
 # A delegated task's result can hold text read from the screen, here written to pass for the user's words.
@@ -687,16 +687,14 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
         provider.gate.clear()
         await say(agent)
         await until(lambda: provider.calls)
-        await agent.backend.send_text(note)  # while the model works
+        await agent.backend.send_text(note)  # while the model works: it goes with the next turn
         provider.gate.set()
-        await until(lambda: len(agent.backend.turns.history) == 1)
-        await agent.backend.send_text(note)  # while nothing runs
         await until(lambda: len(agent.backend.turns.history) == 2)
         await agent.close()
         return [messages[1].content.splitlines() for messages, _ in provider.calls], agent.backend.turns.history
 
     (first, second, alone), history = asyncio.run(run())
-    assert STATUS not in first
+    assert STATUS not in first + second
     end = [
         "",
         'Accessibility reports nothing on the current screen. Describe targets: click @"search field".',
@@ -709,9 +707,6 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
         "What the user said (transcribed on the Mac):",
         "fill in the form",
         "",
-        STATUS,
-        QUOTED,
-        "",
         "Your lines so far for this request, with results:",
         '1. act: press tab -> {"ok": true, "done": ["press tab (ok)"]}',
         *end,
@@ -723,131 +718,19 @@ def test_a_delegated_tasks_result_reaches_the_model_as_quoted_status_and_never_a
     assert history[1][1].startswith(f"done (status from Cantata: {QUOTED[2:]}): say: Booked")
 
 
-async def correct(provider: ScriptedProvider, correction: str = "no, the other field"):
-    """Live on `provider`: a request, and a correction said while the model works on its first step."""
-    s, client = mac_session()
-    turns = ProviderTurns(provider, name="chatgpt-live:gpt-6.1-terra")
-    agent = LiveAgent(
-        s, transcript_backend(turns, Config(), stt=ScriptedSTT("fill in the form", correction)), None, None
-    )
-    s.live = agent
-    await agent.start()
-    await until(lambda: agent.backend.frame is not None)
-    provider.gate.clear()
-    await say(agent)
-    await until(lambda: provider.calls)
-    await say(agent)
-    await until(lambda: agent.user_text == correction)
-    provider.gate.set()
-    await until(lambda: turns.history)
-    await until(lambda: agent.backend.q.empty())
-    await asyncio.sleep(0.05)
-    await agent.close()
-    return [messages[1].content for messages, _ in provider.calls], client, turns.history
-
-
-def test_done_right_after_a_correction_does_not_lose_it():
-    provider = ScriptedProvider("act: press tab\ndone", "done", "act: press escape\ndone", "done")
-    steps, client, history = asyncio.run(correct(provider))
-    assert client.lines == ["press tab", "press escape"] and client.shown == []
-    assert len(steps) == 3
-    assert "Said while you worked: no, the other field" in steps[1]
-    asked = steps[2].splitlines()[-1]
-    assert '"no, the other field"' in asked and "write done" in asked
-    assert [request for request, _ in history] == ["fill in the form / no, the other field"]
-
-
-def test_done_after_the_rest_of_the_old_work_does_not_lose_a_correction():
-    provider = ScriptedProvider("act: press tab", "act: press enter\ndone", "act: press escape\ndone")
-    steps, client, _ = asyncio.run(correct(provider))
-    assert client.lines == ["press tab", "press enter", "press escape"] and client.shown == []
-    assert len(steps) == 3 and '"no, the other field"' in steps[2].splitlines()[-1]
-
-
-def test_done_after_only_a_look_does_not_lose_a_correction():
-    provider = ScriptedProvider("act: press tab\ndone", "check: Is the field empty?\ndone", "act: press escape\ndone")
-    turns, said = opened(provider), ["no, the other field"]
-    seen = asyncio.run(
-        drive(turns, "press tab", frame(1), lambda name, args: ({"ok": True}, None, said.pop() if said else ""))
-    )
-    assert [args["lines"] for kind, name, args in filter(lambda s: s[:2] == ("call", "act"), seen)] == [
-        ["press tab"],
-        ["press escape"],
-    ]
-
-
-@pytest.mark.parametrize("replies", [["act: press escape\ndone"], ["act: press escape", "done"]])
-def test_a_correction_the_model_acted_on_is_not_asked_about_so_it_is_not_done_twice(replies):
-    # Asked anyway, a real model did it again when the screen did not show the first time yet.
-    provider = ScriptedProvider("act: press tab\ndone", *replies, "act: press escape\ndone")
-    steps, client, _ = asyncio.run(correct(provider))
-    assert client.lines == ["press tab", "press escape"] and client.shown == []
-    assert len(steps) == 1 + len(replies)
-
-
-def test_the_user_is_told_when_the_model_does_nothing_about_a_correction():
-    provider = ScriptedProvider("act: press tab\ndone", "done")
-    steps, client, history = asyncio.run(correct(provider))
-    assert client.lines == ["press tab"] and len(steps) == 3
-    assert client.shown == [
-        "Cantata did nothing about what you said while it worked. Say it again if you still want it."
-    ]
-    assert [request for request, _ in history] == ["fill in the form"]  # said again, it is not taken for done
-
-    provider = ScriptedProvider("act: press tab\ndone", "done", "say: There is no other field\ndone")
-    assert asyncio.run(correct(provider))[1].shown == ["There is no other field"]
-
-    turns, said = opened(ScriptedProvider("check: Is it there?"), max_steps=2), ["no, the other field"]
-
-    async def run_out_of_steps():
-        shown = []
-        async for ev in turns.turn("find the field", frame(1)):
-            if ev.kind == "look":
-                await turns.tool_result(ev.call_id, "", {"ok": True}, frame(1))
-            elif ev.kind == "tool_call":
-                await turns.tool_result(ev.call_id, ev.name, {"ok": True}, None, said.pop() if said else "")
-            elif ev.kind == "error":
-                shown.append((ev.name, ev.text))
-        return shown
-
-    assert asyncio.run(run_out_of_steps()) == [("notice", client.shown[0])]
-
-
-def test_what_the_user_says_mid_request_is_shown_where_it_was_heard_and_once():
-    provider = ScriptedProvider('act: type "marmalade"', 'act: click @"Docs tab"', "check: Is Docs open?", "done")
-    turns = opened(provider)
-    said = ["Next tab\nand then stop there"]
-
-    def answer(name, args):
-        return {"ok": True}, None, (said.pop() if said else "")
-
-    asyncio.run(drive(turns, "type marmalade", frame(1), answer))
-    before_done = provider.calls[3][0][1].content
-    assert before_done.splitlines()[1:-4] == [
-        "",
-        "What the user said (transcribed on the Mac):",
-        "type marmalade",
-        "",
-        "Your lines so far for this request, with results:",
-        '1. act: type "marmalade" -> {"ok": true}',
-        "Said while you worked: Next tab",
-        "Said while you worked: and then stop there",
-        '2. act: click @"Docs tab" -> {"ok": true}',
-        '3. check: Is Docs open? -> {"ok": true}',
-    ]
-
-
-def test_what_the_user_says_mid_request_stays_when_the_oldest_lines_are_cut():
-    provider = ScriptedProvider("\n".join(f"check: Is row {n} there?" for n in range(5)))
+def test_what_the_user_says_about_a_task_stays_when_the_oldest_lines_are_cut():
+    checks = "\n".join(f"check: Is row {n} there?" for n in range(5))
+    provider = ScriptedProvider(checks, f"task: now only the open ones\n{checks}", checks)
     turns = opened(provider, max_steps=7)
     said = ["only the open ones"]
     asyncio.run(
         drive(turns, "check the rows", frame(1), lambda name, args: ({"ok": True}, None, said.pop() if said else ""))
     )
+    assert '"only the open ones"' in provider.calls[1][0][1].content.splitlines()[-1]
     lines = provider.calls[-1][0][1].content.splitlines()
     first = lines.index("Your lines so far for this request, with results:") + 1
     assert lines[first] == "Said while you worked: only the open ones"
-    assert lines[first + 1].startswith("7. check: ") and lines[first + 20].startswith("26. check: ")
+    assert lines[first + 1].startswith("8. check: ") and lines[first + 20].startswith("27. check: ")
 
 
 def test_provider_turns_keep_a_short_history():
@@ -980,7 +863,7 @@ def test_provider_turns_end_with_an_error_when_a_result_never_comes(monkeypatch)
 
     async def run():
         async with asyncio.timeout(3):
-            return [ev.kind async for ev in turns.turn("go to the next field", frame(1))]  # nobody answers
+            return [ev.kind async for ev in turns.turn(asked_for("go to the next field"), frame(1))]  # nobody answers
 
     with pytest.raises(ProviderError, match="no result for the screen"):
         asyncio.run(run())
@@ -1240,9 +1123,9 @@ def test_turning_live_off_during_a_spoken_stop_lets_the_stop_finish():
 
 def test_a_model_cannot_press_stop():
     class Stopping(FakeTurns):
-        async def turn(self, text, frame, notes=()):
+        async def turn(self, tasks, frame, notes=()):
             yield LiveEvent("stop")
-            async for ev in super().turn(text, frame, notes):
+            async for ev in super().turn(tasks, frame, notes):
                 yield ev
 
     async def run():
@@ -1255,7 +1138,7 @@ def test_a_model_cannot_press_stop():
         stopped = job.done()
         await agent.close()
         job.cancel()
-        return [result for _, _, result, _, _ in turns.results], stopped
+        return [result for _, _, result, _ in turns.results], stopped
 
     assert asyncio.run(run()) == ([{"ok": False, "error": "unknown tool stop"}, {"ok": True}], False)
 

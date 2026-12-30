@@ -163,6 +163,7 @@ class Text(TranscriptLiveBackend):
     """The transcript core. The test is the text model: it makes the calls and ends the turn."""
 
     served_model = ""
+    works = False  # on a task: a command that is said now waits for its end
 
     def __init__(self):
         self.inbox, self.results, self.answered = asyncio.Queue(), [], asyncio.Event()
@@ -175,13 +176,15 @@ class Text(TranscriptLiveBackend):
     async def warm(self):
         return None
 
-    async def turn(self, text, frame, notes=()):
+    async def turn(self, tasks, frame, notes=()):
+        self.works = True
         while (call := await self.inbox.get()) is not None:
             self.answered.clear()
             yield LiveEvent("tool_call", call_id=f"c{len(self.results)}", name=call[0], args=call[1])
             await self.answered.wait()
+        self.works = False
 
-    async def tool_result(self, call_id, name, result, frame, said="", notes=()):
+    async def tool_result(self, call_id, name, result, frame):
         self.results.append(result)
         self.answered.set()
 
@@ -277,10 +280,9 @@ def live(
                 await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
                 model.voice_gate = None
             elif isinstance(step, str):
-                ran = len(agent.metrics.tool_calls)
                 await says(step)
-                if backend == "text" and instant.match(step) and model._turn is None:  # else it waits for the turn
-                    await until(lambda: len(agent.metrics.tool_calls) > ran)  # noqa: B023 - awaited here
+                if backend == "text" and instant.match(step):
+                    await until(lambda: model.works or model._turn is None)
             else:
                 n = len(model.results) + 1
                 await model.calls("act", {"lines": step})
@@ -489,8 +491,7 @@ ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, OPEN_NOTE, ENDS, "the second one", RETURN], 1),
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, COUGHS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, "mm", OPEN_NOTE, ENDS, "that one", RETURN], 1),
-        # A question with a risky word asks once, for as long as it is one of the eight.
-        (["did Lena reply?", ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
+        # A question with a risky word asks, for as long as it is one of the eight.
         (["did Lena reply?", *[ENDS, "what time is it?"] * 6, ENDS, "a new line", RETURN], 1),
         (["did Lena reply?", *[ENDS, "what time is it?"] * 7, ENDS, "a new line", RETURN], 0),
         (["bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
@@ -508,6 +509,12 @@ def test_the_last_eight_things_the_user_said_count(steps, asked, backend):
     assert len(live(*steps, backend=backend, focus=NOTE).asked) == asked
 
 
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_yes_covers_all_that_was_said_or_one_task_where_live_keeps_a_list(backend):
+    steps = ["did Lena reply?", ENDS, "a new line", RETURN, ENDS, "one more", RETURN]
+    assert len(live(*steps, backend=backend, focus=NOTE).asked) == (2 if backend == "text" else 1)
+
+
 @pytest.mark.parametrize(
     "steps, asked",
     [
@@ -515,8 +522,9 @@ def test_the_last_eight_things_the_user_said_count(steps, asked, backend):
         (["send it to Lena", OPEN_NOTE, ENDS, "scroll down", "yes, that one", RETURN], 1),
         (["send it to Lena", ENDS, *["scroll down"] * 6, "yes, that one", RETURN], 1),
         (["send it to Lena", ENDS, *["scroll down"] * 7, "yes, that one", RETURN], 0),
-        (["type reply later", "press enter", "next tab", "press enter"], 2),  # the gate itself asks for the first
-        (["bring up my note", OPEN_NOTE, ENDS, "send it to Lena", ENDS, "press enter", "a new line", RETURN], 1),
+        # A yes covers the command it was given for. "Reply" and "send it" are tasks of their own, and still count.
+        (["type reply later", "press enter", "next tab", "press enter"], 3),  # the gate itself asks for the first
+        (["bring up my note", OPEN_NOTE, ENDS, "send it to Lena", ENDS, "press enter", "a new line", RETURN], 2),
         # A command waits for the running turn, and what is said after it waits behind it.
         (["bring up my note", OPEN_NOTE, "next tab", "send it to Lena", ENDS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
         # A yes does not cover what the model was not given yet.
