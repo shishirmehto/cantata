@@ -19,7 +19,7 @@ extension LiveFollowsModelTests {
         s.brain.baseEnvironment = [:]
         s.tasks = []
         s.brain.logURL = saved.brain.logURL
-        s.brainURL = brain.url
+        brain.serve(s)
         s.consent.accept(s.consentItems(includeLive: true))
         #expect(s.onlyMyVoice)
         return s
