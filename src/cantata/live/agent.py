@@ -72,7 +72,7 @@ NOT_LISTED_FIND = """When what you need is on the screenshot but not in the list
 LIST_LINE = """- task(op, words): you do the user's tasks one at a time, and get the next one when this one is done. Name a task by the first words the user said for it.
     When the user asks for separate things, write a task line for each one after the first, before anything else: "mute the video, then open my mail" is task: add open my mail. Then do the first one only. The steps of one job are one task: do not split "set the date and save it".
     What the user says while you work waits as the next task. If it is about what you do now, such as a correction, an answer or "what is left", write task: now with its first words, then do it.
-    When the user answers what you asked about an earlier task, or wants one that was not done after all, first write task: now with the first words of that task.
+    An earlier task that failed or asked the user something is still open. When what the user says now answers it, or asks to try it again, your first line is task: now with the first words of that earlier task. Then do it.
     task: drop takes a task off the list when the user does not want it. task: stop ends all of them."""
 SCREEN_PROMPT = f"""You are Cantata, a voice and screen assistant on the user's {COMPUTER}. The user talks, you see their screen as a screenshot, and you do what they ask on it.
 
