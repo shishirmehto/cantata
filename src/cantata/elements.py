@@ -55,7 +55,9 @@ ACTIONABLE = {
 
 _TIME = r"\d+(?::\d\d){1,2}"
 CLOCK = re.compile(rf"{_TIME}(?:\s*/\s*{_TIME})?")  # a time that runs, such as 0:41 / 3:20 beside a video's buttons
-CONTENT = {"AXStaticText", "AXRow", "AXCell"}  # their value is what they show, not what was typed or chosen
+CONTENT = {"AXStaticText", "AXRow", "AXCell"}  # the text to read on a screen
+# Their value is only what they show. The value of any other role is input or a state: typing or a choice changes it.
+SHOWN = CONTENT | {"AXButton", "AXLink", "AXMenuItem"}
 # What a press on goes to the thing itself, whatever text is shown there.
 SURFACES = {"AXCell", "AXRow", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 
@@ -206,13 +208,15 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict], mine: Seque
     - It has a twin, of the same role and visible names: its value and all text on the screen, also in text fields,
       must be the same, in the same place.
     - It is the only one of its kind: the words on its line must be the same.
-    What Live pressed itself since (`mine`, of `then`) may have another value: Live typed or ticked it."""
+    Input that Live pressed itself since (`mine`, of `then`) may have another value: Live typed or ticked it."""
+    mine = [e for e in mine if e["role"] not in SHOWN]
 
     def named(e: dict) -> dict:
-        """The names of `e`. A value is one when it has words and nothing else names `e`."""
+        """The names of `e`. When nothing else names it, its value does: what it shows, or input with words."""
         names = names_at(0, 0, e)
-        words = any(c.isalpha() for c in names.get("value", "")) and not element_name({**names, "id": ""})
-        return names if e["role"] in CONTENT or words else {**names, "value": ""}
+        says = e["role"] in SHOWN or any(c.isalpha() for c in names.get("value", ""))
+        by_value = says and not element_name({**names, "id": ""})
+        return names if e["role"] in CONTENT or by_value else {**names, "value": ""}
 
     def same(a: dict, b: dict, value: bool = False) -> bool:
         """Whether `b` now is `a` of `then`, by its names, or by its `value` whatever names it."""
