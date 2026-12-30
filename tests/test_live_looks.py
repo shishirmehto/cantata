@@ -341,8 +341,10 @@ class Fields(Desktop):
                 self.focus = next(e for e in self.elements if centre(e) == (x, y))
                 if self.focus["role"] == "AXCheckBox":
                     self.focus["value"] = str(1 - int(self.focus["value"]))
-            else:
-                self.focus["value"] = "" if verb == "press" else self.focus.get("value", "") + json.loads(rest)
+            elif item["line"] == "press cmd+a":
+                self.focus["value"] = ""
+            elif verb == "type":
+                self.focus["value"] = self.focus.get("value", "") + json.loads(rest)
 
 
 EVE = "Mail from Eve"
@@ -370,6 +372,39 @@ def test_a_list_of_names_in_text_fields_never_makes_a_pick_open_the_wrong_one(af
 
     _, asked = asyncio.run(request(client, Writer([*wrote, changes, "act: click #2\ndone"], "done")))
     assert len(client.lines) == len(wrote[:2]) and "stale_target: #2" in asked[1]
+
+
+@pytest.mark.parametrize("role", ["AXTextField", "AXImage"])
+@pytest.mark.parametrize("then", [["double"], ["click"], ["drag"], ["press cmd+c", "double"]], ids=" ".join)
+@pytest.mark.parametrize(
+    "after", [[ZOE, ANN, BOB, EVE], [ZOE, ANN, BOB], [ANN, ZOE, EVE]], ids=["in", "out", "replaced"]
+)
+def test_a_click_that_changed_nothing_never_excuses_another_name(after, then, role):
+    def files(names):
+        return [SAVE, *(row(200 + 40 * i, role=role, value=name) for i, name in enumerate(names))]
+
+    client = Fields(files([ANN, BOB, EVE]))
+    lines = ["click #3", *(line if " " in line else f"{line} #3" for line in then)]
+    lines = [line.replace("drag #3", "drag #3 #1") for line in lines]
+
+    async def new_file():
+        client.elements = files(after)
+
+    first = [piece for n, line in enumerate(lines[:-1], 1) for piece in (f"act: {line}\n", ran(lambda: client, n))]
+    _, asked = asyncio.run(request(client, Writer([*first, new_file, f"act: {lines[-1]}\ndone"], "done")))
+    assert len(client.lines) == len(lines) - 1 and "stale_target: #3" in asked[1]
+
+
+def test_typing_counts_for_the_last_field_that_live_clicked_only():
+    client = Fields([field_at(100 + 40 * i) for i in range(3)])
+
+    async def another_types_in_the_first():
+        client.elements[0]["value"] = "by hand"
+
+    first = ["act: click #1\n", "act: click #2\n", 'act: type "tea"\n', ran(lambda: client, 3)]
+    provider = Writer([*first, another_types_in_the_first, "act: click #3\ndone"], "done")
+    _, asked = asyncio.run(request(client, provider))
+    assert len(client.lines) == 3 and "stale_target: #3" in asked[1]
 
 
 def field_at(y, **names):
@@ -400,8 +435,17 @@ ADD = [{**SAVE, "title": "Add", "x": 700, "y": 100 + 40 * i} for i in range(3)]
             [step for i in (1, 2, 3) for step in (f"click #{i}", 'type "2"', f"click #{i + 3}")],
         ),
         ([tick_box(100), tick_box(140)], ["click #1", "click #1", "click #2"]),
+        (filled(3), ["click #2", "press cmd+a", 'type "new"', "double #2"]),
     ],
-    ids=["2 fields", "4 fields", "3 amounts", "a search and one of two", "a quantity in each row", "a box twice"],
+    ids=[
+        "2 fields",
+        "4 fields",
+        "3 amounts",
+        "a search and one of two",
+        "a quantity in each row",
+        "a box twice",
+        "the same field again",
+    ],
 )
 def test_what_live_types_and_ticks_itself_never_makes_its_next_pick_stale(screen, lines):
     client = Fields([dict(e) for e in screen])
