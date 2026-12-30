@@ -188,6 +188,10 @@ def refs(line: str) -> list[re.Match]:
         at = m.end()
 
 
+# Keys that leave typing in the field that was clicked. A brain on Windows reads "delete" as forwarddelete.
+IN_FIELD = [{"cmd", "a"}, *({key} for key in ("delete", "forwarddelete", "left", "right", "up", "down"))]
+
+
 @dataclass
 class Seen:
     """The screen a model that looks wrote its lines from: one per step."""
@@ -196,14 +200,16 @@ class Seen:
     changed: list[dict] = field(default_factory=list)  # input in that list whose value its lines changed
     clicked: list[dict] = field(default_factory=list)  # the #N of the last click, where typing goes
 
-    def ran(self, line: str, verb: str) -> None:
-        """Note what `line` changed. A click alone changes no text field: typing into it does."""
-        if verb in ("click", "double", "drag"):
+    def ran(self, line: str, cmd: Command) -> None:
+        """Note what `line`, which ran as `cmd`, changed. A click alone changes no text field: typing into it does."""
+        if cmd.verb in ("click", "double", "drag"):
             numbers = [int(m.group(4)[1:]) for m in refs(line) if m.group(4)]
             on = [e for n in numbers if self.elements and (e := self.elements.shown(n))]
             self.changed += [e for e in on if e["role"] not in SHOWN | SURFACES]
-            self.clicked = [] if verb == "drag" else on
-        elif verb in TEXT_VERBS:
+            self.clicked = [] if cmd.verb == "drag" else on
+        elif cmd.verb == "press" and set(cmd.args["keys"]) not in IN_FIELD:
+            self.clicked = []
+        elif cmd.verb in TEXT_VERBS:
             self.changed += [e for e in self.clicked if e["role"] in SURFACES - SHOWN]
 
 
@@ -788,7 +794,7 @@ class LiveAgent:
                     return {"ok": False, "done": done, "error": STOPPED if stopped else status}
                 self._ran_t = self.last_act_t
                 if self.seen is not None and isinstance(cmd := parse_line(resolved), Command):
-                    self.seen.ran(line.strip(), cmd.verb)
+                    self.seen.ran(line.strip(), cmd)
         if len(lines) > MAX_LINES:
             return {"ok": False, "done": done, "error": not_run("act", lines[MAX_LINES:])}
         return {"ok": True, "done": done}
