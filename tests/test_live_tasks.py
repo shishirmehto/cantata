@@ -394,7 +394,8 @@ def test_nothing_on_the_list_runs_after_stop(moments):
     app.send = send
     replies = ["act: press up\ndone", "act: press down\ndone", "act: press end\ndone"]
     first = "task: add go up\ntask: add go down\nuser: next tab\nact: press tab\nact: press end\ndone"
-    play(app, Script(first, *replies), "go to the end, go up, go down")
+    stopped = lambda: hasattr(app, "stopping") and app.stopping.done()  # noqa: E731 - on a fast run after the list
+    play(app, Script(first, *replies), "go to the end, go up, go down", stopped)
     assert len(app.lines) <= app.at_stop + 1  # the line that was on its way
     assert not {state for _, state in app.list} & {"queued", "active"}
 
