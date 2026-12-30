@@ -44,7 +44,7 @@ class Mac(MacClient):
             self.session.resolve(ev["data"]["query_id"], {"elements": self.screen, "frame": [1280, 800]})
         elif ev["type"] == "confirm.request":
             self.asked.append(ev["data"]["summary"])
-            answers = asyncio.create_task(self.answer(ev["data"]["confirm_id"]))
+            answers = asyncio.create_task(self.confirms(ev["data"]["confirm_id"]))
             answers.add_done_callback(lambda task: task.result())
         await super().send(msg)
         for item in ev["data"]["cmds"] if ev["type"] == "computer.commands" else ():
@@ -55,7 +55,7 @@ class Mac(MacClient):
                 self.focus = next(e for e in self.screen if 0 <= x - e["x"] < e["w"] and 0 <= y - e["y"] < e["h"])
             self.focus = SHORTCUTS.get(item["line"], self.focus)
 
-    async def answer(self, confirm_id):
+    async def confirms(self, confirm_id):
         if before_yes := self.before_yes.get(len(self.asked)):
             await before_yes()
         self.session.resolve(confirm_id, self.approve)
