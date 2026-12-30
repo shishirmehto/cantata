@@ -758,6 +758,7 @@ class ProviderTurns:
         left_out: list[str] = []  # of what was said, what a "done" may have left out
         old_work = False  # the model had more to do when it was said, so its next lines may not be for it
         closing = NEXT
+        asked_for_a_line = False  # the model wrote none, and was asked for one: once per request
         steps: list[Step] = []  # this request's calls and results
         outcome = "not finished"
         reply: Reply | None = None
@@ -820,8 +821,11 @@ class ProviderTurns:
                 if timing is not None and (timing.input_tokens or timing.output_tokens):
                     usage = Usage(in_text=timing.input_tokens or 0, out_text=timing.output_tokens or 0)
                     yield LiveEvent("usage", usage=usage)
-                if not calls and (not reply.done or (reply.ignored and not steps)):
-                    closing = NO_LINES
+                if not calls and (not reply.done or reply.ignored):
+                    if asked_for_a_line:
+                        outcome = f"stopped after {step} steps"
+                        break
+                    closing, asked_for_a_line = NO_LINES, True
                 elif heard:
                     budget = max(budget, step + 1)  # what the user said, or Cantata noted, gets a step
                 elif not failed and (reply.done or (calls and chatter)):

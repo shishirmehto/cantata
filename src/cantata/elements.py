@@ -203,12 +203,14 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
     """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
     the client's ElementCheck), and nothing new where a press on it lands. Else None. None too when it may belong to
     something else now, as in a list that a new row pushed on:
-    - It has a twin, of the same role and visible names: all text on the screen must be the same, in the same place.
+    - It has a twin, of the same role and visible names: its value and all text on the screen, also in text fields,
+      must be the same, in the same place.
     - It is the only one of its kind: the words on its line must be the same."""
 
     def named(e: dict) -> dict:
         names = names_at(0, 0, e)
-        if e["role"] not in CONTENT:
+        has_name = e["role"] not in ("AXButton", "AXLink", "AXMenuItem") or element_name({**names, "id": ""})
+        if e["role"] not in CONTENT and has_name:
             names.pop("value", None)  # typing or a choice changes it
         return names
 
@@ -222,13 +224,17 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
 
     then, now = list(then), list(now)
     again = next((e for e in now if named(e) == named(el) and near(e, el)), None)
-    was, are = ([e for e in es if e["role"] in CONTENT] for es in (then, now))
+    if again is None:
+        return None
     kind = {**named(el), "id": ""}
-    if any(sum({**named(e), "id": ""} == kind for e in es) > 1 for es in (then, now)):
-        same = len(was) == len(are) and all(named(a) == named(b) and near(a, b) for a, b in zip(was, are))
+    twin = any(sum({**named(e), "id": ""} == kind for e in es) > 1 for es in (then, now))
+    was, are = ([e for e in es if e["role"] in (CONTENT | SURFACES if twin else CONTENT)] for es in (then, now))
+    if twin:
+        pairs = [(el, again), *zip(was, are)]
+        same = len(was) == len(are) and all(names_at(0, 0, a) == names_at(0, 0, b) and near(a, b) for a, b in pairs)
     else:
         same = [named(e) for e in was if on_line(e)] == [named(e) for e in are if on_line(e)]
-    if again is None or not same:
+    if not same:
         return None
     parts = [named(e) for e in parts_at(el, then, *centre(el))]
     return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
