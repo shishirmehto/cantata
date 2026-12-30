@@ -83,7 +83,7 @@ import Testing
                                    mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
         let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
-                                focusContext: "Delete it?", focusAfterCmd: "c_000000000001")
+                                focusContext: "Delete it?", focusAfterCmd: "c_000000000001", focusSettled: true)
         let stateProps = defs["ClientState"]?["properties"] as? [String: Any]
         let focusProps = (stateProps?["ax_focus"] as? [String: Any])?["properties"] as? [String: Any]
         #expect(try keys(state.ax_focus!) == Set(focusProps?.keys ?? [:].keys))
