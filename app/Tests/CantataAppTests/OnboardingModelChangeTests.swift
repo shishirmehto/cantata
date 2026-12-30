@@ -57,7 +57,7 @@ import Testing
 /// replaced the Anthropic key must not keep the old list, whose Claude has no key now.
 @MainActor
 @Test func aMacThatAlreadyPickedAutoMovesToClaudeCode() {
-    let suite = "ai.gistly.cantata.app.auto-members-tests"
+    let suite = "io.github.shishirmehto.cantata.app.auto-members-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
