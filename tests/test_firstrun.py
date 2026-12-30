@@ -146,14 +146,14 @@ class _Run:
 
 def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     _clear_keys(monkeypatch)
-    monkeypatch.setenv("CANTATA_KEYCHAIN_SERVICE", "ai.gistly.cantata.test")
+    monkeypatch.setenv("CANTATA_KEYCHAIN_SERVICE", "io.github.shishirmehto.cantata.test")
     run = _Run("OpenRouter", True)
     app = app_selection(run)
     assert app == ("OpenRouter", True)
     keychain_call = run.calls[1]
     assert keychain_call[:2] == ["/usr/bin/security", "find-generic-password"]
     assert "-w" not in keychain_call and "-g" not in keychain_call  # never reads the secret
-    assert keychain_call[keychain_call.index("-s") + 1] == "ai.gistly.cantata.test"
+    assert keychain_call[keychain_call.index("-s") + 1] == "io.github.shishirmehto.cantata.test"
     lines = selected_key_report(Config(provider="openrouter:x/y"), *app)
     assert lines[0] == "Selected model: openrouter:x/y. Its key OPENROUTER_API_KEY is NOT set in this terminal."
     assert "saved in the Keychain" in lines[1] and "only to the brain the app starts" in lines[1]

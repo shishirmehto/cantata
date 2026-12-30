@@ -24,7 +24,7 @@ import SwiftUI
 /// window (rendered from the app's own views, not a screen capture). Exits 0
 /// when the dry run finished.
 enum SelfTest {
-    static let suite = "ai.gistly.cantata.app.selftest"
+    static let suite = "io.github.shishirmehto.cantata.app.selftest"
     static var keep: [AnyObject] = []
     static var started = Date()
     static var result: [String: Any] = [:]

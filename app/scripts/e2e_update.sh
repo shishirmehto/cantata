@@ -17,7 +17,7 @@ W="$ROOT/.scratch/e2e-update"
 APPS="$W/Applications"
 APP="$APPS/Cantata.app"
 PROFILE="$W/profile"
-ID="ai.gistly.cantata.app.e2e-stub"
+ID="io.github.shishirmehto.cantata.app.e2e-stub"
 
 [ -x "$PY" ] || { echo "missing $PY: run make venv" >&2; exit 2; }
 if [ ! -x "$CANTATA_CLIENT" ]; then swift build --package-path "$ROOT/app" --product cantata-client >/dev/null; fi

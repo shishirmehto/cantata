@@ -27,7 +27,7 @@ final class UpdateController: NSObject {
     /// The menu item to keep current (title and action), set by the app delegate.
     var changed: () -> Void = {}
     private var timer: Timer?
-    private let work = DispatchQueue(label: "ai.gistly.cantata.update")
+    private let work = DispatchQueue(label: "io.github.shishirmehto.cantata.update")
 
     /// The app's own folder; a dev or test run sets CANTATA_UPDATE_PROFILE
     /// so it never touches the real one.

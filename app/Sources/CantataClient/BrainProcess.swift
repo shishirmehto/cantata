@@ -29,7 +29,7 @@ public final class BrainProcess {
     public var bundlePath = Bundle.main.bundlePath
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
-    let queue = DispatchQueue(label: "ai.gistly.cantata.brain")
+    let queue = DispatchQueue(label: "io.github.shishirmehto.cantata.brain")
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]

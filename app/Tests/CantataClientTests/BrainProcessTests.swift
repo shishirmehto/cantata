@@ -220,7 +220,7 @@ import Testing
 
     @Test(.enabled(if: KeychainStoreTests.enabled)) func roundTripOnATestService() {
         let saved = KeychainStore.service
-        KeychainStore.service = "ai.gistly.cantata.test.\(UUID().uuidString)"
+        KeychainStore.service = "io.github.shishirmehto.cantata.test.\(UUID().uuidString)"
         defer { KeychainStore.service = saved }
         let account = "OPENROUTER_API_KEY"
         #expect(!KeychainStore.has(account: account))

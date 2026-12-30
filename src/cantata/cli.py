@@ -268,9 +268,9 @@ KEY_ENV_FOR = {
 }
 
 # Cantata.app: provider names in Settings -> brain vendor. Keys live in the
-# login Keychain (service ai.gistly.cantata.app, account = env var name) and reach
+# login Keychain (service io.github.shishirmehto.cantata.app, account = env var name) and reach
 # only the brain the app starts, as that process's environment.
-APP_ID = "ai.gistly.cantata.app"
+APP_ID = "io.github.shishirmehto.cantata.app"
 APP_PROVIDERS = {
     "openrouter": "openrouter",
     "openai": "openai",

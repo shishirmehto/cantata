@@ -9,7 +9,7 @@ import Testing
 /// picked, Live still ran, and showed, the haiku someone had once written there.
 @MainActor
 @Suite(.serialized) struct LiveFollowsModelTests {
-    static let suite = "ai.gistly.cantata.app.live-follows-model-tests"
+    static let suite = "io.github.shishirmehto.cantata.app.live-follows-model-tests"
 
     /// Settings in a throwaway suite. A session captures nothing and opens no
     /// microphone, and the brain gets no key and writes its own log.

@@ -11,7 +11,7 @@ import Testing
     let fake = FakeVoice()
 
     func withState(_ test: (AppState, UserDefaults) async throws -> Void) async throws {
-        let suite = "ai.gistly.cantata.app.only-my-voice-tests"
+        let suite = "io.github.shishirmehto.cantata.app.only-my-voice-tests"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
         defer { store.removePersistentDomain(forName: suite) }

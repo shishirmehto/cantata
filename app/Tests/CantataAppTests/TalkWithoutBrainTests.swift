@@ -7,7 +7,7 @@ import Testing
 /// nowhere, so the Cue says so instead of Thinking until the next label.
 @MainActor
 @Test func releasingTalkWithoutABrainShowsAnError() {
-    let suite = "ai.gistly.cantata.app.talk-without-brain-tests"
+    let suite = "io.github.shishirmehto.cantata.app.talk-without-brain-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -22,7 +22,7 @@ import Testing
 /// Live off while a typed task runs: the task goes on, so the Cue shows it.
 @MainActor
 @Test func liveOffWhileATaskRunsKeepsTheCueOnTheTask() {
-    let suite = "ai.gistly.cantata.app.live-off-task-tests"
+    let suite = "io.github.shishirmehto.cantata.app.live-off-task-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -38,7 +38,7 @@ import Testing
 /// A new connection starts with no label: the old brain's last one is stale.
 @MainActor
 @Test func aNewConnectionForgetsTheOldBrainsLabel() {
-    let suite = "ai.gistly.cantata.app.new-connection-tests"
+    let suite = "io.github.shishirmehto.cantata.app.new-connection-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -55,7 +55,7 @@ import Testing
 /// it does not go back to the dead brain's Working.
 @MainActor
 @Test func aDroppedBrainsLabelIsForgotten() throws {
-    let suite = "ai.gistly.cantata.app.dropped-brain-tests"
+    let suite = "io.github.shishirmehto.cantata.app.dropped-brain-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }

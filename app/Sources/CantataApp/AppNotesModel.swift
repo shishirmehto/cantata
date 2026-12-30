@@ -11,7 +11,7 @@ final class AppNotesModel: ObservableObject {
     @Published private(set) var working = false
     /// The running apps' names, as macOS reports them (localized).
     @Published private(set) var choices: [String] = []
-    private let work = DispatchQueue(label: "ai.gistly.cantata.app-notes")
+    private let work = DispatchQueue(label: "io.github.shishirmehto.cantata.app-notes")
     private let appPath: String
 
     init(appPath: String = Bundle.main.bundleURL.path) {
