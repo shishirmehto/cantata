@@ -68,6 +68,8 @@ class LiveEvent:
 
     error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
     failure the user should know about. Either text is shown to the user as Cantata's answer (say).
+
+    transcript_in: name "audio" when the text only describes what was heard: the backend has no transcript.
     """
 
     kind: str
@@ -87,6 +89,8 @@ class LiveBackend(Protocol):
     max_fps: float  # frames per second the provider accepts
     audio_rate: int  # PCM16 sample rate the provider wants (we resample if needed)
     prefers_crops: bool  # each image is a separate, costly item: send changed regions
+    not_given: int  # optional, 0: how many things the user said did not reach the model yet
+    words_first: bool  # optional, False: the model gets the transcript, so no line comes before the words it is for
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None: ...
