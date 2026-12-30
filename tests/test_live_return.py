@@ -479,20 +479,20 @@ ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
         (["send it to Lena", ENDS, "hm, let me see", ENDS, "the second one", RETURN], 1),
         (["send it to Lena", OPEN_NOTE, ENDS, "hm, let me see", ENDS, "the second one", RETURN], 1),
         (["send it to Lena", OPEN_NOTE, ENDS, "the first one", OPEN_NOTE, ENDS, "say hi", RETURN], 1),
-        # The last four things count, and no more.
-        (["send it to Lena", ENDS, "hm", ENDS, "wait", ENDS, "the second one", RETURN], 1),
-        (["send it to Lena", ENDS, "hm", ENDS, "wait", ENDS, "let me see", ENDS, "the second one", RETURN], 0),
-        (["send it to Lena", OPEN_NOTE, "mm", OPEN_NOTE, "mm", OPEN_NOTE, "mm", RETURN], 1),
+        # The last eight things count, and no more.
+        (["send it to Lena", *[ENDS, "hm"] * 6, ENDS, "the second one", RETURN], 1),
+        (["send it to Lena", *[ENDS, "hm"] * 7, ENDS, "the second one", RETURN], 0),
+        (["send it to Lena", *[OPEN_NOTE, "mm"] * 7, RETURN], 1),
         # A sound with no words is none of them.
-        (["send it to Lena", ENDS, COUGHS, COUGHS, COUGHS, COUGHS, "the second one", RETURN], 1),
+        (["send it to Lena", ENDS, *[COUGHS] * 8, "the second one", RETURN], 1),
         # Said while the model works on something else.
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, OPEN_NOTE, ENDS, "the second one", RETURN], 1),
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, COUGHS, OPEN_NOTE, ENDS, "that one", RETURN], 1),
         (["bring up my note", OPEN_NOTE, "send it to Lena", ENDS, "mm", OPEN_NOTE, ENDS, "that one", RETURN], 1),
-        # A question with a risky word asks once, for as long as it is one of the four.
+        # A question with a risky word asks once, for as long as it is one of the eight.
         (["did Lena reply?", ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 1),
-        (["did Lena reply?", ENDS, "what time is it?", ENDS, "is it raining?", ENDS, "a new line", RETURN], 1),
-        (["did Lena reply?", *[ENDS, "what time is it?"] * 3, ENDS, "a new line", RETURN], 0),
+        (["did Lena reply?", *[ENDS, "what time is it?"] * 6, ENDS, "a new line", RETURN], 1),
+        (["did Lena reply?", *[ENDS, "what time is it?"] * 7, ENDS, "a new line", RETURN], 0),
         (["bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN, ENDS, "one more", RETURN], 0),
         (["send it to Lena", ENDS, "bring up my note", OPEN_NOTE, ENDS, "a new line", RETURN], 1),
         # A yes to a key that commits empties the list. What is said after it counts.
@@ -504,17 +504,17 @@ ASKS = 'press enter (textarea "Note", to send, delete, pay or sign in)'
         (["send it to Lena", acts('type "please pay by Friday"'), ENDS, "yes", RETURN], 2),
     ],
 )
-def test_the_last_four_things_the_user_said_count(steps, asked, backend):
+def test_the_last_eight_things_the_user_said_count(steps, asked, backend):
     assert len(live(*steps, backend=backend, focus=NOTE).asked) == asked
 
 
 @pytest.mark.parametrize(
     "steps, asked",
     [
-        # An instant command is one of the four like any other.
+        # An instant command is one of the eight like any other.
         (["send it to Lena", OPEN_NOTE, ENDS, "scroll down", "yes, that one", RETURN], 1),
-        (["send it to Lena", ENDS, "scroll down", "scroll down", "yes, that one", RETURN], 1),
-        (["send it to Lena", ENDS, "scroll down", "scroll down", "scroll down", "yes, that one", RETURN], 0),
+        (["send it to Lena", ENDS, *["scroll down"] * 6, "yes, that one", RETURN], 1),
+        (["send it to Lena", ENDS, *["scroll down"] * 7, "yes, that one", RETURN], 0),
         (["type reply later", "press enter", "next tab", "press enter"], 2),  # the gate itself asks for the first
         (["bring up my note", OPEN_NOTE, ENDS, "send it to Lena", ENDS, "press enter", "a new line", RETURN], 1),
         # A command waits for the running turn, and what is said after it waits behind it.
@@ -524,11 +524,21 @@ def test_the_last_four_things_the_user_said_count(steps, asked, backend):
         (["send it to Lena", OPEN_NOTE, "next tab", "forward it to Sam", RETURN, ENDS, RETURN], 2),
         (["send it to Lena", OPEN_NOTE, "forward it to Sam", "next tab", "Sam Reed", RETURN, ENDS, RETURN], 2),
         # What Only my voice rejects does not count.
-        (["send it to Lena", ENDS, *[SomebodyElse("and another thing")] * 4, "the second one", RETURN], 1),
+        (["send it to Lena", ENDS, *[SomebodyElse("and another thing")] * 8, "the second one", RETURN], 1),
     ],
 )
-def test_with_a_transcript_core_the_last_four_things_the_user_said_count(steps, asked):
+def test_with_a_transcript_core_the_last_eight_things_the_user_said_count(steps, asked):
     assert len(live(*steps, backend="text", focus=NOTE).asked) == asked
+
+
+@pytest.mark.parametrize("backend", HEARD)
+def test_a_message_dictated_in_short_pieces_asks_before_it_goes(backend):
+    pieces = ["hi Lena", "I am on the train", "it is late again", "see you at five", "by the old bridge"]
+    typed = [step for words in pieces for step in (words, acts(f'type "{words} "'), ENDS)]
+    app = live(
+        "send Lena a message", ENDS, *typed, "that is all", RETURN, backend=backend, focus=field(label="Lena Ortiz")
+    )
+    assert app.asked == ['press enter (textarea "Lena Ortiz", to send, delete, pay or sign in)']
 
 
 @pytest.mark.parametrize("backend", HEARD)
@@ -544,9 +554,9 @@ def test_a_second_yes_does_not_cover_what_the_user_said_since_the_first():
 
 
 @pytest.mark.parametrize("backend", ["gemini, no starts", "gemini, no ends"])
-@pytest.mark.parametrize("later, asked", [(["hm", "wait"], 1), (["hm", "wait", "let me see"], 0)])
+@pytest.mark.parametrize("later, asked", [(7, 1), (8, 0)])
 def test_either_the_start_or_the_end_of_what_is_said_tells_it_apart(later, asked, backend):
-    assert len(live("send it to Lena", *later, "the second one", RETURN, backend=backend, focus=NOTE).asked) == asked
+    assert len(live("send it to Lena", *["hm"] * later, RETURN, backend=backend, focus=NOTE).asked) == asked
 
 
 @pytest.mark.parametrize("backend", EARLY)
