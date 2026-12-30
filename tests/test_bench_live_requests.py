@@ -36,19 +36,36 @@ def test_each_request_can_be_done_and_a_click_elsewhere_does_not_do_it(app):
     assert set(effects) <= {"right"}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the claude-code-live: Live needs a trusted Claude Code CLI")
-def test_the_bench_runs_a_request_through_live_and_scores_it(tmp_path):
+def bench(tmp_path, cases: str) -> list[dict]:
     claude = tmp_path / "bin" / "claude"  # never called: --oracle writes the replies
     claude.parent.mkdir()
     claude.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\n")
     claude.chmod(0o755)
     env = {"CANTATA_CLAUDE_BIN": str(claude), "CLAUDE_CONFIG_DIR": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
-    argv = [sys.executable, str(SCRIPTS / "bench_live_requests.py"), "--oracle", "--cases", "search,question"]
+    argv = [sys.executable, str(SCRIPTS / "bench_live_requests.py"), "--oracle", "--cases", cases]
     r = subprocess.run([*argv, "--out", str(tmp_path / "out")], capture_output=True, text=True, timeout=90, env=env)
     assert r.returncode == 0, r.stderr
-    rows = [json.loads(line) for line in (tmp_path / "out" / "rows.jsonl").read_text().splitlines()]
+    return [json.loads(line) for line in (tmp_path / "out" / "rows.jsonl").read_text().splitlines()]
+
+
+needs_claude = pytest.mark.skipif(sys.platform == "win32", reason="claude-code-live: needs a trusted Claude Code CLI")
+
+
+@needs_claude
+def test_the_bench_runs_a_request_through_live_and_scores_it(tmp_path):
+    rows = bench(tmp_path, "search,question")
     assert [(row["case"], row["done"], row["calls"], row["asked"], row["wrong"]) for row in rows] == [
         ("search", True, 1, 0, []),
         ("question", True, 1, 0, []),
     ]
     assert all(0.7 < row["first_s"] < 5 for row in rows)  # never before the 700 ms of quiet that end a request
+
+
+@needs_claude
+def test_the_bench_runs_conversations_and_counts_what_got_done(tmp_path):
+    rows = bench(tmp_path, "four,dropped,stopped")
+    assert [(row["case"], row["done"], row["goals"], row["wrong"]) for row in rows] == [
+        ("four", True, [4, 4], []),
+        ("dropped", True, [3, 3], []),
+        ("stopped", True, [1, 3], []),  # nothing after Stop
+    ]
