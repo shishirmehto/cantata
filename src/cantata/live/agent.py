@@ -29,6 +29,7 @@ from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
+from .asked import Asked
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
@@ -278,6 +279,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.asked = Asked()  # what the user said last, for the safety gate
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -427,6 +429,8 @@ class LiveAgent:
         elif ev.kind == "stop":  # the user said it; finished even when Live is turned off meanwhile
             await asyncio.shield(self._keep(s.stop()))
         elif ev.kind == "transcript_in":
+            if ev.name != "audio":  # a final text is the whole utterance (OpenAI) or its last piece (Gemini)
+                self.asked.hear(f"{ev.text}\n{ev.text}" if ev.final else ev.text, ev.final)
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
@@ -443,6 +447,8 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.asked.next()
+                self.asked.known = getattr(self.backend, "words_first", False)
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
@@ -609,6 +615,7 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
+            self.asked.line(getattr(self.backend, "not_given", 0))
             for line in lines[:MAX_LINES]:
                 resolved, err, landed = await self._resolve_line(line.strip())
                 if err:
@@ -627,6 +634,7 @@ class LiveAgent:
         """Run what the user said as an instant command when it is one (Session.live_instant).
         A transcript backend asks this before it calls its model."""
         async with self.act_lock:
+            self.asked.line(getattr(self.backend, "not_given", 0))
             result = await self.s.live_instant(text)
         return {"ok": True, "matched": False} if result is None else result
 
