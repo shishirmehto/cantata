@@ -41,6 +41,8 @@ import Testing
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
         #expect(LiveProviders.forApp("chatgpt-live:gpt-6.3-astra") == "chatgpt-live:gpt-6.3-astra")
+        #expect(LiveProviders.forApp("claude-code-live:claude-haiku-5-5") == "claude-code-live:claude-haiku-5-5")
+        #expect(LiveProviders.forApp("claude-live:") == "claude-live:")
     }
 
     @Test func readsTheSpeechModelTool() {
@@ -77,5 +79,43 @@ import Testing
         #expect(try !wire(LiveStart()).contains("speak"))
         #expect(try wire(LiveStart(provider: "gemini-live", speak: true)).contains(#""speak":true"#))
         #expect(try wire(LiveStart(speak: false)).contains(#""speak":false"#))
+    }
+
+    /// "Only my voice": asked for in live.start, left out when a client does not know it.
+    @Test func liveStartAsksForOneVoiceOnlyWhenTold() throws {
+        func wire(_ s: LiveStart) throws -> String {
+            try Envelope(type: EventType.liveStart, ts: 1, data: try JSONValue.from(s)).encoded()
+        }
+        #expect(try !wire(LiveStart(provider: "claude-code-live")).contains("only_my_voice"))
+        #expect(try wire(LiveStart(onlyMyVoice: true)).contains(#""only_my_voice":true"#))
+        #expect(try wire(LiveStart(onlyMyVoice: false)).contains(#""only_my_voice":false"#))
+    }
+
+    @Test func theBrainSaysWhoseVoiceCounts() throws {
+        func state(_ field: String) throws -> Bool? {
+            try envelope(#"{"type":"live.state","id":"e1","ts":1,"data":{"on":true\#(field)}}"#).payload(LiveState.self).only_my_voice
+        }
+        #expect(try state(#","only_my_voice":true"#) == true)
+        #expect(try state(#","only_my_voice":false"#) == false)
+        #expect(try state("") == nil)  // an older brain
+        func ignored(_ field: String) throws -> Bool? {
+            try envelope(#"{"type":"live.activity","id":"e2","ts":1,"data":{"who":"user","active":false\#(field)}}"#)
+                .payload(LiveActivity.self).ignored
+        }
+        #expect(try ignored(#","ignored":true"#) == true)
+        #expect(try ignored("") == nil)
+    }
+
+    /// Only a model that gets text transcribed on this Mac can leave out other people's speech.
+    @Test func onlyModelsTranscribedHereCanTellVoicesApart() {
+        for spec in ["claude-code-live:claude-haiku-5-5", "claude-live:", "Claude-Live:x"] {
+            #expect(LiveProviders.model(spec) == ("Claude on your plan", true), "\(spec)")
+        }
+        #expect(LiveProviders.model("gemini-live:gemini-4-live") == ("Gemini", false))
+        #expect(LiveProviders.model("openai-realtime:gpt-realtime-2.1") == ("OpenAI Realtime", false))
+        #expect(LiveProviders.model("chatgpt-live:gpt-6.3-astra") == ("Astra on your ChatGPT plan", false))
+        // Every vendor the app may start has a name; one nobody described never claims to filter.
+        for vendor in LiveProviders.appVendors { #expect(LiveProviders.model(vendor).name != "this model", "\(vendor)") }
+        #expect(!LiveProviders.model("something-new:x").canTellVoices)
     }
 }

@@ -26,8 +26,10 @@ jpeg-encoder = "=0.6.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # X11 (window list, root and Composite capture, Damage, XTest, XInput2), pure Rust.
 x11rb = { version = "=0.14.0", default-features = false, features = ["composite", "damage", "randr", "xinput", "xtest"] }
-# AT-SPI and the xdg-desktop-portal over D-Bus, pure Rust, blocking API.
-zbus = { version = "=5.13.2", default-features = false, features = ["blocking-api", "async-io"] }
+# AT-SPI and the xdg-desktop-portal over D-Bus, pure Rust.
+zbus = { version = "=6.10.0", default-features = false, features = ["default-rt", "proxy"] }
+# The Stream trait of zbus's signal streams (already a dependency of zbus).
+futures-core = { version = "=0.3.34", default-features = false }
 pipewire = { version = "=0.10.1", optional = true }
 serde.workspace = true
 

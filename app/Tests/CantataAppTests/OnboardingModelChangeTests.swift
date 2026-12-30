@@ -53,6 +53,30 @@ import Testing
     #expect(!state.brain.running)
 }
 
+/// Picking Auto saved its members: a Mac that picked it before Claude Code
+/// replaced the Anthropic key must not keep the old list, whose Claude has no key now.
+@MainActor
+@Test func aMacThatAlreadyPickedAutoMovesToClaudeCode() {
+    let suite = "ai.gistly.cantata.app.auto-members-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let old = "anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
+    let new = "auto:claude-code:haiku,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite"
+    store.set("Auto", forKey: "provider")
+    store.set(old, forKey: "model")
+    #expect(AppState(store: store).providerSpec == new)
+
+    // Auto from before "Use my ChatGPT plan", restored when that is turned off.
+    store.set(ChatGPTPlan.providerName, forKey: "provider")
+    store.set("default", forKey: "model")
+    store.set("Auto", forKey: "providerBeforeChatGPT")
+    store.set(old, forKey: "modelBeforeChatGPT")
+    let state = AppState(store: store)
+    state.setUseChatGPTPlan(false)
+    #expect(state.providerSpec == new)
+}
+
 @MainActor
 @Test func spokenRepliesStayOffForUpgradingUsersAndKeepAnExplicitChoice() {
     let suite = "io.github.shishirmehto.cantata.app.voice-default-tests"

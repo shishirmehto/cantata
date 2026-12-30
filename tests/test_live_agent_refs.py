@@ -54,7 +54,7 @@ def test_text_commands_keep_at_refs_and_emails_verbatim():
                 "type 'ask @\"Search button\"'",
                 'say "Look at @t1"',
             ):
-                resolved, err = await a._resolve_line(line)
+                resolved, err, _ = await a._resolve_line(line)
                 assert err is None, (line, err)
                 assert resolved == line
         finally:
@@ -70,12 +70,12 @@ def test_drag_resolves_both_target_refs():
         try:
             a = s.live
             # Two inline @"..." descriptions in one drag line.
-            resolved, err = await a._resolve_line('drag @"search field" @"Search button"')
+            resolved, err, _ = await a._resolve_line('drag @"search field" @"Search button"')
             assert err is None, err
             assert resolved == "drag 1036 568 1200 568"
 
             # Two @tN refs in one drag line.
-            resolved_refs, err_refs = await a._resolve_line("drag @t1 @t2")
+            resolved_refs, err_refs, _ = await a._resolve_line("drag @t1 @t2")
             assert err_refs is None, err_refs
             assert resolved_refs == "drag 1036 568 1200 568"
         finally:
@@ -92,17 +92,17 @@ def test_point_resolves_target_refs():
         try:
             a = s.live
             found = await a.tool_find("Search button")
-            resolved, err = await a._resolve_line(f"point @{found['ref']}")
+            resolved, err, _ = await a._resolve_line(f"point @{found['ref']}")
             assert err is None, err
             assert resolved == "point 1200 568"
-            resolved, err = await a._resolve_line('point @"search field"')
+            resolved, err, _ = await a._resolve_line('point @"search field"')
             assert err is None, err
             assert resolved == "point 1036 568"
-            resolved, err = await a._resolve_line('point @t1 "Press here, not @t2"')
+            resolved, err, _ = await a._resolve_line('point @t1 "Press here, not @t2"')
             assert err is None, err
             assert resolved == 'point 1200 568 "Press here, not @t2"'
             # A point instruction is text: an @ inside it stays as written.
-            resolved, err = await a._resolve_line('point "see @t1"')
+            resolved, err, _ = await a._resolve_line('point "see @t1"')
             assert err is None, err
             assert resolved == 'point "see @t1"'
         finally:
@@ -119,7 +119,7 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             a = s.live
             found = await a.tool_find("Search button")
             for bad in (f"drag @{found['ref']} 100 100", "drag 1200 568 100 100"):
-                resolved, err = await a._resolve_line(bad)
+                resolved, err, _ = await a._resolve_line(bad)
                 assert resolved is None, bad
                 assert err is not None and "raw coordinates" in err, (bad, err)
         finally:

@@ -587,7 +587,7 @@ def act_on_astra(live_act, lines=("press cmd+t",), stop_after_s=None):
         acks: list[str] = []
         tasks: list[asyncio.Task] = []
 
-        async def client(lines):
+        async def client(lines, landed=()):
             status = await live_act(s, lines[0], tasks)
             acks.append(status)
             if stop_after_s is not None:

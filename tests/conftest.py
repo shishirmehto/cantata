@@ -84,6 +84,8 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_server.py::test_confirmation_approval_and_task_events": MAC_KEYS,
     "tests/test_server.py::test_consent_confirmation_and_revocation": MAC_KEYS,
     "tests/test_server.py::test_held_modifier_runs_without_confirmation_but_delete_asks": MAC_KEYS,
+    # tests/test_only_my_voice.py
+    "tests/test_only_my_voice.py::test_the_voiceprint_is_private_to_the_user": POSIX_MODES,
     # tests/test_windows_control.py
     "tests/test_windows_control.py::test_windows_serve_and_bridge_end_to_end": "known gap: times out on the hosted Windows runner; needs a real Windows machine",
 }

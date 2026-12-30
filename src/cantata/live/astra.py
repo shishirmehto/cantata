@@ -25,32 +25,20 @@ import asyncio
 import base64
 import io
 import json
-import math
-import sys
 import wave
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.base import ProviderError
 from ..providers.chatgpt import CodexClient, find_codex, launch_argv, shared_client
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage, resample_pcm16
+from .base import LiveEvent, Usage, log
+from .speech import RATE as WAV_RATE
+from .speech import Dropped, Segmenter, Started, Utterance
 
 DEFAULT_MODEL = "gpt-6.3-astra"
-WAV_RATE = 16_000  # speech needs no more; fewer audio bytes per turn
-PREROLL_S = 0.3  # keep the start of a word the VAD caught late
-MAX_UTTERANCE_S = 30.0  # also while the user keeps talking: a request goes out by then
-MIN_VOICED_S = 0.25  # less voiced audio than this is noise, not a request
 GAP_S = 0.3  # quiet between utterances that wait for the same turn
 MAX_QUEUED_S = 60.0  # newest audio kept when many utterances wait for one turn
-FLOOR_MIN = 1e-3  # -60 dBFS; digital silence must not pin the floor at zero
-FLOOR_SEED_MAX = 0.02  # a loud first chunk is speech, not the room
-FLOOR_RISE_DB_S = 6.0  # toward a louder quiet chunk
-FLOOR_FALL_S = 1.0  # the floor falls only to what a whole second of quiet stayed under: a dropout is not the room
-VOICE_MARGIN = 3.16  # voiced means +10 dB over the noise floor
-STEADY_S = 3.0  # this long a voiced sound with no syllable rhythm is a fan, not a voice
-STEADY_DB = 3.0  # chunk levels within this spread (10th to 90th percentile) are steady; speech swings far more
 
 PREAMBLE = (
     "You are running inside Cantata through the Codex CLI, as its Live mode. Each user message carries the "
@@ -63,84 +51,6 @@ MORE_TEXT = (
     "The attached audio is the user, who said more while you were working. It may add to, correct, or cancel "
     "the request. Look at the screen and decide what still needs doing."
 )
-
-
-def log(msg: str) -> None:
-    print(f"live: {msg}", file=sys.stderr, flush=True)  # brain.log; never speech content
-
-
-def rms(pcm: bytes) -> float:
-    """RMS of PCM16LE over the whole chunk, as a fraction of full scale."""
-    import array
-
-    a = array.array("h")
-    a.frombytes(pcm[: len(pcm) // 2 * 2])
-    return math.sqrt(sum(x * x for x in a) / len(a)) / 32768 if a else 0.0
-
-
-def dbfs(level: float) -> float:
-    return 20 * math.log10(max(level, FLOOR_MIN))
-
-
-def spread_db(levels: list[float]) -> float:
-    """10th to 90th percentile of chunk levels in dB."""
-    s = sorted(levels)
-    return s[int(0.9 * (len(s) - 1))] - s[int(0.1 * (len(s) - 1))]
-
-
-@dataclass
-class NoiseFloor:
-    """Room level, and whether sound over it is a voice.
-
-    Between utterances quiet chunks move the floor: up slowly toward a louder room, down once a
-    whole second stayed under it. Sound over the floor never moves it by being loud. Speech swings
-    with its syllables; a fan that switches on holds one level. Once the last STEADY_S of an
-    utterance held steady, that level becomes the floor, so the fan is quiet from then on and the
-    utterance ends. If it was steady from its start, it was only the fan (see noise)."""
-
-    level: float | None = None
-    quiet: list[tuple[float, float]] = field(default_factory=list)  # (rms, s) of the last FLOOR_FALL_S of quiet
-    run: list[tuple[float, float]] = field(default_factory=list)  # (dBFS, s) of each chunk of the open utterance
-    noise: bool = False  # the open utterance was steady noise from its start
-
-    def voiced(self, pcm: bytes, seconds: float, speaking: bool) -> bool:
-        r = rms(pcm)
-        if self.level is None:
-            self.level = min(max(r, FLOOR_MIN), FLOOR_SEED_MAX)
-        loud = r > max(0.01, self.level * VOICE_MARGIN)
-        if not speaking:
-            if not loud:
-                self._room(r, seconds)
-                return False
-            self.run, self.noise = [], False
-        self.run.append((dbfs(r), seconds))
-        recent = last_seconds(self.run, STEADY_S)
-        if loud and recent and spread_db(recent) < STEADY_DB:
-            self.level = 10 ** (sorted(recent)[len(recent) // 2] / 20)
-            self.quiet = []
-            self.noise = spread_db([d for d, _ in self.run]) < STEADY_DB
-            return False
-        return loud
-
-    def _room(self, r: float, seconds: float) -> None:
-        self.quiet.append((r, seconds))
-        while sum(s for _, s in self.quiet[1:]) >= FLOOR_FALL_S:
-            self.quiet.pop(0)
-        level = self.level or FLOOR_MIN
-        if r > level:
-            self.level = min(r, level * 10 ** (FLOOR_RISE_DB_S * seconds / 20))
-        elif sum(s for _, s in self.quiet) >= FLOOR_FALL_S:
-            self.level = max(FLOOR_MIN, min(level, max(q for q, _ in self.quiet)))
-
-
-def last_seconds(chunks: list[tuple[float, float]], seconds: float) -> list[float]:
-    """Values of the newest (value, s) chunks that span `seconds`, or [] if all of them span less."""
-    total = 0.0
-    for n, (_, s) in enumerate(reversed(chunks), 1):
-        total += s
-        if total >= seconds:
-            return [v for v, _ in chunks[-n:]]
-    return []
 
 
 def wav_data_url(pcm: bytes, rate: int) -> str:
@@ -198,13 +108,8 @@ class AstraLiveBackend:
         self.turn_id = ""
         self._ended = ""  # a turn/completed read while the running turn had no id yet
         self.pending: dict[str, dict] = {}  # call_id -> Codex request awaiting its result
-        self._speech: list[bytes] = []
-        self._preroll: list[bytes] = []
-        self._speaking = False
-        self._quiet_s = 0.0
-        self._voiced_s = 0.0
+        self.segmenter = Segmenter(self.silence_s)
         self._calls = 0
-        self.floor = NoiseFloor()
         self.waiting: list[bytes] = []  # 16 kHz utterances Astra has not heard yet, oldest first
         self._fresh = False  # waiting starts with a request said while no turn ran: TURN_TEXT, not MORE_TEXT
         self._refused = ""  # the running turn refused a steer: speech waits for it to end
@@ -214,6 +119,10 @@ class AstraLiveBackend:
         self._turns = 0  # turn number for the log
         self._turn_calls = 0  # tool calls the current turn made
         self.running = False  # from turn/start until that turn completes or is interrupted
+
+    @property
+    def _speaking(self) -> bool:
+        return self.segmenter.speaking
 
     # ------------------------------------------------------------- lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -262,42 +171,20 @@ class AstraLiveBackend:
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         if self.closed:
             return
-        dur = len(pcm) / 2 / rate
-        if self.floor.voiced(pcm, dur, self._speaking):
-            if not self._speaking:  # Astra keeps working: speech is added to its turn when it ends
-                self._speaking = True
-                self._voiced_s = 0.0
-                self._speech = list(self._preroll)
+        for ev in self.segmenter.feed(pcm, rate):
+            if isinstance(ev, Started):  # Astra keeps working: speech is added to its turn when it ends
                 await self.q.put(LiveEvent("activity", active=True))
-            self._quiet_s = 0.0
-            self._voiced_s += dur
-            self._speech.append(pcm)
-        elif not self._speaking:
-            self._preroll.append(pcm)
-            while len(self._preroll) > 1 and sum(len(p) for p in self._preroll[1:]) / 2 / rate >= PREROLL_S:
-                self._preroll.pop(0)
-            return
-        else:
-            self._speech.append(pcm)
-            self._quiet_s += dur
-        spoken = sum(len(p) for p in self._speech) / 2 / rate
-        if self._quiet_s >= self.silence_s or spoken >= MAX_UTTERANCE_S:
-            await self._end_utterance(rate)
+            else:
+                await self._end_utterance(ev)
 
-    async def _end_utterance(self, rate: int) -> None:
-        self._speaking = False
-        self._preroll = []
-        speech, self._speech = b"".join(self._speech), []
-        self._quiet_s = 0.0
+    async def _end_utterance(self, ev: Utterance | Dropped) -> None:
         await self.q.put(LiveEvent("activity", active=False))
-        if self._voiced_s < MIN_VOICED_S:
+        if isinstance(ev, Dropped):
+            if ev.reason == "noise":
+                log(f"dropped {ev.seconds:.1f} s of steady noise, noise floor {ev.floor_dbfs:.0f} dBFS")
             return  # a click or a cough: no request
-        pcm16 = resample_pcm16(speech, rate, WAV_RATE)
-        seconds = len(pcm16) / 2 / WAV_RATE
-        floor = f"noise floor {dbfs(self.floor.level or 0):.0f} dBFS"
-        if self.floor.noise:
-            log(f"dropped {seconds:.1f} s of steady noise, {floor}")
-            return
+        pcm16, seconds = ev.pcm16, ev.seconds
+        floor = f"noise floor {ev.floor_dbfs:.0f} dBFS"
         if not self.running and not self.waiting:
             route = "new turn"
             self._fresh = True
@@ -305,7 +192,7 @@ class AstraLiveBackend:
             route = f"steer turn {self._turns}"
         else:
             route = f"held behind {len(self.waiting)} waiting until turn {self._turns} can take it"
-        log(f"utterance {seconds:.1f} s, voiced {self._voiced_s:.1f} s, {floor} -> {route}")
+        log(f"utterance {seconds:.1f} s, voiced {ev.voiced_s:.1f} s, {floor} -> {route}")
         where = "sent to Astra" if not self.running else "added to what Astra is doing"
         await self.q.put(LiveEvent("transcript_in", text=f"(your voice, {seconds:.1f} s, {where})", final=True))
         self.waiting.append(pcm16)
