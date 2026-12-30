@@ -536,7 +536,7 @@ class Brain:
         while (f := self.client_focus()) is None and time.monotonic() < deadline:
             if self.killswitch.stopped or self.interrupted.is_set():
                 return None
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.02)
         return f
 
     def _note_focus_moved(self) -> None:
