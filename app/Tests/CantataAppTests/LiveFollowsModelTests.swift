@@ -40,7 +40,7 @@ import Testing
 
     /// Live on, with everyone it sends to accepted, connected to `brain`.
     func turnLiveOn(_ s: AppState, with brain: FakeBrain) async {
-        s.brainURL = brain.url
+        brain.serve(s)
         s.consent.accept(s.consentItems(includeLive: true))
         s.live = true
         s.connect()

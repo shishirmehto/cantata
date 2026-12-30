@@ -11,7 +11,7 @@ extension LiveFollowsModelTests {
     /// Live on with Claude Code, everyone it sends to accepted, not connected yet.
     func readyToConnect(_ brain: FakeBrain) throws -> AppState {
         let s = try state(provider: "Claude Code", model: "sonnet")
-        s.brainURL = brain.url
+        brain.serve(s)
         s.consent.accept(s.consentItems(includeLive: true))
         s.live = true
         return s
@@ -35,15 +35,53 @@ extension LiveFollowsModelTests {
         await expectNoMoreFrames(brain)
     }
 
+    /// Call it once the session is closed: nothing it sends from here on may reach the brain.
+    /// What it sent before may be read at any time, and does not count.
     func expectNoMoreFrames(_ brain: FakeBrain) async {
-        try? await Task.sleep(nanoseconds: 100_000_000)  // what was already on its way
-        let media = brain.media
-        try? await Task.sleep(nanoseconds: 700_000_000)  // a session sends a frame every 0.5 s
-        #expect(brain.media == media)
+        let closed = brain.now()
+        try? await Task.sleep(nanoseconds: 700_000_000)  // an open session sends a frame every 0.5 s
+        await eventually(within: 30) { brain.openConnections == 0 }
+        #expect(brain.openConnections == 0)
+        #expect(brain.frames(sentAfter: closed).isEmpty)
     }
 
-    @Test func aProviderPickedBeforeTheBrainAnswersIsAskedForBeforeLiveStarts() async throws {
+    @Test func aSessionThatSendsOnAfterItShouldHaveClosedFailsTheCheck() async throws {
         let brain = try await FakeBrain()
+        let s = try readyToConnect(brain)
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        let closed = brain.now()
+        Task {
+            await eventually(within: 30) { !brain.frames(sentAfter: closed).isEmpty }
+            s.session?.close()
+        }
+        await withKnownIssue { await expectNoMoreFrames(brain) }
+    }
+
+    /// One frame just before the close and one just after it, taken earlier, both read long after.
+    @Test func aFrameCountsByWhenItWasSent() async throws {
+        let brain = try await FakeBrain()
+        let s = try readyToConnect(brain)
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        let session = try #require(s.session)
+        brain.readsAfter = 0.2
+        let screen = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 10, heightPt: 10, scale: 1)
+        func send(_ seq: UInt32) {
+            session.sendFrame(CapturedFrame(jpeg: Data([1]), seq: seq, ts: 0, width: 10, height: 10, display: screen))
+        }
+        send(901)
+        let closed = brain.now()
+        send(902)
+        await eventually(within: 30) { brain.frames(sentAfter: closed).contains { $0.seq == 902 } }
+        #expect(brain.frames(sentAfter: [:]).map(\.seq).filter { $0 > 900 } == [901, 902])
+        #expect(brain.frames(sentAfter: closed).map(\.seq).filter { $0 > 900 } == [902])
+    }
+
+    /// `readsAfter`: on a slow machine the brain reads the last frames long after the session closed.
+    @Test(arguments: [0, 0.4]) func aProviderPickedBeforeTheBrainAnswersIsAskedForBeforeLiveStarts(readsAfter: Double) async throws {
+        let brain = try await FakeBrain()
+        brain.readsAfter = readsAfter
         let s = try readyToConnect(brain)
         defer { end(s, brain) }
         var asked = 0
