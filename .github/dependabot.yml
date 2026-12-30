@@ -24,6 +24,18 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    # Bumps that break the app or its installs. Take them by hand, not here.
+    ignore:
+      # 2.x renames FastMCP, which src/cantata/mcp builds on, and adds
+      # dependencies that need pins of their own. 1.x updates still come.
+      - dependency-name: mcp
+        update-types: ["version-update:semver-major"]
+      # 1.23.2 is the last release with Intel Mac wheels (pyproject.toml).
+      - dependency-name: onnxruntime
+        versions: [">1.23.2"]
+      # sympy 1.14.0 requires mpmath<1.4.
+      - dependency-name: mpmath
+        versions: [">=1.4"]
 
   - package-ecosystem: cargo
     directory: /clients

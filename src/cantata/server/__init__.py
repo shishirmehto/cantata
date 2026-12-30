@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from websockets.asyncio.server import serve as listen
+from websockets.asyncio.server import ServerConnection, serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly
@@ -152,33 +152,38 @@ async def _start_windows_control(hub, path):
     return _WindowsControl(server, path)
 
 
-class _ProbeFilter(logging.Filter):
-    """Drop websockets' "opening handshake failed" traceback when the peer was
-    only checking the port: the macOS app connects and closes to see whether a
-    brain is listening, and plain HTTP clients send `Connection: close`. Any
-    other handshake failure keeps its traceback."""
+class _Connection(ServerConnection):
+    """Log failed opening handshakes with their traceback, which websockets
+    stopped doing itself. A peer that was only checking the port is not logged:
+    the macOS app connects and closes to see whether a brain is listening, and
+    plain HTTP clients send `Connection: close`."""
 
-    def filter(self, record: logging.LogRecord) -> bool:
-        if record.getMessage() != "opening handshake failed" or not record.exc_info:
-            return True
-        exc = record.exc_info[1]
-        probe = isinstance(exc, InvalidUpgrade) or (
-            isinstance(exc, InvalidMessage) and isinstance(exc.__cause__, EOFError)
+    def connection_lost(self, exc: Exception | None) -> None:
+        super().connection_lost(exc)
+        failure = self.protocol.handshake_exc
+        probe = isinstance(failure, InvalidUpgrade) or (
+            isinstance(failure, InvalidMessage) and isinstance(failure.__cause__, EOFError)
         )
-        return not probe
+        if failure is not None and not probe:
+            self.logger.error("opening handshake failed", exc_info=failure)
 
 
 def ws_logger() -> logging.Logger:
-    log = logging.getLogger("cantata.server.ws")
-    if not any(isinstance(f, _ProbeFilter) for f in log.filters):
-        log.addFilter(_ProbeFilter())
-    return log
+    return logging.getLogger("cantata.server.ws")
 
 
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        create_connection=_Connection,
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

@@ -504,7 +504,9 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     brain.log. A malformed request still is."""
     import logging
     from pathlib import Path
+    from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
+    from websockets.exceptions import InvalidStatus
     from cantata import server
 
     records: list[logging.LogRecord] = []
@@ -552,6 +554,14 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
                 await asyncio.sleep(0.02)
             assert [r.getMessage() for r in records] == ["opening handshake failed"]
             assert records[0].exc_info is not None
+            # A web page (it sends Origin) is refused, and that is logged too.
+            with pytest.raises(InvalidStatus):
+                await connect(f"ws://127.0.0.1:{port}", origin="https://example.com", proxy=None)
+            for _ in range(50):
+                if len(records) > 1:
+                    break
+                await asyncio.sleep(0.02)
+            assert [r.exc_info[0].__name__ for r in records] == ["InvalidMessage", "InvalidOrigin"]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
