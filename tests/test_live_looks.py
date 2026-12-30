@@ -24,6 +24,7 @@ from test_live_transcript import (
 )
 
 from cantata.config import Config
+from cantata.elements import ACTIONABLE
 from cantata.live.agent import LiveAgent
 from cantata.live.resolve import Resolver
 from cantata.live.transcript import ProviderTurns, transcript_backend
@@ -279,6 +280,9 @@ ROWS = {  # what the app lists for one mail at height y
     "rows with a number": lambda mail, y: [row(y, id=f"mail-{y}"), text(y, mail)],
     "a button in each row": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, mail)],
     "amounts": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, f"{sum(map(ord, mail))}.50")],
+    "buttons with only a value": lambda mail, y: [row(y, role="AXButton", value=mail)],
+    "links with only a value": lambda mail, y: [row(y, role="AXLink", value=mail)],
+    "menu items with only a value": lambda mail, y: [row(y, role="AXMenuItem", value=mail)],
 }
 
 
@@ -306,7 +310,7 @@ def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, p
         return [e for i, mail in enumerate(mails) for e in (show(mail, 200 + 40 * i) if mail else ())]
 
     client = Desktop(inbox(before))
-    listed = sorted(client.elements, key=lambda e: e["role"] not in ("AXRow", "AXButton"))  # as the model gets them
+    listed = sorted(client.elements, key=lambda e: e["role"] not in ACTIONABLE)  # as the model gets them
 
     async def new_mail():
         client.elements = inbox(after)
@@ -314,6 +318,23 @@ def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, p
     n = 1 + listed.index(show(pick, 200 + 40 * before.index(pick))[0])
     _, asked = asyncio.run(request(client, Writer([new_mail, f"act: click #{n}\ndone"], "done")))
     assert client.lines == [] and f"stale_target: #{n}" in asked[1]
+
+
+@pytest.mark.parametrize("after", [[ZOE, ANN, BOB], [ZOE, ANN], [ANN, ZOE]], ids=["down", "out", "replaced"])
+@pytest.mark.parametrize("box", [False, True], ids=["", "the checkbox beside it"])
+def test_a_list_of_names_in_text_fields_never_makes_a_pick_open_the_wrong_one(box, after):
+    def files(names):
+        fields = [row(200 + 40 * i, role="AXTextField", value=name) for i, name in enumerate(names)]
+        boxes = [{**f, "role": "AXCheckBox", "value": "0", "x": 270, "w": 20} for f in fields if box]
+        return [*boxes, *fields]
+
+    client = Desktop(files([ANN, BOB]))
+
+    async def new_file():
+        client.elements = files(after)
+
+    _, asked = asyncio.run(request(client, Writer([new_file, "act: click #2\ndone"], "done")))
+    assert client.lines == [] and "stale_target: #2" in asked[1]
 
 
 @pytest.mark.parametrize("ids", [False, True], ids=["", "an id for each place"])
@@ -502,6 +523,24 @@ def test_a_reply_with_no_line_cantata_can_run_is_asked_again():
     seen = asyncio.run(drive(turns, "next field", frame(1)))
     assert ("call", "act", {"lines": ["press tab"]}) in seen
     assert "nothing ran" in provider.calls[1][0][1].content
+
+
+def test_a_later_reply_with_no_line_cantata_can_run_is_asked_again():
+    client = Desktop([MUTE])
+    provider = Writer("act: press tab\n", "click #1\ndone", "act: click #1\ndone")
+    _, asked = asyncio.run(request(client, provider))
+    assert client.lines == ["press tab", "click 152 552"] and client.shown == []
+    assert "Your last reply had no line in one of the forms" in asked[2]
+
+
+@pytest.mark.parametrize("reply", ["click #1\ndone", "I would click the button.", ""])
+@pytest.mark.parametrize("first", [[], ["act: press tab\n"]], ids=["at once", "after a line"])
+def test_the_model_is_asked_for_a_line_once_and_then_the_user_is_told(first, reply):
+    client = Desktop([MUTE])
+    _, asked = asyncio.run(request(client, Writer(*first, reply, reply, "act: press escape\ndone")))
+    assert client.lines == ["press tab"][: len(first)] and len(asked) == len(first) + 2
+    steps = len(asked)
+    assert client.shown == [f"Cantata stopped after {steps} steps and may not have finished. Say what is left to do."]
 
 
 def test_what_the_user_says_while_an_action_settles_is_in_the_next_step():
