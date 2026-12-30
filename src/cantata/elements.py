@@ -57,7 +57,7 @@ _TIME = r"\d+(?::\d\d){1,2}"
 CLOCK = re.compile(rf"{_TIME}(?:\s*/\s*{_TIME})?")  # a time that runs, such as 0:41 / 3:20 beside a video's buttons
 CONTENT = {"AXStaticText", "AXRow", "AXCell"}  # the text to read on a screen
 # Their value is only what they show. The value of any other role is input or a state: typing or a choice changes it.
-SHOWN = CONTENT | {"AXButton", "AXLink", "AXMenuItem"}
+SHOWN = CONTENT | {"AXButton", "AXLink", "AXMenuItem", "AXImage"}
 # What a press on goes to the thing itself, whatever text is shown there.
 SURFACES = {"AXCell", "AXRow", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 
@@ -201,15 +201,14 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
     return [names_at(x, y, e) for e in (el, *parts_at(el, listed, x, y))]
 
 
-def found_again(el: dict, then: Iterable[dict], now: Iterable[dict], mine: Sequence[dict] = ()) -> dict | None:
+def found_again(el: dict, then: Iterable[dict], now: Iterable[dict], changed: Sequence[dict] = ()) -> dict | None:
     """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
     the client's ElementCheck), and nothing new where a press on it lands. Else None. None too when it may belong to
     something else now, as in a list that a new row pushed on:
     - It has a twin, of the same role and visible names: its value and all text on the screen, also in text fields,
       must be the same, in the same place.
     - It is the only one of its kind: the words on its line must be the same.
-    Input that Live pressed itself since (`mine`, of `then`) may have another value: Live typed or ticked it."""
-    mine = [e for e in mine if e["role"] not in SHOWN]
+    Input whose value Live changed itself since (`changed`, of `then`) may have another one."""
 
     def named(e: dict) -> dict:
         """The names of `e`. When nothing else names it, its value does: what it shows, or input with words."""
@@ -222,7 +221,7 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict], mine: Seque
         """Whether `b` now is `a` of `then`, by its names, or by its `value` whatever names it."""
         a_names, b_names = (names_at(0, 0, e) if value else named(e) for e in (a, b))
         return {**a_names, "value": ""} == {**b_names, "value": ""} and (
-            a in mine or a_names.get("value", "") == b_names.get("value", "")
+            a in changed or a_names.get("value", "") == b_names.get("value", "")
         )
 
     def near(a: dict, b: dict) -> bool:

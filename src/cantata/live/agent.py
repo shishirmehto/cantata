@@ -28,7 +28,8 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
-from ..elements import ElementTable, centre, found_again, pressed
+from ..elements import SHOWN, SURFACES, ElementTable, centre, found_again, pressed
+from ..safety.gate import TEXT_VERBS
 from ..types import Frame, ToolSpec
 from .asked import Asked
 from .base import LiveBackend, LiveEvent, Usage, log
@@ -192,7 +193,18 @@ class Seen:
     """The screen a model that looks wrote its lines from: one per step."""
 
     elements: ElementTable | None  # the numbered list the model got with it
-    pressed: list[dict] = field(default_factory=list)  # what the lines it wrote have pressed in that list
+    changed: list[dict] = field(default_factory=list)  # input in that list whose value its lines changed
+    clicked: list[dict] = field(default_factory=list)  # the #N of the last click, where typing goes
+
+    def ran(self, line: str, verb: str) -> None:
+        """Note what `line` changed. A click alone changes no text field: typing into it does."""
+        if verb in ("click", "double", "drag"):
+            numbers = [int(m.group(4)[1:]) for m in refs(line) if m.group(4)]
+            on = [e for n in numbers if self.elements and (e := self.elements.shown(n))]
+            self.changed += [e for e in on if e["role"] not in SHOWN | SURFACES]
+            self.clicked = [] if verb == "drag" else on
+        elif verb in TEXT_VERBS:
+            self.changed += [e for e in self.clicked if e["role"] in SURFACES - SHOWN]
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -700,8 +712,8 @@ class LiveAgent:
             except TimeoutError:
                 pass  # no answer: stale, as below
         listed = list(now.elements.values()) if now is not None else []
-        mine = self.seen.pressed if self.seen is not None else ()
-        if not listed or (el := found_again(el, then, listed, mine)) is None:
+        changed = self.seen.changed if self.seen is not None else ()
+        if not listed or (el := found_again(el, then, listed, changed)) is None:
             log("a target changed since it was found: looking again")
             return None
         x, y = centre(el)
@@ -748,9 +760,6 @@ class LiveAgent:
                 if at is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
                 landed += at.on
-        if self.seen is not None and self.seen.elements is not None and p.verb in ("click", "double", "drag"):
-            numbers = [int(m.group(4)[1:]) for m in refs(line) if m.group(4)]
-            self.seen.pressed += filter(None, map(self.seen.elements.shown, numbers))
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -778,6 +787,8 @@ class LiveAgent:
                 if act_failed(status) or (stopped and i < len(lines)):
                     return {"ok": False, "done": done, "error": STOPPED if stopped else status}
                 self._ran_t = self.last_act_t
+                if self.seen is not None and isinstance(cmd := parse_line(resolved), Command):
+                    self.seen.ran(line.strip(), cmd.verb)
         if len(lines) > MAX_LINES:
             return {"ok": False, "done": done, "error": not_run("act", lines[MAX_LINES:])}
         return {"ok": True, "done": done}
