@@ -70,7 +70,8 @@ private func step(_ id: String, _ line: String) -> Step {
 }
 
 /// What the user says to Live is private: it shows in the panel, and never gets into history.json. Nothing says whose
-/// step it is when a planner task and a Live task are both active, whichever started first.
+/// step it is when a planner task and a Live task are both active, whichever started first, and a line of Live can end
+/// after its task. So that planner task takes no steps until it ends.
 @Test(arguments: [["1", "live_1"], ["live_1", "1"]])
 func whatLiveDoesIsNeverSavedAndNeverOnAPlannerTask(started: [String]) throws {
     var tasks: [TaskRecord] = []
@@ -84,7 +85,14 @@ func whatLiveDoesIsNeverSavedAndNeverOnAPlannerTask(started: [String]) throws {
     for id in started { update(id, "active", origin: id == "1" ? "user" : "live") }
     act("c1", "type \"see you at nine\"")
     update("live_1", "done", origin: nil)  // the mark is from the start and stays
-    act("c2", "open \"Music\"")
+    act("c2", "type \"see you at nine\"")
+    update("1", "queued", origin: nil)
+    update("1", "active", origin: nil)
+    act("c3", "type \"see you at nine\"")
+    #expect(tasks.map(\.steps.count) == [0, 0])
+    update("1", "done", origin: nil)
+    update("1", "active", origin: nil)
+    act("c4", "open \"Music\"")
 
     let saved = try #require(HistoryStore.data(tasks))
     let text = String(decoding: saved, as: UTF8.self)

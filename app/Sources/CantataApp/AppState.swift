@@ -35,6 +35,10 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var origin: String?
     var notes: [String] = []
     var steps: [Step] = []
+    /// A planner task that was active together with a Live task. Nothing says whose a step is, and a line of Live can
+    /// end after Live did, so this one takes no steps until it ends: what Live types must not get into the saved history.
+    var besideLive = false
+    private enum CodingKeys: String, CodingKey { case id, run, title, state, started, ended, mode, origin, notes, steps }  // not besideLive
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     /// The user's words to Live: for the panel only, never in History or its file.
     var isLive: Bool { origin == "live" }
@@ -75,11 +79,27 @@ enum TaskBook {
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
-            if tasks[i].over { tasks[i].ended = tasks[i].ended ?? now }
+            if tasks[i].over {
+                tasks[i].ended = tasks[i].ended ?? now
+                tasks[i].besideLive = false
+            }
         } else {
             var new = TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, mode: mode, origin: t.origin, notes: t.notes ?? [])
             if new.over { new.ended = now }
             tasks.insert(new, at: 0)
+        }
+        let active = active(session: session, in: tasks)
+        if active.contains(where: { tasks[$0].isLive }) {
+            for i in active where !tasks[i].isLive { tasks[i].besideLive = true }
+        }
+    }
+
+    /// The Live tasks still open when Live or its session ends: nobody works on them any more.
+    static func closeLive(_ why: String, in tasks: inout [TaskRecord], now: Date = Date()) {
+        for i in tasks.indices where tasks[i].isLive && !tasks[i].over {
+            tasks[i].state = "stopped"
+            tasks[i].ended = now
+            tasks[i].notes.append(why)
         }
     }
 
@@ -89,12 +109,16 @@ enum TaskBook {
         return tasks.filter { $0.state == "queued" && ($0.run?.hasPrefix(prefix) ?? false) }.reversed()
     }
 
-    /// The active task of this session (never a stale record from history). Nil when a planner task and a Live task
-    /// are both active: nothing says whose the next step is, and what Live types must not get into the saved history.
-    static func activeIndex(session: String?, in tasks: [TaskRecord]) -> Int? {
+    /// The active tasks of this session (never a stale record from history).
+    private static func active(session: String?, in tasks: [TaskRecord]) -> [Int] {
         let prefix = run(session: session, task: "")
-        let active = tasks.indices.filter { tasks[$0].state == "active" && (tasks[$0].run?.hasPrefix(prefix) ?? false) }
-        return active.count > 1 && active.contains { tasks[$0].isLive } ? nil : active.first
+        return tasks.indices.filter { tasks[$0].state == "active" && (tasks[$0].run?.hasPrefix(prefix) ?? false) }
+    }
+
+    /// The task that the next step belongs to. Nil when nothing says whose it is (`besideLive`).
+    static func activeIndex(session: String?, in tasks: [TaskRecord]) -> Int? {
+        let active = active(session: session, in: tasks)
+        return active.contains { tasks[$0].besideLive } ? nil : active.first
     }
 
     /// Records a finished command as a step of the active task, matching
@@ -678,6 +702,7 @@ final class AppState: ObservableObject {
         appliedSpec = providerSpec
         session?.close()
         session = nil
+        TaskBook.closeLive(live ? "Live started over." : Self.liveEnded, in: &tasks)
         overlay.model.forgetBrain()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainRefusesLive = nil
@@ -827,9 +852,10 @@ final class AppState: ObservableObject {
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
-        s.events.commandDone = { [weak self] c, out in
-            if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
-            self?.commandDone(c, out)
+        s.events.commandDone = { [weak self, weak s] c, out in
+            guard let self, let s, self.session === s else { return }  // a replaced session has no task here
+            if c.line.hasPrefix("type ") { self.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
+            self.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
@@ -953,9 +979,12 @@ final class AppState: ObservableObject {
         if let session, status == .connected { startLive(in: session) } else if status != .connecting { connect() }
     }
 
+    private static let liveEnded = "Live was turned off."
+
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        TaskBook.closeLive(Self.liveEnded, in: &tasks)
         liveDetail = nil
         mic.stop()
         overlay.model.microphoneOpen = false
@@ -1119,6 +1148,7 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if !live { TaskBook.closeLive(Self.liveEnded, in: &tasks) }  // it was on its way when Live ended
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {

@@ -82,6 +82,76 @@ import Testing
         #expect(s.liveDetail == "sonnet · 4 fps")
     }
 
+    static let planner = TaskUpdated(taskID: "1", state: "active", title: "file the report", origin: "user")
+    static let live = TaskUpdated(taskID: "live_1", state: "active", title: "note my code", origin: "live")
+    static let waiting = TaskUpdated(taskID: "live_2", state: "queued", title: "open my mail", origin: "live")
+
+    /// The app finishes a line that Live typed.
+    func lateLine(in session: ClientSession?) {
+        session?.events.commandDone(WireCommand(cmdID: "c_1", line: "type 1234"), ExecOutcome(ok: true, via: "dry-run"))
+    }
+
+    /// Live's tasks are over, with the reason. The planner's goes on, and has nothing that Live typed.
+    func expectClosed(_ s: AppState, _ why: String) {
+        let live = s.tasks.filter(\.isLive)
+        #expect(live.map(\.state) == ["stopped", "stopped"])
+        #expect(live.allSatisfy { $0.reason == why && $0.ended != nil })
+        let planner = s.tasks.filter { !$0.isLive }
+        #expect(planner.map(\.state) == ["active"] && planner.map(\.steps.count) == [0])
+    }
+
+    @Test(arguments: [[planner, live, waiting], [live, waiting, planner]])
+    func liveTasksAreClosedAtOnceWhenLiveIsTurnedOff(reported: [TaskUpdated]) async throws {
+        let s = try state(provider: "Claude Code", model: "sonnet")
+        let brain = try await FakeBrain()
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        reported.forEach(s.taskUpdated)
+
+        s.endLive(notify: true)
+        lateLine(in: s.session)  // it was still typing
+        expectClosed(s, "Live was turned off.")
+        s.taskUpdated(TaskUpdated(taskID: "live_2", state: "active", title: "open my mail", origin: "live"))  // was on its way
+        expectClosed(s, "Live was turned off.")
+
+        s.taskUpdated(TaskUpdated(taskID: "1", state: "done", title: "file the report", origin: "user"))
+        #expect(s.current == nil && s.waiting.isEmpty)  // nothing under Now, so "Install update" is not held up
+    }
+
+    /// The brain that would have ended them is gone, so they stayed under Now for good.
+    @Test func liveTasksAreClosedWhenTheSessionIsReplaced() async throws {
+        let s = try state(provider: "Claude Code", model: "sonnet")
+        let brain = try await FakeBrain()
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        [Self.planner, Self.live, Self.waiting].forEach(s.taskUpdated)
+
+        let old = s.session
+        s.model = "opus"
+        s.brainSettingsChanged()
+        lateLine(in: old)
+        expectClosed(s, "Live started over.")
+
+        await eventually { brain.liveStarts.count == 2 && s.liveDetail?.contains("fps") == true }
+        s.tasks = []
+        s.taskUpdated(Self.planner)  // of the new session
+        lateLine(in: old)
+        #expect(s.live && s.tasks.map(\.steps.count) == [0])
+    }
+
+    @Test func liveTasksAreClosedWhenTheBrainIsGone() async throws {
+        let s = try state(provider: "Claude Code", model: "sonnet")
+        let brain = try await FakeBrain()
+        defer { end(s, brain) }
+        await turnLiveOn(s, with: brain)
+        [Self.planner, Self.live, Self.waiting].forEach(s.taskUpdated)
+
+        brain.stop()
+        await eventually { !s.live }
+        lateLine(in: s.session)
+        expectClosed(s, "Live was turned off.")
+    }
+
     @Test func changingTheModelMovesTheRunningLiveSessionAndItsLabel() async throws {
         let s = try state(provider: "Claude Code", model: "sonnet")
         let brain = try await FakeBrain()
