@@ -9,7 +9,7 @@ struct HistoryView: View {
     @State var query = ""
 
     var filtered: [TaskRecord] {
-        Self.filter(state.tasks, matching: query)
+        Self.filter(state.history, matching: query)
     }
 
     static func filter(_ tasks: [TaskRecord], matching query: String) -> [TaskRecord] {
@@ -42,7 +42,7 @@ struct HistoryView: View {
             .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
             .navigationSplitViewColumnWidth(230)
         } detail: {
-            if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
+            if let t = Self.detailTask(from: state.history, matching: query, selection: selection) {
                 detail(t)
             } else {
                 Text(query.isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
@@ -51,13 +51,13 @@ struct HistoryView: View {
         .tint(P.accent)
         .frame(width: 780, height: 520)
         .onAppear {
-            if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
+            if selection == nil { selection = Self.detailTask(from: state.history, matching: query, selection: nil)?.id }
         }
     }
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.glyph)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)

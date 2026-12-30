@@ -47,6 +47,61 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(TaskBook.stepIndex(cmd: "c_000000000001", session: "s_b", in: tasks)! == (0, 0))
 }
 
+@Test func waitingTasksAreShownInOrderAndOnlyThoseOfThisSession() {
+    var tasks: [TaskRecord] = []
+    func update(_ id: String, _ state: String, _ title: String, session: String = "s_b", why: String? = nil) {
+        TaskBook.update(TaskUpdated(taskID: id, state: state, title: title, notes: why.map { [$0] }), session: session, mode: "background", in: &tasks)
+    }
+    update("7", "queued", "left over when the app quit", session: "s_a")
+    update("1", "active", "turn on dark mode, and then")
+    update("2", "queued", "play a song, and")
+    update("3", "queued", "open my mail")
+    #expect(TaskBook.waiting(session: "s_b", in: tasks).map(\.title) == ["play a song, and", "open my mail"])
+    #expect(tasks.filter(\.over).isEmpty)
+
+    update("1", "done", "turn on dark mode, and then")
+    update("2", "needs_you", "play a song, and", why: "Which song?")
+    update("3", "stopped", "open my mail", why: "You stopped it.")
+    #expect(TaskBook.waiting(session: "s_b", in: tasks).isEmpty)
+    let over = Array(tasks.filter(\.over).reversed())
+    #expect(over.map(\.glyph) == [.done, .waiting, .failed])
+    #expect(over.map(\.reason) == [nil, "Which song?", "You stopped it."])
+    #expect(over.allSatisfy { $0.ended != nil })
+}
+
+/// What the user says to Live is private: it shows in the panel, and never gets into history.json. Nothing says whose
+/// step it is when a planner task and a Live task are both active, whichever started first.
+@Test(arguments: [["1", "live_1"], ["live_1", "1"]])
+func whatLiveDoesIsNeverSavedAndNeverOnAPlannerTask(started: [String]) throws {
+    var tasks: [TaskRecord] = []
+    let titles = ["1": "open Music", "live_1": "whisper to Lena"]
+    func update(_ id: String, _ state: String, origin: String?) {
+        TaskBook.update(TaskUpdated(taskID: id, state: state, title: titles[id]!, origin: origin), session: "s", mode: "background", in: &tasks)
+    }
+    func act(_ id: String, _ line: String) {
+        TaskBook.record(Step(id: id, line: line, text: line, status: .done), session: "s", in: &tasks)
+    }
+    for id in started { update(id, "active", origin: id == "1" ? "user" : "live") }
+    act("c1", "type \"see you at nine\"")
+    update("live_1", "done", origin: nil)  // the mark is from the start and stays
+    act("c2", "open \"Music\"")
+
+    let saved = try #require(HistoryStore.data(tasks))
+    let text = String(decoding: saved, as: UTF8.self)
+    for word in ["whisper", "Lena", "nine"] { #expect(!text.contains(word)) }
+    let back = try JSONDecoder().decode([TaskRecord].self, from: saved)
+    #expect(back.map(\.title) == ["open Music"])
+    #expect(back.first?.steps.map(\.line) == ["open \"Music\""])
+    #expect(tasks.count == 2)  // the panel has both
+}
+
+@Test func theStepsOfALiveTaskShowInThePanel() {
+    var tasks: [TaskRecord] = []
+    TaskBook.update(TaskUpdated(taskID: "live_1", state: "active", title: "mute it", origin: "live"), session: "s", mode: "background", in: &tasks)
+    TaskBook.record(Step(id: "c1", line: "press mute", text: "press mute", status: .done), session: "s", in: &tasks)
+    #expect(tasks.first?.steps.map(\.line) == ["press mute"])
+}
+
 @Test func olderHistoryFilesStillLoad() throws {
     let json = """
     [{"id":"2","title":"open Google Chrome","state":"done","started":700000000,"ended":700000010,"mode":"background","notes":[],

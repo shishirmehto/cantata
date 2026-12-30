@@ -27,14 +27,29 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     /// session, so the raw task id is not unique. Nil in older records.
     var run: String?
     var title: String
-    var state: String  // active | queued | done | stopped
+    var state: String  // active | queued | done | stopped | needs_you
     var started: Date
     var ended: Date?
     var mode: String
+    /// Who it is from, as the brain said when the task was new. Nil in older records.
+    var origin: String?
     var notes: [String] = []
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
+    /// The user's words to Live: for the panel only, never in History or its file.
+    var isLive: Bool { origin == "live" }
     var landed: Bool { state == "done" }
+    var over: Bool { state != "active" && state != "queued" }
+    var glyph: Step.Status {
+        switch state {
+        case "active": return .active
+        case "queued": return .todo
+        case "needs_you": return .waiting
+        default: return landed ? .done : .failed
+        }
+    }
+    /// Why it is not done, in the brain's words.
+    var reason: String? { over && !landed ? notes.last : nil }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -60,18 +75,26 @@ enum TaskBook {
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
-            if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
+            if tasks[i].over { tasks[i].ended = tasks[i].ended ?? now }
         } else {
-            let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
-            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+            var new = TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, mode: mode, origin: t.origin, notes: t.notes ?? [])
+            if new.over { new.ended = now }
+            tasks.insert(new, at: 0)
         }
     }
 
-    /// The active task of this session (never a stale record from history).
+    /// What this session does next, first to last (never a stale record from history).
+    static func waiting(session: String?, in tasks: [TaskRecord]) -> [TaskRecord] {
+        let prefix = run(session: session, task: "")
+        return tasks.filter { $0.state == "queued" && ($0.run?.hasPrefix(prefix) ?? false) }.reversed()
+    }
+
+    /// The active task of this session (never a stale record from history). Nil when a planner task and a Live task
+    /// are both active: nothing says whose the next step is, and what Live types must not get into the saved history.
     static func activeIndex(session: String?, in tasks: [TaskRecord]) -> Int? {
         let prefix = run(session: session, task: "")
-        return tasks.firstIndex { $0.state == "active" && ($0.run?.hasPrefix(prefix) ?? false) }
+        let active = tasks.indices.filter { tasks[$0].state == "active" && (tasks[$0].run?.hasPrefix(prefix) ?? false) }
+        return active.count > 1 && active.contains { tasks[$0].isLive } ? nil : active.first
     }
 
     /// Records a finished command as a step of the active task, matching
@@ -567,7 +590,9 @@ final class AppState: ObservableObject {
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
-    var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+    var waiting: [TaskRecord] { TaskBook.waiting(session: brainSession, in: tasks) }
+    var recent: [TaskRecord] { Array(tasks.filter(\.over).prefix(3)) }
+    var history: [TaskRecord] { tasks.filter { !$0.isLive } }
 
     // MARK: - Session
 
@@ -1169,7 +1194,11 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord]) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
+        if let d = data(t) { try? d.write(to: url, options: .atomic) }
+    }
+    /// What the file holds: never what the user said to Live.
+    static func data(_ t: [TaskRecord]) -> Data? {
+        try? JSONEncoder().encode(Array(t.filter { !$0.isLive }.prefix(200)))
     }
 }
 

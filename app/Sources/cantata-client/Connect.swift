@@ -96,7 +96,8 @@ enum Connect {
                 }
             }
         }
-        s.events.task = { t in log("task \(t.task_id) \(t.state) \"\(t.title)\"") }
+        // What the user says to Live is private, and this output often goes to a file.
+        s.events.task = { t in log("task \(t.task_id) \(t.state)" + (t.origin == "live" ? "" : " \"\(t.title)\"")) }
         s.events.error = { e in log("error \(e.code): \(e.message)") }
         s.events.clock = { c in
             log("clock \(c.cmd_id) obs=\(fmt(c.obs)) net=\(fmt(c.net)) inf=\(fmt(c.inf)) disp=\(fmt(c.disp)) app=\(fmt(c.app)) fb=\(fmt(c.fb))")

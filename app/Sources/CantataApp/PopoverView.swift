@@ -38,6 +38,10 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
             }
+            if !state.waiting.isEmpty {
+                Divider().overlay(P.hairline)
+                next(state.waiting).padding(14)
+            }
             Divider().overlay(P.hairline)
             recent.padding(14)
             Divider().overlay(P.hairline)
@@ -299,6 +303,26 @@ struct PopoverView: View {
         .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
     }
 
+    /// The tasks that wait for their turn.
+    func next(_ tasks: [TaskRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionHeader(text: "Next")
+            ForEach(tasks.prefix(4)) { t in
+                HStack(spacing: 8) {
+                    StepGlyph(status: t.glyph)
+                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 22)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue("Waiting")
+            }
+            if tasks.count > 4 {
+                Text("and \(tasks.count - 4) more").font(T.caption).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
     var recent: some View {
         VStack(alignment: .leading, spacing: 6) {
             SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
@@ -307,13 +331,18 @@ struct PopoverView: View {
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
-                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
+                    StepGlyph(status: t.glyph)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
+                        if let why = t.reason {
+                            Text(why).font(T.caption).foregroundStyle(P.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Spacer()
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
-                .frame(height: 26)
+                .frame(minHeight: 26)
                 .accessibilityElement(children: .combine)
             }
         }
