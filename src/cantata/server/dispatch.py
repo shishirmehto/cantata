@@ -13,7 +13,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import ElementTable, _clean_text
-from ..live.asked import is_search, why
+from ..live.asked import commits, is_search, why
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, Verdict, presses_focus
 
 
@@ -483,7 +483,7 @@ class SessionBrain(Brain):
     async def raw(self, lines, landed=(), asked=None):
         """Run command lines nobody planned here (MCP act, Live act, Insert). `landed`: what they land on,
         when the caller knows: the gate judges a click by its name, as it does for the planner. `asked`: Live only,
-        what the user asked for: a line that commits is judged by it too."""
+        what the user said last: a line that commits is judged by it too."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -501,13 +501,15 @@ class SessionBrain(Brain):
         try:
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
+                focus = self.client_focus()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                 last = self.timings[-1].extra
-                failed = self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft")
-                if asked is not None and cmd.verb in MUTATING:
-                    asked.line(cmd, not failed, self.gate.said_yes)
-                if failed:
+                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                     break
+                if asked is not None and self.gate.said_yes:
+                    keys = self.gate.keys_down(cmd)
+                    if commits(keys, focus) or any(c <= keys for c in self.gate.send_combos):
+                        asked.yes()
         finally:
             self.ran = [*self.confirmed, *filter(None, [self.executor.cut_off])]
             # MCP act, Live act and Insert end here, and the caller then goes

@@ -158,3 +158,9 @@ def test_it_asks_what_it_asks_when_each_line_waits_for_the_report(steps, approve
         return app.asked, app.lines
 
     assert play("looks") == play("text")
+
+
+def test_a_yes_does_not_cover_what_the_user_says_while_cantata_asks():
+    app = live("send it to Lena", RETURN, RETURN, backend="looks", focus=NOTE, meanwhile={1: "and forward it to Sam"})
+    assert app.asked == ['press enter (textarea "Note", to send, delete, pay or sign in)'] * 2
+    assert app.lines == ["press enter"] * 2

@@ -186,7 +186,6 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        called = False  # the running response made a tool call: its result starts the next response
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
@@ -208,7 +207,6 @@ class OpenAIRealtimeBackend:
             elif kind == "input_audio_buffer.speech_stopped":
                 yield LiveEvent("activity", active=False)
             elif kind == "response.function_call_arguments.done":
-                called = True
                 try:
                     args = json.loads(ev.get("arguments") or "{}")
                 except ValueError:
@@ -220,8 +218,7 @@ class OpenAIRealtimeBackend:
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
-                yield LiveEvent("turn_complete", active=called)
-                called = False
+                yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
