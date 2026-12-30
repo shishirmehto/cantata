@@ -352,6 +352,16 @@ public final class Executor {
         return nil
     }
 
+    /// The field that accessibility itself focused or filled for `out`, as the app confirmed.
+    /// `before`: the focus just before. nil when events did it, or it went to another app.
+    func confirmedField(_ out: ExecOutcome, before: AXNode?) -> AXNode? {
+        switch out.via {
+        case "ax-focus": return lastFocused
+        case "ax-insert", "ax-value": return before.flatMap { $0.pid == lastPID ? $0 : nil }
+        default: return nil
+        }
+    }
+
     /// Testable seam for `axType`: wraps the AX attributes of one focused text field.
     struct AXTextField {
         var isSecure: Bool

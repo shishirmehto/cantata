@@ -150,8 +150,16 @@ public final class ClientSession {
     var lastStateSent = Date.distantPast
     var focusReads = 0  // focus reads finished
     var sentFocusReads = 0  // focus reads finished when the last state went out
-    var lastFocus: (role: String, title: String, context: String)?
+    var lastFocus: (node: AXNode, role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
+    var settledFocus: (after: String, node: AXNode)?  // the last focus that FocusWatch proved
+    let focusWork = DispatchQueue(label: "cantata.focus", qos: .userInitiated)
+    /// The app whose focus Space and Return act on: the target, else the
+    /// frontmost app. nil without permission to read it. Tests give a fake app.
+    lazy var focusSource: () -> FocusSource? = { [unowned self] in
+        guard AXPermission.trusted else { return nil }
+        return AXSearch.app(target: self.config.targetApp, bound: self.capturer?.bound).map { AppFocus(pid: $0.processIdentifier) }
+    }
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var readingFocus = false
     var stateTimer: Timer?
@@ -168,12 +176,13 @@ public final class ClientSession {
         return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
     }
 
-    public init(config: SessionConfig, overlay: OverlayController? = nil) {
+    /// `poster`: tests give one that posts nothing.
+    public init(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
-        executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
+        executor = Executor(mode: config.mode, targetApp: config.targetApp, poster: poster, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
@@ -575,44 +584,88 @@ public final class ClientSession {
     }
 
     func publishState() {
+        guard !busy else { return }
+        readFocus()
+        sendState()
+    }
+
+    /// What Space or Return would press, for the brain's safety gate: read
+    /// only from the app AX may read (the target, else the frontmost app),
+    /// off the main thread so an app that hangs cannot stall the client;
+    /// the next report carries it.
+    /// Each read carries the last command that had run when it started
+    /// (`after_cmd`): the brain discards a read that a later focus-moving
+    /// command may have made stale, however late the read arrives.
+    func readFocus() {
+        guard !readingFocus else { return }
+        guard let app = focusSource() else {
+            lastFocus = nil
+            return
+        }
+        readingFocus = true
+        let after = lastRanCmd
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let f = app.focused().map { ($0, app.describe($0)) }
+            DispatchQueue.main.async {
+                self?.readingFocus = false
+                self?.focusRead(f, after: after)
+            }
+        }
+    }
+
+    func focusRead(_ f: (AXNode, (role: String, title: String, context: String))?, after: String?) {
+        // A read from before the last command never replaces what was proved after it.
+        guard after == lastRanCmd || settledFocus?.after != lastRanCmd else { return }
+        lastFocus = f.map { ($0, $1.role, $1.title, $1.context) }
+        lastFocusAfter = after
+        focusReads &+= 1
+    }
+
+    /// After a command that `watch` can prove: look at the focus until it has
+    /// settled, and tell the brain at once. It gives up when another command
+    /// runs or the time is over, and the reports of `publishState` do the job.
+    /// One look at a time: an app that hangs only makes the next look later.
+    func follow(_ watch: FocusWatch, _ app: FocusSource, after id: String, until end: Double) {
+        focusWork.async { [weak self] in
+            let now = { ProcessInfo.processInfo.systemUptime }
+            var watch = watch
+            let node = watch.look(app, now: now)
+            // Its name takes several more calls: it must still have focus after them.
+            let named = node.map { ($0, app.describe($0)) }
+            let settled = node != nil && app.focused() == node
+            DispatchQueue.main.async {
+                guard let self, self.lastRanCmd == id, !self.busy, !self.stopped else { return }
+                guard settled, let named else {
+                    guard now() < end else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { self.follow(watch, app, after: id, until: end) }
+                    return
+                }
+                guard self.focusSource()?.pid == app.pid else { return }  // the user went to another app
+                self.settledFocus = (id, named.0)
+                self.focusRead(named, after: id)
+                self.sendState()
+            }
+        }
+    }
+
+    func sendState() {
         let front = Apps.frontmost
         let p = Displays.pointer
-        guard !busy else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
-        // What Space or Return would press, for the brain's safety gate: read
-        // only from the app AX may read (the target, else the frontmost app),
-        // off the main thread so an app that hangs cannot stall the client;
-        // the next report carries it.
-        // Each read carries the last command that had run when it started
-        // (`after_cmd`): the brain discards a read that a later focus-moving
-        // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
-            readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
-                DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.focusReads &+= 1
-                    self?.readingFocus = false
-                }
-            }
-        }
         let focus = lastFocus
         let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            focusAfterCmd: lastFocusAfter,
+                            focusSettled: focus != nil && settledFocus?.after == lastFocusAfter && settledFocus?.node == focus?.node)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
         // Unchanged, it still goes out once a second with a focus read taken
-        // since the last one sent: the brain trusts a focus report only once
-        // it arrives 1.2 s after the line that moved focus, and typing into
-        // the focused field changes nothing here. A read that hangs is never
+        // since the last one sent: the brain trusts a focus report that is not
+        // `settled` only once it arrives 1.2 s after the line that moved focus,
+        // and typing into the focused field changes nothing here. A read that hangs is never
         // sent again as if it were new.
         let now = Date()
         let heartbeat = now.timeIntervalSince(lastStateSent) >= 1 && focusReads != sentFocusReads
@@ -961,13 +1014,25 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let judgedBy = backend.mode == .dryRun ? nil : cmd.focus_after
+        let app = judgedBy != nil || (backend.mode != .dryRun && FocusWatch.covers(command)) ? focusSource() : nil
+        let point = command.point.flatMap { p in mapping.map { $0.toGlobal(Double(p.x), Double(p.y)) } }.map { CGPoint(x: $0.x, y: $0.y) }
+        let judged = settledFocus.flatMap { $0.after == judgedBy ? $0.node : nil }
         work.async { [weak self] in
+            let before = app?.focused()
+            var watch = app.flatMap { FocusWatch(command, at: point, before: before, in: $0) }
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            // Focus moved after the gate judged this line by it: post nothing.
+            let moved = judgedBy != nil && (before == nil || before != judged)
+            let out = moved ? ExecOutcome(ok: false, error: "stale_target", via: "none") : backend.execute(command, mapping: mapping)
+            watch?.done = backend.confirmedField(out, before: before)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
+                if out.ok, let app, let watch {
+                    self.follow(watch, app, after: cmd.cmd_id, until: ProcessInfo.processInfo.systemUptime + FocusWatch.giveUp)
+                }
             }
         }
     }
