@@ -375,7 +375,18 @@ def test_a_list_of_names_in_text_fields_never_makes_a_pick_open_the_wrong_one(af
 
 
 @pytest.mark.parametrize("role", ["AXTextField", "AXImage"])
-@pytest.mark.parametrize("then", [["double"], ["click"], ["drag"], ["press cmd+c", "double"]], ids=" ".join)
+@pytest.mark.parametrize(
+    "then",
+    [
+        ["double"],
+        ["click"],
+        ["drag"],
+        ["press cmd+c", "double"],
+        ["press cmd+a", "double"],
+        *([f"press {key}", 'type "x"', "double"] for key in ("tab", "cmd+f", "cmd+n")),  # typed somewhere else
+    ],
+    ids=" ".join,
+)
 @pytest.mark.parametrize(
     "after", [[ZOE, ANN, BOB, EVE], [ZOE, ANN, BOB], [ANN, ZOE, EVE]], ids=["in", "out", "replaced"]
 )
@@ -405,6 +416,21 @@ def test_typing_counts_for_the_last_field_that_live_clicked_only():
     provider = Writer([*first, another_types_in_the_first, "act: click #3\ndone"], "done")
     _, asked = asyncio.run(request(client, provider))
     assert len(client.lines) == 3 and "stale_target: #3" in asked[1]
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [["cmd+a"], ["cmd+a", "delete"], ["command+a", "backspace"], ["del"], ["left"], ["right arrow"], ["up"], ["down"]],
+    ids=" ".join,
+)
+def test_typing_still_counts_after_a_key_that_stays_in_the_field(keys):
+    fields = [field_at(100 + 40 * i, value="1.50") for i in range(3)]
+    client = Fields(fields, approve=True)  # the gate asks for "press delete"
+    lines = [step for n in (1, 2) for step in (f"click #{n}", *(f"press {key}" for key in keys), 'type "2"')]
+    lines.append("click #3")
+    written = [piece for n, line in enumerate(lines, 1) for piece in (f"act: {line}\n", ran(lambda: client, n))]
+    _, asked = asyncio.run(request(client, Writer([*written, "done"], "done")))
+    assert len(client.lines) == len(lines) and len(asked) == 1
 
 
 def field_at(y, **names):
