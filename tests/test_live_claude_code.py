@@ -95,7 +95,9 @@ async def one_request(turns, text: str) -> list[tuple]:
     seen = []
     async with asyncio.timeout(20):
         async for ev in turns.turn(text, screen()):
-            if ev.kind == "tool_call":
+            if ev.kind == "look":
+                await turns.tool_result(ev.call_id, "", {"ok": True}, screen())
+            elif ev.kind == "tool_call":
                 seen.append((ev.name, ev.args))
                 await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screen(), "")
     return seen

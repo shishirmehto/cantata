@@ -51,7 +51,7 @@ while line := sys.stdin.readline():
     out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": reply})
 """
-REPLIES = {"planner": 'click 385 28\ndone "ok"\n', "live": 'act: click @"Docs tab"\n', "plant": "ok", "ask": "NONE"}
+REPLIES = {"planner": 'click 385 28\ndone "ok"\n', "live": "act: click #2\n", "plant": "ok", "ask": "NONE"}
 
 
 def run(tmp_path, replies=None, **config) -> tuple[int, str, int]:

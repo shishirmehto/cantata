@@ -9,8 +9,8 @@ One Live session (`claude-code-live:<model>`, the real Live prompt, the transcri
 text-line tools) gets the same request --n times, each with a synthetic 1280x800 screenshot of three
 tabs, --gap seconds apart (the user acting and speaking again). Each request runs one model step:
 "first" is the time from the request to its first tool call, which is when Live starts acting.
-Transcription runs on this Mac before this and is not timed here. "hit" means the first step went
-for the Docs tab: a `find` for it, or an `act` click on it. Rows print as JSON lines; a summary follows.
+Transcription runs on this Mac before this and is not timed here (bench_live_requests.py times all of
+it). "hit" means the first step clicked the Docs tab. Rows print as JSON lines; a summary follows.
 
 --before-ref also runs a second Live session on the planner provider at that git ref (for example
 main's, which starts one `claude` process per call), request for request in turn with this
@@ -32,12 +32,22 @@ from pathlib import Path
 from types import ModuleType
 
 from cantata.config import Config
-from cantata.live import LIVE_PROMPT, TOOLS, make_backend
+from cantata.elements import ElementTable
+from cantata.live import make_backend
+from cantata.live.agent import SCREEN_PROMPT, SCREEN_TOOLS
 from cantata.live.transcript import TRANSCRIPT_PREAMBLE, ProviderTurns
 from cantata.providers.claude_code import NOT_FOUND, find_claude
 from cantata.types import Frame
 
 TABS = [("Inbox", 80, 280), ("Docs", 290, 490), ("News", 500, 700)]
+DOCS = 2
+LISTED = ElementTable(
+    "bench",
+    0,
+    1280,
+    800,
+    {n: {"role": "AXTab", "title": t, "x": a, "y": 8, "w": b - a, "h": 40} for n, (t, a, b) in enumerate(TABS, 1)},
+)
 REQUEST = "switch to the second tab"
 
 
@@ -55,18 +65,8 @@ def screenshot() -> Frame:
 
 
 def hit(name: str, args: dict) -> bool:
-    """The call goes for the Docs tab: a find for it, or an act line that clicks it."""
-    if name == "find":
-        return "docs" in str(args.get("target", args)).lower()
-    if name != "act":
-        return False
-    for line in args.get("lines") or []:
-        if "docs" in line.lower() and line.lower().startswith("click"):
-            return True
-        m = re.match(r"click\s+(\d+)\s+(\d+)", line)
-        if m and 290 <= int(m.group(1)) <= 490 and 8 <= int(m.group(2)) <= 48:
-            return True
-    return False
+    """The call is an act line that clicks the Docs tab."""
+    return name == "act" and any(re.match(rf"click\s+#{DOCS}\b", line) for line in args.get("lines") or [])
 
 
 def pct(xs: list[float], q: float) -> float:
@@ -97,7 +97,9 @@ async def request(turns, mode: str, i: int, model: str) -> dict:
     first, calls, error = None, [], None
     try:
         async for ev in turns.turn(REQUEST, screenshot()):
-            if ev.kind == "tool_call":
+            if ev.kind == "look":
+                await turns.tool_result(ev.call_id, "", {"ok": True, "elements": LISTED}, screenshot())
+            elif ev.kind == "tool_call":
                 first = first or time.monotonic() - t0
                 calls.append((ev.name, ev.args))
                 await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screenshot(), "")
@@ -123,7 +125,7 @@ async def bench(args: argparse.Namespace, claude: str) -> None:
         sessions[args.before_ref] = ProviderTurns(before, name=f"claude-code-live:{args.model}")
     for turns in sessions.values():
         turns.max_steps = 1  # time Live's first action, one model step per request
-        await turns.open(TRANSCRIPT_PREAMBLE + LIVE_PROMPT, TOOLS)
+        await turns.open(TRANSCRIPT_PREAMBLE + SCREEN_PROMPT, SCREEN_TOOLS)
     rows = []
     try:
         for i in range(args.n):

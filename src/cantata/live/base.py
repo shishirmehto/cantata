@@ -62,12 +62,16 @@ class LiveEvent:
           interrupted | activity | turn_complete | usage | error | closed |
           instant (a transcript backend asks LiveAgent to run args["text"] as an
           instant command; answered through send_tool_result, never from a model) |
+          look (a backend whose model `looks` is about to show it the screen: LiveAgent sends the
+          frame once the last act settled, then answers through send_tool_result, with "elements": the
+          ElementTable of what accessibility reports on it, or None) |
           stop (a transcript backend heard the user say only "stop"; never from a model)
 
     activity: name "ignored" when Only my voice is on and what was said did not sound like the enrolled voice.
 
-    error: name "plan_limit" when the plan's usage limit was reached, or "notice" for another
-    failure the user should know about. Either text is shown to the user as Cantata's answer (say).
+    error: name "plan_limit" when the plan's usage limit was reached, or "notice" for something else
+    the user should know: a failure, or a model that keeps them waiting. Either text is shown to the
+    user as Cantata's answer (say).
 
     transcript_in: name "audio" when the text only describes what was heard: the backend has no transcript.
     """
@@ -92,6 +96,7 @@ class LiveBackend(Protocol):
     not_given: int  # optional, 0: how many things the user said did not reach the model yet
     words_first: bool  # optional, False: the model gets the transcript, so no line comes before the words it is for
     result_frames: bool  # each tool result carries the frame last given to send_frame (Codex): act waits for its effect
+    looks: bool  # optional, False: the model picks targets from the numbered elements it gets with each `look`
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None: ...
     async def send_audio(self, pcm: bytes, rate: int) -> None: ...

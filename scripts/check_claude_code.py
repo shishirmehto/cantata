@@ -39,7 +39,8 @@ from cantata.capture.ring import FrameRing
 from cantata.clock import SessionClock
 from cantata.config import Config
 from cantata.decide.local import LocalDecider
-from cantata.live import LIVE_PROMPT, TOOLS, make_backend
+from cantata.live import make_backend
+from cantata.live.agent import SCREEN_PROMPT, SCREEN_TOOLS
 from cantata.live.transcript import TRANSCRIPT_PREAMBLE
 from cantata.providers import claude_code as cc
 from cantata.providers import get_provider
@@ -152,7 +153,7 @@ async def planner(model: str, out: Path | None) -> str:
 async def live(model: str) -> None:
     turns = make_backend(f"claude-code-live:{model}", Config()).turns
     turns.max_steps = 1
-    await turns.open(TRANSCRIPT_PREAMBLE + LIVE_PROMPT, TOOLS)
+    await turns.open(TRANSCRIPT_PREAMBLE + SCREEN_PROMPT, SCREEN_TOOLS)
     try:
         row = await bench_claude_code_live.request(turns, "check", 1, model)
     finally:

@@ -58,6 +58,7 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    hears: tuple[str, ...] = ()  # the only languages it knows; () for the many Whisper knows
 
 
 MODELS = {
@@ -81,6 +82,7 @@ MODELS = {
         },
         "nemo-conformer-tdt",
         "int8",
+        hears=tuple("bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split()),
     ),
     # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
     # pairs the full-precision encoder with the int8 decoder.
@@ -303,8 +305,8 @@ def remove(spec: str) -> None:
     shutil.rmtree(model_dir(spec), ignore_errors=True)
 
 
-def language(supported: tuple[str, ...]) -> str:
-    """The user's first preferred language the model knows, else its first."""
+def user_languages() -> list[str]:
+    """The languages the user prefers, as ISO 639-1 codes, best first."""
     wanted = [os.environ.get("CANTATA_SPEECH_LANGUAGE", "")]
     if sys.platform == "darwin":
         try:
@@ -314,11 +316,32 @@ def language(supported: tuple[str, ...]) -> str:
         except ImportError:
             pass
     wanted.append(os.environ.get("LANG", ""))
-    for tag in wanted:
-        code = tag.replace("_", "-").split("-")[0].lower()
-        if code in supported:
-            return code
-    return supported[0]
+    codes = [tag.replace("_", "-").split("-")[0].split(".")[0].lower() for tag in wanted]
+    return [code for code in codes if code not in ("", "c", "posix")]  # LANG=C.UTF-8 names no language
+
+
+def language(supported: tuple[str, ...]) -> str:
+    """The user's first preferred language the model knows, else its first."""
+    return next((code for code in user_languages() if code in supported), supported[0])
+
+
+def for_live(spec: str, spoken: str = "") -> tuple[str, str]:
+    """The speech model for Live when the talk keys use `spec`, and why it is a slow one ("" when it is not).
+
+    In Live every request waits for the transcript. A Whisper model works through 30 s of audio for any
+    utterance, so a two-word request takes it seconds (whisper:turbo 2.7 s, parakeet:v3 0.06 s on an M3 Pro).
+    Live therefore uses DEFAULT instead, unless that is not downloaded or does not know the user's language
+    (`spoken`, or the first one the user prefers)."""
+    if not is_local(spec):
+        return DEFAULT, ""
+    if MODELS[spec].kind != "whisper":
+        return spec, ""
+    code = (spoken or next(iter(user_languages()), "en")).split("-")[0].lower()
+    if code not in MODELS[DEFAULT].hears:
+        return spec, f"{DEFAULT}, the fast one, does not know the language {code}"
+    if (why := problem(DEFAULT)) and not problem(spec):
+        return spec, why
+    return DEFAULT, ""
 
 
 class Model:
@@ -370,8 +393,9 @@ def preload(spec: str) -> None:
 
 
 class LocalTranscription:
-    def __init__(self, spec: str):
+    def __init__(self, spec: str, slow_because: str = ""):
         self.name = spec
+        self.slow_because = slow_because  # why Live listens with a slow model (for_live)
         self.last_ms = 0.0
 
     async def warm(self) -> None:

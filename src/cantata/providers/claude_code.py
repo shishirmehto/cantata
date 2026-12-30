@@ -36,7 +36,8 @@ child is sent `/clear` as soon as a call ends (the CLI takes about 0.35 s to
 reset right after a turn, which then overlaps the brain's acting), and the
 next call goes on only after the CLI reported `conversation_reset`, so
 nothing from one call reaches the next. A CLI that
-does not report it is stopped. A child that fails, times out or is stopped
+does not report it is stopped. `warm()` starts the child before the first call:
+Live does so when it starts and when the user starts to speak. A child that fails, times out or is stopped
 mid-turn is killed and never reused; a reused child that died while idle gets
 one retry on a new child. At most 2 children wait idle, each is stopped after
 5 minutes idle or when its event loop shuts down, and each has its own empty
@@ -402,6 +403,7 @@ _swept = False
 
 # Idle children, least recently used first. A busy child is never here, so overlapping calls never share one.
 _IDLE: list[_Child] = []
+_WARMING: set[Key] = set()  # keys whose child `_warm` is starting
 
 
 def _take(key: Key) -> _Child | None:
@@ -426,6 +428,17 @@ def _release(child: _Child) -> None:
     _IDLE.append(child)
     while len(_IDLE) > MAX_IDLE:
         _IDLE[0].kill(f"more than {MAX_IDLE} were idle")
+
+
+async def _warm(key: Key) -> None:
+    """Have an idle child for `key`, started and reset while the user still speaks."""
+    if key in _WARMING or any(c.key == key and c.loop is asyncio.get_running_loop() for c in _IDLE):
+        return
+    _WARMING.add(key)
+    try:
+        _release(await _Child.spawn(key))
+    finally:
+        _WARMING.discard(key)
 
 
 async def _ready(key: Key) -> _Child:
@@ -476,6 +489,11 @@ class ClaudeCodeProvider:
         self.turn_timeout_s = turn_timeout_s
         self.timing = StreamTiming()
         self.served_model = ""  # the model the CLI reports for the last call, "" until known
+
+    async def warm(self, system: str) -> None:
+        """A call with this system prompt may follow in a second or two: have its child ready. No model call."""
+        if self.claude_bin:
+            await _warm((self.claude_bin, self.model, system))
 
     async def stream(
         self,

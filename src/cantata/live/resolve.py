@@ -15,11 +15,11 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
-from ..elements import ElementStore, ElementTable, names_at
+from ..elements import ACTIONABLE, MAX_ELEMENTS, ElementStore, ElementTable, parse_element, pressed
 from ..providers.base import Message
 from ..types import Frame
 
@@ -115,12 +115,22 @@ class Found:
     label: str
     via: str  # "ax" | "grounder:<name>"
     ms: float
-    element: dict  # what is there, for the safety gate (elements.names_at)
+    on: list[dict]  # what is there, for the safety gate (elements.pressed)
     score: float = 1.0
     role: str = ""
+    # What the app listed when this was found, to tell later whether it is still there: the element, and all of them.
+    then: tuple[dict | None, list[dict]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+
+
+def listed(c: dict, width: int = 1 << 20, height: int = 1 << 20) -> dict | None:
+    """One element of an ax.query answer, or None when it is malformed or not on the frame."""
+    try:
+        return parse_element(c, width, height)
+    except ValueError:
+        return None
 
 
 def candidate_text(c: dict) -> str:
@@ -271,17 +281,37 @@ class Resolver:
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
-    def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+    async def table(self, frame: Frame) -> ElementTable | None:
+        """What accessibility lists on `frame`, numbered, what a click can press first. None when the
+        client cannot say."""
+        found = await self.ax_query() if self.ax_query is not None else None
+        on_frame = [el for e in found or () if (el := listed(e, frame.width, frame.height)) is not None]
+        if not on_frame:
+            return None
+        on_frame.sort(key=lambda el: el["role"] not in ACTIONABLE)
+        elements = dict(enumerate(on_frame, 1))  # all of them: the model sees the first, a press may land on any
+        cut = len(on_frame) > MAX_ELEMENTS
+        return ElementTable("ax.query", frame.seq, frame.width, frame.height, elements, truncated=cut)
+
+    def _listed(self, cands: list[dict] | None) -> list[dict]:
+        frame = self.frame()
+        size = (frame.width, frame.height) if frame is not None else ()
+        return [el for c in cands or () if (el := listed(c, *size))]
+
+    def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict]) -> Found:
         x, y = int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
+        then = self._listed(cands)
+        el = next(iter(self._listed([c])), None)
         return Found(
             x,
             y,
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
-            names_at(x, y, c),
+            pressed(el or c, then, x, y),
             score,
             c.get("role", ""),
+            (el, then),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -345,7 +375,7 @@ class Resolver:
             if m:
                 c, s = m
                 self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
+                return self._found(c, "ax", t0, s, cands)
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
@@ -354,22 +384,30 @@ class Resolver:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(c, "ax+choice", t0, 0.8, cands)
+        return await self.ground(target, cands)
+
+    async def ground(self, target: str, cands: list[dict] | None) -> Found | None:
+        """Ask the grounding model alone, when there is one. Its point goes by the words the model used and by
+        what accessibility lists there (`cands`)."""
+        t0 = time.perf_counter()
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
                 pt = await asyncio.wait_for(self.grounder.locate(target, frame), 15)
             except Exception:
                 pt = None
-            if pt:
+            if pt and (found := await self.at(target, pt, cands)) is not None:
                 self.stats["grounder"] += 1
-                return Found(
-                    *pt,
-                    target,
-                    f"grounder:{self.grounder.name}",
-                    (time.perf_counter() - t0) * 1000,
-                    names_at(*pt, {"title": target}),  # the words it was asked for
-                    0.7,
-                )
+                return replace(found, ms=(time.perf_counter() - t0) * 1000)
         self.stats["miss"] += 1
         return None
+
+    async def at(self, target: str, pt: tuple[int, int], cands: list[dict] | None = ()) -> Found | None:
+        """The point where the grounding model saw `target`, with what accessibility lists there now: the model may
+        have taken seconds. None when the app does not answer. With `cands` None it never does, and is not asked."""
+        if cands is not None and self.ax_query is not None and (cands := await self.ax_query()) is None:
+            return None
+        words, *there = pressed({"title": target}, self._listed(cands), *pt)
+        via = f"grounder:{self.grounder.name}"
+        return Found(*pt, target, via, 0.0, [*there, words], 0.7)

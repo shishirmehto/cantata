@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import uuid
 from io import BytesIO
@@ -196,6 +197,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.cut_off = ""  # the outcome of a line that Stop overtook after it went out
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -241,7 +243,15 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         decided = s.clock.now()
         await s.label("Working")
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        try:
+            reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        except asyncio.CancelledError:
+            if (reply := s.answer_at_stop) is None:
+                status = "error: stopped before the app answered, it may have run"
+            else:
+                status = "ok" if reply.get("ok") is True else f"error: {reply.get('error')}"
+            self.cut_off = f"{cmd.as_written} ({status})"
+            raise
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
@@ -446,6 +456,16 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
+    landed: list[dict] = []  # see `raw`
+    ran: list[str] = []  # the outcome of each line of `raw` that went out, also when Stop cut it off
+
+    def _plan(self, cmd):
+        """A Live line can land on several things at one point: each is a target of its own for the gate."""
+        plan = super()._plan(cmd)
+        hit = {(e["x"], e["y"]) for e in self.landed if any(e is t for t in plan["targets"])}
+        there = [e for e in self.landed if (e["x"], e["y"]) in hit]
+        return {**plan, "targets": there + [t for t in plan["targets"] if not any(t is e for e in there)]}
+
     async def _live_reason(self, cmd, asked):
         """Why a Live line that commits asks (live/asked.py), or ""."""
         if not presses_focus(cmd):
@@ -475,7 +495,8 @@ class SessionBrain(Brain):
         if asked is not None:
             self.gate.live_reason = lambda cmd: self._live_reason(cmd, asked)
         if landed:
-            names = dict(enumerate(landed, 1))
+            self.landed = list(landed)
+            names = dict(enumerate(self.landed, 1))
             self.table = ElementTable("live", frame.seq, frame.width, frame.height, names)
         try:
             for i, cmd in enumerate(commands, 1):
@@ -490,6 +511,7 @@ class SessionBrain(Brain):
                     if commits(keys, focus) or any(c <= keys for c in self.gate.send_combos):
                         asked.yes()
         finally:
+            self.ran = [*self.confirmed, *filter(None, [self.executor.cut_off])]
             # MCP act, Live act and Insert end here, and the caller then goes
             # back to Listening: never leave the mouse button down.
             await self._let_go_bounded("direct commands ended")

@@ -172,6 +172,7 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self.serial = 0
+        self.answer_at_stop: dict | None = None  # what a cancelled `request` had already got
         self.pending = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
@@ -284,9 +285,13 @@ class Session:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
-            return await asyncio.wait_for(future, timeout)
+            async with asyncio.timeout(timeout):  # not wait_for: Python 3.11's swallows a Stop that meets the answer
+                return await future
         except TimeoutError:
             return None
+        except asyncio.CancelledError:
+            self.answer_at_stop = future.result() if future.done() and not future.cancelled() else None
+            raise
         finally:
             self.pending.pop(key, None)
 
@@ -942,6 +947,7 @@ class Session:
     async def live_start(self, provider=None, speak=False, only_my_voice=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
         from ..live.voiceprint import VoiceprintError
+        from ..providers.auto import connected
 
         if self.guard_tripped():
             return
@@ -973,7 +979,7 @@ class Session:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
             await self.live_listen(backend, only_my_voice)
             grounder = None
-            if cfg.grounder:
+            if cfg.grounder and connected(cfg.grounder, cfg):  # without its key every look for a target fails
                 try:
                     grounder = ProviderGrounder(cfg.grounder, cfg)
                 except Exception:
@@ -1067,13 +1073,15 @@ class Session:
 
     async def live_act(self, lines, landed=()):
         """Live tool `act`: the same path as MCP act (safety gate, modes). `landed`: what accessibility
-        lists where the lines act (elements.names_at), so the gate can judge a click by its name. It judges
+        lists where the lines act (elements.pressed), so the gate can judge a click by its name. It judges
         a line that commits by what the user said last as well (live/asked.py).
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
         click is in flight: both share `cmd_id`, the first acknowledgement is
         dropped, and the model retries an action that already ran.
+
+        A cancel (Stop) that comes after a line went out returns how far the lines got.
         """
         if self.turn_busy():
             return ["busy: a delegated task is running (task stop to cancel it)"]
@@ -1084,7 +1092,14 @@ class Session:
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:
-                return await self.brain().raw(lines, landed, self.live.asked if self.live is not None else Asked())
+                asked = self.live.asked if self.live is not None else Asked()
+                b = self.brain()
+                try:
+                    return await b.raw(lines, landed, asked)
+                except asyncio.CancelledError:
+                    if not b.ran:
+                        raise
+                    return b.ran  # stopped, and what ran by then: the caller's task still counts as cancelled
             finally:
                 await self.label("Listening")
         finally:
