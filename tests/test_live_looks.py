@@ -24,7 +24,7 @@ from test_live_transcript import (
 )
 
 from cantata.config import Config
-from cantata.elements import ACTIONABLE
+from cantata.elements import ACTIONABLE, centre
 from cantata.live.agent import LiveAgent
 from cantata.live.resolve import Resolver
 from cantata.live.transcript import ProviderTurns, transcript_backend
@@ -280,14 +280,20 @@ ROWS = {  # what the app lists for one mail at height y
     "rows with a number": lambda mail, y: [row(y, id=f"mail-{y}"), text(y, mail)],
     "a button in each row": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, mail)],
     "amounts": lambda mail, y: [{**SAVE, "title": "Open", "y": y}, text(y, f"{sum(map(ord, mail))}.50")],
-    "buttons with only a value": lambda mail, y: [row(y, role="AXButton", value=mail)],
-    "links with only a value": lambda mail, y: [row(y, role="AXLink", value=mail)],
-    "menu items with only a value": lambda mail, y: [row(y, role="AXMenuItem", value=mail)],
+    **{
+        f"{role} with only a value": lambda mail, y, role=role: [row(y, role=role, value=mail)]
+        for role in ("AXButton", "AXLink", "AXMenuItem", "AXImage", "AXTextField")
+    },
+    "a checkbox beside a text field": lambda mail, y: [tick_box(y), row(y, role="AXTextField", value=mail)],
 }
 
 
 def row(y, **names):
     return {"role": "AXRow", "x": 300, "y": y, "w": 600, "h": 40, **names}
+
+
+def tick_box(y):
+    return {"role": "AXCheckBox", "value": "0", "x": 270, "y": y, "w": 20, "h": 20}
 
 
 def text(y, value):
@@ -320,21 +326,119 @@ def test_a_new_mail_never_makes_a_pick_open_the_wrong_one(show, before, after, p
     assert client.lines == [] and f"stale_target: #{n}" in asked[1]
 
 
-@pytest.mark.parametrize("after", [[ZOE, ANN, BOB], [ZOE, ANN], [ANN, ZOE]], ids=["down", "out", "replaced"])
+class Fields(Desktop):
+    """An app that takes the typing: a click puts keyboard focus there and ticks a box, cmd+a clears the field."""
+
+    focus: dict = {}
+
+    async def send(self, msg):
+        await super().send(msg)
+        ev = json.loads(msg)
+        for item in ev["data"]["cmds"] if ev["type"] == "computer.commands" else ():
+            verb, _, rest = item["line"].partition(" ")
+            if verb == "click":
+                x, y = map(int, rest.split())
+                self.focus = next(e for e in self.elements if centre(e) == (x, y))
+                if self.focus["role"] == "AXCheckBox":
+                    self.focus["value"] = str(1 - int(self.focus["value"]))
+            else:
+                self.focus["value"] = "" if verb == "press" else self.focus.get("value", "") + json.loads(rest)
+
+
+EVE = "Mail from Eve"
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["", "after typing in the first one"])
 @pytest.mark.parametrize("box", [False, True], ids=["", "the checkbox beside it"])
-def test_a_list_of_names_in_text_fields_never_makes_a_pick_open_the_wrong_one(box, after):
+@pytest.mark.parametrize(
+    "after",
+    [[ZOE, 0, 1, 2], [ZOE, 0, 1], [0, ZOE, 2], [1, 0, 2], [0, 2, 1], [1, 2], [0, 2], [ZOE, ANN, EVE]],
+    ids=["pushed down", "pushed out", "renamed", "swapped", "swapped below", "first gone", "gone", "all replaced"],
+)
+def test_a_list_of_names_in_text_fields_never_makes_a_pick_open_the_wrong_one(after, box, typed):
     def files(names):
         fields = [row(200 + 40 * i, role="AXTextField", value=name) for i, name in enumerate(names)]
-        boxes = [{**f, "role": "AXCheckBox", "value": "0", "x": 270, "w": 20} for f in fields if box]
-        return [*boxes, *fields]
+        return [*(tick_box(f["y"]) for f in fields if box), *fields]
 
-    client = Desktop(files([ANN, BOB]))
+    client = Fields(files([ANN, BOB, EVE]))
+    first = "act: click #4\n" if box else "act: click #1\n"
+    wrote = [first, 'act: type "-old"\n', lambda: until(lambda: len(client.lines) == 2)] if typed else []
 
-    async def new_file():
-        client.elements = files(after)
+    async def changes():
+        now = [e["value"] for e in client.elements if e["role"] == "AXTextField"]
+        client.elements = files([now[name] if isinstance(name, int) else name for name in after])
 
-    _, asked = asyncio.run(request(client, Writer([new_file, "act: click #2\ndone"], "done")))
-    assert client.lines == [] and "stale_target: #2" in asked[1]
+    _, asked = asyncio.run(request(client, Writer([*wrote, changes, "act: click #2\ndone"], "done")))
+    assert len(client.lines) == len(wrote[:2]) and "stale_target: #2" in asked[1]
+
+
+def field_at(y, **names):
+    return {"role": "AXTextField", "x": 300, "y": y, "w": 300, "h": 24, **names}
+
+
+def filled(n):
+    return [field_at(60 + 60 * i, value=f"old {i}") for i in range(n)] + [
+        text(20 + 60 * i, f"Label {i}") for i in range(n)
+    ]
+
+
+ADD = [{**SAVE, "title": "Add", "x": 700, "y": 100 + 40 * i} for i in range(3)]
+
+
+@pytest.mark.parametrize(
+    "screen, lines",
+    [
+        (filled(2), [step for n in (1, 2) for step in (f"click #{n}", "press cmd+a", 'type "new"')]),
+        (filled(4), [step for n in (1, 2, 3, 4) for step in (f"click #{n}", "press cmd+a", 'type "new"')]),
+        (
+            [*(field_at(100 + 40 * i, placeholder="0.00") for i in range(3)), {**SAVE, "y": 500}],
+            ["click #1", 'type "1.50"', "click #2", 'type "2"', "click #3", 'type "3"', "click #4"],
+        ),
+        ([SEARCH, *ADD[:2]], ["click #1", 'type "tea"', "click #3"]),
+        (
+            [*(field_at(100 + 40 * i) for i in range(3)), *ADD],
+            [step for i in (1, 2, 3) for step in (f"click #{i}", 'type "2"', f"click #{i + 3}")],
+        ),
+        ([tick_box(100), tick_box(140)], ["click #1", "click #1", "click #2"]),
+    ],
+    ids=["2 fields", "4 fields", "3 amounts", "a search and one of two", "a quantity in each row", "a box twice"],
+)
+def test_what_live_types_and_ticks_itself_never_makes_its_next_pick_stale(screen, lines):
+    client = Fields([dict(e) for e in screen])
+    written = [piece for n, line in enumerate(lines, 1) for piece in (f"act: {line}\n", ran(lambda: client, n))]
+    _, asked = asyncio.run(request(client, Writer([*written, "done"], "done")))
+    assert len(client.lines) == len(lines) and len(asked) == 1
+
+
+def ran(client, n):
+    return lambda: until(lambda: len(client().lines) == n)
+
+
+@pytest.mark.parametrize("n, calls", [(8, 2), (9, 2), (10, 3)])
+def test_a_long_form_takes_no_reply_for_each_field(n, calls):
+    client = Fields(filled(n))
+    todo = [step for i in range(1, n + 1) for step in (f"click #{i}", "press cmd+a", 'type "new"')]
+
+    class Fills(ScriptedProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append((messages, []))
+            for line in todo[len(client.lines) :]:
+                yield f"act: {line}\n"
+            yield "done"
+
+    _, asked = asyncio.run(request(client, Fills("")))
+    assert [e["value"] for e in client.elements[:n]] == ["new"] * n and len(asked) <= calls
+
+
+@pytest.mark.parametrize("role", ["AXSlider", "AXProgressIndicator", "AXTextField"])
+def test_a_number_that_changes_by_itself_does_not_stop_a_pick(role):
+    client = Desktop([{**SAVE, "title": "", "role": role, "value": "0:41"}])
+
+    async def ticks():
+        client.elements = [{**client.elements[0], "value": "0:42"}]
+
+    asyncio.run(request(client, Writer([ticks, "act: click #1\ndone"])))
+    assert client.lines == ["click 140 415"]
 
 
 @pytest.mark.parametrize("ids", [False, True], ids=["", "an id for each place"])
