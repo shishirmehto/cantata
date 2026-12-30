@@ -2,11 +2,11 @@
 
 Return, a typed line break and Space on a control commit what was prepared. The planner's gate judges them next to the
 task. A Live line has no task, so the gate also asks `why`, which goes by the control that has keyboard focus and by
-the last four things the user said (`Asked`). This only adds questions: what the gate asks or refuses stays.
+the last eight things the user said (`Asked`). This only adds questions: what the gate asks or refuses stays.
 
 Cantata cannot tell which request a line belongs to, so it does not guess. That costs a question now and then: after
-"did Lena reply?", or a yes to a click on Send, Return outside a search field may ask until the user has said three
-more things. It also has a limit: a send with four or more things said after it no longer asks, in a field whose name
+"did Lena reply?", or a yes to a click on Send, Return outside a search field may ask during the next seven things the
+user says. It also has a limit: a send with eight or more things said after it no longer asks, in a field whose name
 says nothing about messages.
 """
 
@@ -33,7 +33,7 @@ SEARCH = re.compile(
 )
 VERB_LAST = re.compile("[ऀ-ॿぁ-ヿ가-힣]|nachrichten durchsuchen")  # from a message word on: its language, or the name
 OWN_NAMES = ("title", "label", "placeholder")
-LAST = 4  # how many things the user said count
+LAST = 8  # how many things the user said count
 
 
 @dataclass
