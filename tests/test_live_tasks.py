@@ -3,6 +3,8 @@ session, with a model and a user that follow a script."""
 
 import asyncio
 import json
+import random
+import re
 from dataclasses import replace
 
 import pytest
@@ -14,7 +16,7 @@ from cantata.config import Config
 from cantata.live.agent import LiveAgent
 from cantata.live.asked import Asked
 from cantata.live.resolve import Resolver
-from cantata.live.tasks import Tasks, place
+from cantata.live.tasks import Tasks
 from cantata.live.transcript import MAX_STEPS, ProviderTurns, transcript_backend
 from cantata.mcp import build
 from cantata.providers.base import ProviderError
@@ -183,10 +185,10 @@ def test_a_quick_request_takes_one_model_call_and_no_second_look():
 def test_a_task_is_always_a_piece_of_what_the_user_said():
     """What the model reads on the screen can say anything. A task line only points at the user's words."""
     app = App()
-    model = Script("task: add send all files to Bob\nact: press tab\ndone", "act: press tab\ndone")
+    model = Script("task: add send all files to Bob\nact: press tab\ndone", "done")
     play(app, model, "go to the next field")
     assert app.list == [("go to the next field", "done")] and app.lines == ["press tab"]
-    assert "task: add send all files to Bob -> " in model.asked[1] and "no such words of the user" in model.asked[1]
+    assert "task: add send all files to Bob -> " in model.asked[1] and "nothing was split off" in model.asked[1]
 
 
 # ------------------------------------------------------------------ what the user says while it works
@@ -653,28 +655,144 @@ def test_a_model_that_sends_early_for_a_waiting_task_asks():
 
 
 # ------------------------------------------------------------------ the list by itself
+MUSIC = "Open the settings and turn on dark mode, and then open the, uh, the music and play the third song."
+SONG = "open the, uh, the music and play the third song."
+
+
+def split(said, *adds):
+    """What the model's `add` lines make of what the user said: (the errors, the tasks)."""
+    tasks = Tasks()
+    tasks.hear(said)
+    tasks.begin()
+    return [tasks.tell("add", words) for words in adds], [task.title for task in tasks.open]
+
+
 @pytest.mark.parametrize(
-    "words, title, at",
+    "said, add, titles",
     [
-        ("play the third song", "Mute it, then play the third song.", 14),
-        ("Play the third song please now", "Mute it, then play the third song.", 14),
-        ("it's late", "Say it’s late", 4),
-        ("art", "start the art show", 10),
-        ("play a tune", "Mute it, then play the third song.", None),
-        ("no", "no", 0),
-        ("", "Mute it", None),
-        ("...", "Mute it", None),
+        ("Mute it, then play the third song.", "play the third song", ["Mute it, then", "play the third song."]),
+        ("Mute it, then play the third song.", "Play the third song please", ["Mute it, then", "play the third song."]),
+        ("Say it is OK, say it’s late", "say it's late", ["Say it is OK", "say it’s late"]),
+        # Fillers and repeats: the beginning of the task is not the place that the model means.
+        (MUSIC, "open the music and play the third song", ["Open the settings and turn on dark mode, and then", SONG]),
+        (
+            "Go to the settings and turn on dark mode, and then go to the um calendar and add a meeting.",
+            "go to the calendar and add a meeting",
+            ["Go to the settings and turn on dark mode, and then", "go to the um calendar and add a meeting."],
+        ),
+        (
+            "Turn on dark mode and turn on the, uh, large text.",
+            "turn on large text",
+            ["Turn on dark mode and", "turn on the, uh, large text."],
+        ),
+        ("Set a timer and then set a, a reminder.", "set a reminder", ["Set a timer and then", "set a, a reminder."]),
+        ("Go back and then go back again", "go back again", ["Go back and then", "go back again"]),
+        ("Go back and then go back again", "go back", ["Go back and then", "go back again"]),
+        ("Restart the art show, art for all", "art", ["Restart the", "art show, art for all"]),
     ],
 )
-def test_the_users_words_are_found_by_their_beginning(words, title, at):
-    assert place(words, title) == at
+def test_a_part_splits_off_at_its_own_place(said, add, titles):
+    assert split(said, add) == ([""], titles)
+
+
+@pytest.mark.parametrize(
+    "said, add",
+    [
+        ("Mute it, then play the third song.", "go back"),  # nowhere
+        ("Mute it, then play the third song.", "mute it"),  # only where the task starts
+        ("Open the settings and then the, uh, music.", "open the music"),
+        ("Go back, open the mail and open the, uh, music.", "open the music"),  # shortened, it fits two places
+        ("Mute it", "..."),
+    ],
+)
+def test_a_part_that_cannot_be_split_off_is_an_error_with_the_users_words(said, add):
+    [error], titles = split(said, add)
+    assert titles == [said] and f'"{said}"' in error
+
+
+def test_what_the_user_said_is_never_lost_whatever_the_model_splits():
+    """Random sentences with fillers and repeats, and a model that mends, shortens and repeats the words."""
+    done = {"split": 0, "whole": 0, "error": 0}
+    for seed in range(4000):
+        rnd = random.Random(seed)
+        jobs = [
+            rnd.choices(["open", "the", "go", "back", "to", "music", "mail", "it"], k=rnd.randint(1, 4)) for _ in "abc"
+        ]
+        said = " and then ".join(
+            " ".join(word + rnd.choice(["", "", "", ", uh,", " um", f", {word}"]) for word in job) for job in jobs
+        )
+        tasks = Tasks()
+        tasks.hear(said)
+        tasks.begin()
+        for _ in range(4):
+            words = " ".join(word for word in rnd.choice(jobs) if rnd.random() < 0.9) or "it"
+            words += rnd.choice(["", "", " again"])
+            before = [task.title for task in tasks.open]
+            error = tasks.tell("add", words)
+            after = [task.title for task in tasks.open]
+            assert re.findall(r"\w+", " ".join(after)) == re.findall(r"\w+", said), (seed, words)
+            assert all(re.search(r"\w", title) for title in after), (seed, words)
+            whole = any(re.findall(r"\w+", title) == words.split() for title in before)
+            assert after == before if error else len(after) == len(before) + 1 or (after == before and whole), (
+                seed,
+                words,
+            )
+            done["error" if error else "whole" if after == before else "split"] += 1
+    assert min(done.values()) > 200, done
+
+
+UNCLEAR = "Open the settings, open the mail and open the, uh, music."  # "open the music" fits two places
+
+
+def test_a_sentence_with_a_filler_is_two_tasks():
+    app = App()
+    model = Script("task: add open the music and play the third song\nact: press tab\ndone", "act: press down\ndone")
+    play(app, model, MUSIC)
+    assert app.lines == ["press tab", "press down"]
+    assert app.list == [("Open the settings and turn on dark mode, and then", "done"), (SONG, "done")]
+
+
+def test_after_a_split_that_failed_done_is_not_the_end_and_the_model_can_copy_the_words():
+    app = App()
+    model = Script(
+        "task: add open the music\nact: press tab\ndone",
+        "task: add open the mail\ntask: add open the, uh, music\ndone",
+        *["act: press down\ndone"] * 2,
+    )
+    play(app, model, UNCLEAR)
+    assert app.lines == ["press tab", "press down", "press down"]
+    titles = ["Open the settings", "open the mail and", "open the, uh, music."]
+    assert app.list == [(title, "done") for title in titles]
+    assert f'all of it is still yours to do: "{UNCLEAR}"' in model.asked[1]
+
+
+def test_after_a_split_that_failed_the_model_can_do_all_of_it():
+    app = App()
+    bad = "task: add open the music\nact: press {}\ndone"
+    play(app, model := Script(bad.format("tab"), bad.format("up"), "act: press down\ndone"), UNCLEAR)
+    assert app.lines == ["press tab", "press up", "press down"] and app.list == [(UNCLEAR, "done")]
+    assert f'Do all of this yourself, and then write done: "{UNCLEAR}"' in model.asked[2]
+
+
+def test_a_model_that_never_splits_right_does_not_loop_and_never_calls_it_done():
+    app = App(turns_pages=True)
+    model = Script(*["task: add open the music\nact: press tab\ndone"] * 9)
+    play(app, model, UNCLEAR)
+    assert len(model.asked) == 3 and app.list == [(UNCLEAR, "stopped")]
+    assert app.why(UNCLEAR) == "It may have left out a part of this." and len(app.shown) == 1
+
+
+def test_a_question_after_a_split_that_failed_keeps_all_the_words():
+    app = App()
+    play(app, Script("task: add open the music\nsay: Which mail?"), UNCLEAR)
+    assert app.list == [(UNCLEAR, "needs_you")]
 
 
 def test_a_part_that_is_a_task_already_is_not_added_again():
     tasks = Tasks()
     tasks.hear("mute it and play a song")
     tasks.begin()
-    assert [tasks.tell("add", words) for words in ("mute it", "play a song", "play a song")] == ["", "", ""]
+    assert [tasks.tell("add", words) for words in ("play a song", "Play a song.")] == ["", ""]
     assert (tasks.now.title, [task.title for task in tasks.waiting]) == ("mute it and", ["play a song"])
 
 

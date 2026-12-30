@@ -115,10 +115,9 @@ class Tasks:
         if op == "add":
             return self._add(words)
         known = [*self.waiting, *(task for task in self.left if task.undone)]
-        fit = [task for task in known if place(words, task.title, whole=True) is not None]
+        fit = [task for task in known if places(spoken(words), task.title)]
         if len(fit) != 1:
-            titles = ", ".join(f'"{task.title}"' for task in known) or "nothing"
-            return f"these words fit {'more than one' if fit else 'no'} task. On the list: {titles}"
+            return f"these words fit {'more than one' if fit else 'no'} task. On the list: {titles(known)}"
         task, now = fit[0], self.now
         again, task.undone = task.undone, False
         (self.left if again else self.waiting).remove(task)
@@ -137,24 +136,42 @@ class Tasks:
         return ""
 
     def _add(self, words: str) -> str:
-        for i, task in enumerate(self.open):
-            if (at := place(words, task.title)) is None:
-                continue
-            if at:  # else it is one already
-                self.waiting.insert(i, Task(task.title[at:], f"{task.words}\n{task.title}", told=True))
-                task.title = task.title[:at].rstrip(" ,;")
-                self._changed(task, ACTIVE if task is self.now else QUEUED, "")
-                self._changed(self.waiting[i], QUEUED, "")
-            return ""
-        return "no such words of the user"
+        """Split a task where `words` start in it. A model mends what the user said and leaves out an "uh", so their
+        beginning is enough, down to two words, when it is at one place only. Where a task starts is no such place:
+        "open the music" also begins like "open the settings, then open the, uh, music", and a split that is not made
+        must never look like one."""
+        parts = spoken(words)
+        for n in range(len(parts), min(len(parts), 2) - 1, -1):
+            found = [(i, at) for i, task in enumerate(self.open) for at in places(parts[:n], task.title, inside=True)]
+            if found and (n == len(parts) or len(found) == 1):
+                self._split(*found[0])
+                return ""
+            if n == len(parts) and any(parts == spoken(task.title) for task in self.open):
+                return ""  # it is one already
+        return f"nothing was split off: copy the first words of the part exactly. On the list: {titles(self.open)}"
+
+    def _split(self, i: int, at: int) -> None:
+        task = self.open[i]
+        part = Task(task.title[at:], f"{task.words}\n{task.title}", told=True)
+        task.title = task.title[:at].rstrip(" ,;")
+        self.waiting.insert(i, part)
+        self._changed(task, ACTIVE if task is self.now else QUEUED, "")
+        self._changed(part, QUEUED, "")
 
 
-def place(words: str, title: str, whole: bool = False) -> int | None:
-    """Where `words` start in `title`, whatever the case and the punctuation. A model shortens and mends the user's
-    words, so their beginning is enough, down to two words, unless they have to be there as a `whole`."""
-    parts = re.findall(r"\w+", words)
-    for n in range(len(parts), len(parts) - 1 if whole else min(len(parts), 2) - 1, -1):
-        said = r"(?<![a-z0-9])" + r"\W*".join(map(re.escape, parts[:n])) + r"(?![a-z0-9])"
-        if n and (m := re.search(said, title, re.IGNORECASE)):
-            return m.start()
-    return None
+def titles(tasks: list[Task]) -> str:
+    return ", ".join(f'"{task.title}"' for task in tasks) or "nothing"
+
+
+def spoken(text: str) -> list[str]:
+    """Its words, whatever the case and the punctuation."""
+    return re.findall(r"\w+", text.lower())
+
+
+def places(parts: list[str], title: str, inside: bool = False) -> list[int]:
+    """Where these words are in `title`, one after the other. `inside`: only after its first word."""
+    if not parts:
+        return []
+    said = r"(?<![a-z0-9])" + r"\W*".join(map(re.escape, parts)) + r"(?![a-z0-9])"
+    found = [m.start() for m in re.finditer(said, title, re.IGNORECASE)]
+    return [at for at in found if spoken(title[:at])] if inside else found

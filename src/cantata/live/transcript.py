@@ -482,6 +482,13 @@ CHECK = (
     "You wrote done. Look at the screen once more: is every part of what the user said done, also the last step, such "
     "as a Save? If so, write done. If not, write the lines for what is missing."
 )
+UNSPLIT = (  # what a task: add that split nothing off leads to, the first time and the second
+    "Cantata could not split your task there, so all of it is still yours to do: {title}. To split off a later part, "
+    "write task: add with the first words of that part, exactly as they stand here. Or do it yourself. Write done only "
+    "when every part is done.",
+    "That did not split it either. Do not write task: add again. Do all of this yourself, and then write done: {title}.",
+)
+LEFT_SOME = "it may have left out a part of this."
 UNFINISHED = 'Cantata did not finish "{title}": {why}'
 STUCK = "the last {n} steps changed nothing on the screen."
 TOO_LONG = "it was not done after {n} steps."
@@ -731,6 +738,7 @@ class ProviderTurns:
         changes = 0  # steps that did something in an app
         closing = NEXT
         checked = asked_for_a_line = False  # each happens once
+        unsplit = 0  # replies with a task: add that split nothing off
         state, reason = FAILED, ""
         reply: Reply | None = None
         try:
@@ -759,6 +767,7 @@ class ProviderTurns:
                 reply = Reply(self.provider.stream(messages, images=[frame]), self.tools)
                 calls, said = 0, ""  # `said`: its last say line
                 used, did, failed = False, False, False  # a tool other than say, an act that ran, the last call failed
+                missed = False  # a task: add split nothing off, so the model must not take that part for done
                 while (call := await reply.next()) is not None:
                     kind, args = call
                     calls += 1
@@ -766,6 +775,7 @@ class ProviderTurns:
                         before = task.title
                         error = tasks.tell(args["op"], args["text"])
                         result = {"ok": False, "error": error} if error else {"ok": True}
+                        missed = missed or (args["op"] == "add" and bool(error))
                         if args["op"] == "now" and not error and task.title.startswith(before):
                             checked = False  # there is more to do now
                             steps.append(Step(f"Said while you worked:{task.title[len(before) :]}", said=True))
@@ -781,7 +791,7 @@ class ProviderTurns:
                     if result.get("error") == STOPPED:
                         reason = STOPPED  # the user stopped it: no further step
                         return
-                    failed = result.get("ok") is False
+                    failed = result.get("ok") is False and args.get("op") != "add"  # what it wrote for this task runs
                     did = did or (kind == "act" and not failed and not all(map(OPENS, args["lines"])))
                     if failed or tasks.unheard:  # the rest was written before this result: plan again
                         await reply.rest()
@@ -797,6 +807,9 @@ class ProviderTurns:
                 if timing is not None and (timing.input_tokens or timing.output_tokens):
                     usage = Usage(in_text=timing.input_tokens or 0, out_text=timing.output_tokens or 0)
                     yield LiveEvent("usage", usage=usage)
+                if missed:
+                    unsplit += 1
+                    closing = UNSPLIT[min(unsplit, 2) - 1].format(title=quoted(task.title))
                 if failed or reply.waiting:
                     continue
                 if not calls and not reply.failed and (not reply.done or reply.ignored):
@@ -807,6 +820,10 @@ class ProviderTurns:
                 elif reply.failed:
                     reason = reply.failed
                     break
+                elif reply.done and missed:
+                    if unsplit > 2:
+                        reason = LEFT_SOME
+                        break
                 elif reply.done and did and changes > 1 and not checked:  # it has not seen what its last lines did
                     closing, checked = CHECK, True
                 elif reply.done:
