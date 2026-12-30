@@ -75,6 +75,8 @@ def test_grammar_matches(text, kind, extra):
         "open a new tab",
         "open the file in Preview",
         "type a reply to Anna",
+        "type marmalade instead",  # a correction, not text to type
+        "open Safari instead",
         "type thanks, see you then",
         "press the blue button",
         "scroll down and click buy",

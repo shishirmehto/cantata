@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, PlanLimit, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "cantata_commands"
 MAX_LINES_PER_CALL = 24
@@ -687,6 +687,20 @@ async def close_all() -> None:
 
 
 # ------------------------------------------------------------------------ provider
+def plan_limit_reached(err: Any) -> bool:
+    """A Codex TurnError saying the ChatGPT plan's usage limit is reached."""
+    info = err.get("codexErrorInfo") if isinstance(err, dict) else None
+    return info == "usageLimitExceeded" or (isinstance(info, dict) and "usageLimitExceeded" in info)
+
+
+def turn_error(what: str, err: dict) -> ProviderError:
+    """The error for a failed Codex turn: PlanLimit when the plan refused it."""
+    message = str(err.get("message") or "unknown")[:200]
+    if plan_limit_reached(err):
+        return PlanLimit(f"Your ChatGPT plan has reached its usage limit: {message}")
+    return ProviderError(f"{what}: {message}")
+
+
 def split_lines(raw: Any) -> list[str]:
     """Tool arguments -> clean command lines (strings only, no blank lines, capped)."""
     items = raw.get("lines") if isinstance(raw, dict) else raw
@@ -862,13 +876,12 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(f"Codex error: {str(err.get('message') or 'unknown')[:200]}")
+                    raise turn_error("Codex error", err)
                 elif method == "turn/completed":
                     finished = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
-                        err = t.get("error") or {}
-                        raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                        raise turn_error("Codex turn failed", t.get("error") or {})
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the

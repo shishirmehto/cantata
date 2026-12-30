@@ -7,7 +7,7 @@ This folder is the maintained source for verifying what a Cantata user sees and 
 - This checkout is built: `verify.sh build` (debug Cantata.app, FixtureApp.app, `cantata-client`, `CantataApp`).
 - The repo venv exists: `.venv/bin/python` (`make venv`).
 - `verify.sh doctor` passes: the builds exist, and Screen Recording and Accessibility are granted to the app running the shell.
-- No API key, microphone or network is needed.
+- No API key or microphone is needed. Only the `claude` suite needs a network and a signed-in `claude` CLI, and it needs no build and no permissions.
 - Never drive the user's running Cantata, its brain on 8765 or a FixtureApp another session started.
 
 ## Driving conventions
@@ -32,4 +32,5 @@ Each feature file starts with an H1 title and one paragraph about the user-visib
 - [Guide mode](./guide.md): Cantata points at what to use and never acts.
 - [Background mode](./background.md): Cantata works in one app through the safety gate without taking the pointer.
 - [Built-in updates](./updates.md): signed updates, refusals of tampered releases, rollback.
+- [Cantata on your Claude plan](./claude-plan.md): the planner and Live through the user's signed-in `claude` CLI, with a real model. Asked for by name.
 - [Windows and the Cue](./windows.md): the popover, onboarding, settings, history and every overlay state, light and dark.

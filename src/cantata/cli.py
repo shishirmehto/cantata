@@ -330,7 +330,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         lines.append(
             f"Selected model: {cfg.provider}, routing each task among: {', '.join(ready) or 'none'}"
             + (f". Not connected here: {', '.join(missing)}" if missing else "")
-            + ("" if ready else ". Set a key or sign in to the Codex CLI.")
+            + ("" if ready else ". Sign in to the Claude Code or Codex CLI, or set a key.")
         )
     elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
@@ -1244,6 +1244,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    voiceprint = sub.add_parser("voiceprint", help="Only my voice in Live: enroll, check or delete your voiceprint")
+    voiceprint.add_argument("--config", help="TOML config path")
+    voiceprint.add_argument(
+        "action",
+        choices=["status", "install", "enroll", "delete"],
+        help="enroll reads a recording of you from stdin: raw mono PCM16, 24 kHz",
+    )
+    voiceprint.set_defaults(func=cmd_voiceprint)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1540,9 +1548,6 @@ def cmd_speech_model(args):
     ready|missing" per model. install: "progress 0.42" lines, then "ready"
     or "error <why>". The local-stt extra ships with the brain; nothing here
     installs Python packages."""
-    import signal
-    import threading
-
     from .audio import local_speech
 
     if args.action == "remove":
@@ -1560,6 +1565,16 @@ def cmd_speech_model(args):
         for spec in local_speech.MODELS:
             print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
+    return _fetch_model(lambda progress: local_speech.install(args.model, progress))
+
+
+def _fetch_model(fetch) -> int:
+    """Run `fetch(progress)` for the app: "progress 0.42" lines, then "ready" or "error <why>"."""
+    import signal
+    import threading
+
+    from .audio import local_speech
+
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
     if threading.current_thread() is threading.main_thread():
@@ -1575,13 +1590,49 @@ def cmd_speech_model(args):
     try:
         if not local_speech.python_supported():
             raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
-        if not runtime:
+        if not local_speech.runtime_available():
             raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
-        local_speech.install(args.model, progress)
+        fetch(progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
         return 1
     print("ready", flush=True)
+    return 0
+
+
+def cmd_voiceprint(args) -> int:
+    """Short lines Cantata.app reads, as for speech-model. status: "unavailable" (wrong Python), "needs-runtime"
+    (no local-stt extra), "missing" or "ready" (a voiceprint and its model). install: see _fetch_model.
+    enroll: "ready" or "error <why>"; an error keeps the earlier voiceprint. The recording is never written."""
+    from .audio import local_speech
+    from .live import voiceprint
+
+    path = voiceprint.path_in(_config_from_args(args).data_dir)
+    match args.action:
+        case "status":
+            if not local_speech.python_supported():
+                print("unavailable")
+            elif not local_speech.runtime_available():
+                print("needs-runtime")
+            else:
+                print("missing" if voiceprint.problem(path.parent) else "ready")
+        case "install":
+            return _fetch_model(lambda progress: local_speech.fetch(voiceprint.MODEL, progress))
+        case "delete":
+            path.unlink(missing_ok=True)
+            print("missing")
+        case "enroll":
+            try:
+                if not (local_speech.runtime_available() and local_speech.has_files(voiceprint.MODEL)):
+                    raise voiceprint.VoiceprintError(voiceprint.NO_MODEL)
+                voiceprint.save(path, voiceprint.enroll(sys.stdin.buffer.read(), 24_000, voiceprint.embedder()))
+            except voiceprint.VoiceprintError as exc:
+                print(f"error {exc}")
+                return 1
+            except OSError as exc:
+                print(f"error Cannot save the voiceprint: {exc.strerror or exc}")
+                return 1
+            print("ready")
     return 0
 
 

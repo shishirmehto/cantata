@@ -125,6 +125,15 @@ class ElementTable:
         return "; ".join(parts)
 
 
+def names_at(x: int, y: int, e: dict) -> dict:
+    """The element a line at x y lands on, for the safety gate: its role and every text it goes by. A piece of
+    text goes by what it says. Only the point counts, so an element with a malformed box keeps its name."""
+    el = {k: v for k in ("role", *TEXT_KEYS) if (v := _clean_text(e.get(k)))}
+    if el.get("role") == "AXStaticText" and "value" in el:
+        el.setdefault("title", el["value"])
+    return {"role": "", **el, "x": x, "y": y, "w": 1, "h": 1}
+
+
 def parse_table(data: dict) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 

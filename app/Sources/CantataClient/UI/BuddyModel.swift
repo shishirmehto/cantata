@@ -26,7 +26,8 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say }
+        /// `hint`: a short note where the user's own words appear. It is no error.
+        public enum Style: Equatable { case transcript, say, hint }
         public var text: String
         public var style: Style
         public var start: Double
@@ -36,18 +37,21 @@ public final class BuddyModel: ObservableObject {
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
-        public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
+        /// The user's own transcript never fades.
+        var fadeStart: Double? {
             let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            switch style {
+            case .transcript: return nil
+            case .hint: return start + max(3, 0.3 * words)
+            case .say: return start + min(0.9, 0.022 * Double(text.count)) + 3 + 0.04 * words
+            }
+        }
+        public func expired(at time: Double) -> Bool {
+            fadeStart.map { time > $0 + Theme.Duration.slow } ?? false
         }
         public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
-            return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
+            guard let fadeStart, time >= fadeStart else { return 1 }
+            return max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
 
@@ -121,6 +125,8 @@ public final class BuddyModel: ObservableObject {
     var errorStart: Double?
     var stateReset: Double?
     var rawLevel: Double = 0
+    var saidHint: (text: String, last: Double)?
+    var announcer = Announcer.shared
 
     public init() {
         let p = Displays.pointer
@@ -179,7 +185,7 @@ public final class BuddyModel: ObservableObject {
         labelText = text ?? s.word
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Cantata is \(labelText.isEmpty ? "idle" : labelText)")
+            announcer.announce("Cantata is \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -197,10 +203,20 @@ public final class BuddyModel: ObservableObject {
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
+    /// A quiet note in the user's own bubble. It never covers an answer that is
+    /// still up. A TV in the room can repeat it every few seconds, so VoiceOver
+    /// says a run of the same hint once.
+    public func hint(_ text: String) {
+        let t = Self.now
+        if bubble?.style != .say { bubble = Bubble(text: text, style: .hint, start: t) }
+        let repeated = saidHint.map { $0.text == text && t - $0.last < 10 } ?? false
+        if repeated || announcer.announce(text) { saidHint = (text, t) }
+    }
+
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Cantata wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        announcer.announce("Cantata wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
 
     public func answerConfirm(_ approved: Bool) {
@@ -358,12 +374,19 @@ public final class BuddyModel: ObservableObject {
 public final class Announcer {
     public static let shared = Announcer()
     var last: Double = 0
-    public func announce(_ text: String, high: Bool = false) {
-        let t = CACurrentMediaTime()
-        guard high || t - last > 1.5 else { return }
-        last = t
-        let priority: NSAccessibilityPriorityLevel = high ? .high : .medium
+    /// Hands the text to VoiceOver. Tests replace it.
+    var post: (String, NSAccessibilityPriorityLevel) -> Void = { text, priority in
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: priority.rawValue])
+    }
+
+    /// False when the throttle dropped it.
+    @discardableResult
+    public func announce(_ text: String, high: Bool = false) -> Bool {
+        let t = CACurrentMediaTime()
+        guard high || t - last > 1.5 else { return false }
+        last = t
+        post(text, high ? .high : .medium)
+        return true
     }
 }

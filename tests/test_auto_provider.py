@@ -5,7 +5,7 @@ import pytest
 from cantata.config import Config
 from cantata.providers import get_provider
 from cantata.providers.auto import AutoProvider, RouteAgain, task_kind
-from cantata.providers.base import Message, ProviderError
+from cantata.providers.base import Message, PlanLimit, ProviderError
 
 MSGS = [Message("system", "sys"), Message("user", "Task: do it")]
 KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
@@ -163,34 +163,53 @@ def test_closing_the_stream_closes_the_member():
     assert claude.closed
 
 
-def test_create_keeps_only_connected_members(monkeypatch):
+def connect(monkeypatch, *, claude=False, codex=False, **keys):
+    """Only these CLIs and keys exist, whatever this computer has."""
     for k in KEYS:
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: None)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    for k, v in keys.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(
+        "cantata.providers.claude_code.find_claude", lambda config=None: "/x/claude" if claude else None
+    )
+    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: "/x/codex" if codex else None)
+
+
+def test_create_keeps_only_connected_members(monkeypatch):
+    connect(monkeypatch, claude=True, GEMINI_API_KEY="AIza-test")
     p = get_provider("auto:", Config())
-    assert p.members == ["anthropic:claude-haiku-5-5", "gemini:gemini-3.1-flash-lite"]
+    assert p.members == ["claude-code:haiku", "gemini:gemini-3.1-flash-lite"]
     p.route("open Safari")
     assert p.name == "auto:gemini:gemini-3.1-flash-lite"
+    p.route("plan my weekend trip")
+    assert p.name == "auto:claude-code:haiku"
+
+
+def test_an_anthropic_key_is_used_only_when_the_members_name_it(monkeypatch):
+    connect(monkeypatch, claude=True, ANTHROPIC_API_KEY="sk-ant-test")
+    assert get_provider("auto:", Config()).members == ["claude-code:haiku"]
+    named = Config(auto_members=["claude-code:haiku", "anthropic:claude-haiku-5-5"])
+    assert get_provider("auto:", named).members == ["claude-code:haiku", "anthropic:claude-haiku-5-5"]
 
 
 def test_create_with_codex_includes_the_chatgpt_plan(monkeypatch):
-    for k in KEYS:
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: "/usr/local/bin/codex")
+    connect(monkeypatch, codex=True)
     p = get_provider("auto:", Config())
     assert p.members == ["chatgpt:"]
 
 
 def test_with_nothing_connected_it_builds_and_a_task_says_what_to_do(monkeypatch):
-    for k in KEYS:
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("cantata.providers.chatgpt.find_codex", lambda config=None: None)
+    connect(monkeypatch)
     p = get_provider("auto:", Config())  # act and Insert typing need no planner
     p.route("open Safari")
-    with pytest.raises(ProviderError, match="no model is connected.*ANTHROPIC_API_KEY"):
+    with pytest.raises(ProviderError, match=r"no model is connected.*claude, then /login.*codex login.*OPENAI_API_KEY"):
         collect(p)
+    # What the app shows is cut at 300 characters: the advice and every member must fit.
+    from cantata.server.session import failure_message
+
+    brain, _ = _brain(get_provider("auto:", Config()))
+    shown = failure_message(asyncio.run(brain.run("open Safari")))
+    assert shown.startswith("Task failed") and shown.endswith("gemini:gemini-3.1-flash-lite")
 
 
 def test_unknown_member_is_refused_by_name():
@@ -293,3 +312,42 @@ def _brain(p, max_turns=2):
         printer=lambda msg: None,
     )
     return brain, backend
+
+
+def test_a_plan_at_its_limit_sits_out_far_longer_than_an_error():
+    t = [0.0]
+    chatgpt = Scripted("chatgpt:", fail=PlanLimit("Your ChatGPT plan has reached its usage limit"))
+    claude = Scripted("claude-code:", text=("press cmd+t\n",))
+    p = auto(chatgpt, claude, now=lambda: t[0])
+    assert p.route("run the unit tests in the terminal") == "chatgpt:"  # code tasks prefer the ChatGPT plan
+    assert collect(p) == "press cmd+t\n"  # the same turn went to Claude Code
+    t[0] = 600.0  # an HTTP error would have cooled down by now; a plan limit has not
+    assert p.route("run the unit tests in the terminal") == "claude-code:"
+    t[0] = 1801.0
+    assert p.route("run the unit tests in the terminal") == "chatgpt:"
+
+
+def test_reports_the_model_the_member_says_served_the_turn():
+    member = Scripted("claude-code:")
+    member.served_model = "claude-haiku-5-5"
+    p = auto(member)
+    p.route("open Safari")
+    collect(p)
+    assert p.served_model == "claude-haiku-5-5"
+    assert auto(Scripted("openai:gpt-6-luna")).served_model == ""
+
+
+def test_when_every_model_sits_out_the_one_back_soonest_gets_the_turn():
+    t = [0.0]
+    chatgpt = Scripted("chatgpt:", fail=PlanLimit("Your ChatGPT plan has reached its usage limit"))
+    key = Scripted("anthropic:claude-haiku-5-5", fail=ProviderError("HTTP 529"))
+    shared = {}
+    p = AutoProvider({chatgpt.name: lambda: chatgpt, key.name: lambda: key}, clock=lambda: t[0], cool_until=shared)
+    p.route("run the unit tests in the terminal")
+    with pytest.raises(ProviderError):
+        collect(p)  # the plan is at its limit and the key had a bad moment: this turn fails
+    key.fail = None
+    t[0] = 10.0
+    assert p.route("run the unit tests in the terminal") == key.name  # back in 110 s, not 1790
+    assert collect(p) == "click 1 2\n" and chatgpt.calls == 1
+    assert shared["chatgpt:"] == 1800.0

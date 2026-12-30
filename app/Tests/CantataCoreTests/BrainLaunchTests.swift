@@ -31,17 +31,23 @@ import Testing
         #expect(Disclosure.recipients(provider: "Claude Code", liveProvider: nil, openAIKey: false) == ["Anthropic"])
     }
 
-    @Test func autoGetsEveryKeyItCanRouteTo() {
+    @Test func autoReachesClaudeThroughClaudeCodeAndNeverGetsTheAnthropicKey() {
         #expect(BrainLaunch.spec(provider: "Auto", model: "")
-            == "auto:anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
-        #expect(ModelChoice.needsRealModel(provider: "Auto", keySaved: { _ in false }))
-        #expect(!ModelChoice.needsRealModel(provider: "Auto", keySaved: { $0 == "GEMINI_API_KEY" }))
+            == "auto:claude-code:haiku,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
+        #expect(BrainLaunch.provider(named: "Auto").keyHint.contains("Claude Code"))
         #expect(BrainLaunch.provider(named: "Auto").keyAccount == nil)
         #expect(BrainLaunch.brainKeyAccounts(provider: "Auto", liveProvider: "gemini-live:x")
-            == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"])
+            == ["OPENAI_API_KEY", "GEMINI_API_KEY"])
         #expect(Disclosure.recipients(provider: "Auto", liveProvider: nil, openAIKey: false) == ["Anthropic", "OpenAI", "Google"])
         #expect(Disclosure.notesRecipient(provider: "Auto", model: nil, localBaseURL: nil)
             == "the model Auto picks (Anthropic, OpenAI, Google)")
+    }
+
+    @Test func aSavedAutoListMovesToClaudeCodeButAnEditedOneIsKept() {
+        #expect(BrainLaunch.savedModel("anthropic:claude-haiku-5-5,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
+            == "claude-code:haiku,chatgpt:,openai:gpt-6-luna,gemini:gemini-3.1-flash-lite")
+        #expect(BrainLaunch.savedModel("chatgpt:,openai:gpt-6-luna") == "chatgpt:,openai:gpt-6-luna")
+        #expect(BrainLaunch.savedModel("claude-haiku-5-5") == "claude-haiku-5-5")  // the Anthropic provider's model
     }
 
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {

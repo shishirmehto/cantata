@@ -10,7 +10,7 @@ final class SpeechModels: ObservableObject {
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var working: String?  // the model being downloaded or removed
-    private var process: Process?
+    private var tool: ToolRun?
 
     func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
 
@@ -24,7 +24,7 @@ final class SpeechModels: ObservableObject {
     }
 
     func install(_ id: String, then done: @escaping () -> Void) {
-        guard process == nil else { return }
+        guard tool == nil else { return }
         working = id
         states[id] = .downloading(0)
         run(["install", id]) { [weak self] line in
@@ -42,7 +42,7 @@ final class SpeechModels: ObservableObject {
     }
 
     func remove(_ id: String) {
-        guard process == nil else { return }
+        guard tool == nil else { return }
         working = id
         run(["remove", id]) { _ in } end: { [weak self] ok in
             self?.working = nil
@@ -52,49 +52,22 @@ final class SpeechModels: ObservableObject {
 
     func cancel() {
         let id = working
-        process?.terminate()
-        process = nil
+        tool?.cancel()
+        tool = nil
         working = nil
         if let id { states[id] = .missing }
     }
 
-    /// Runs the tool off the main thread; `line` and `end` come on it, and
-    /// not at all once cancelled.
     private func run(_ action: [String], line: @escaping (String) -> Void, end: @escaping (Bool) -> Void) {
-        guard process == nil else { return }
-        guard let cmd = try? BrainProcess.tool(["speech-model"] + action) else {
-            available = false
-            return end(false)
-        }
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: cmd.executable)
-        p.arguments = cmd.arguments
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        process = p
-        func onMain(_ f: @escaping () -> Void) {
-            DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
-        }
-        DispatchQueue.global().async {
-            var ok = false
-            if (try? p.run()) != nil {
-                var buffer = Data()
-                while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
-                    buffer.append(d)
-                    while let nl = buffer.firstIndex(of: 10) {
-                        let text = String(decoding: buffer[..<nl], as: UTF8.self)
-                        buffer.removeSubrange(...nl)
-                        onMain { line(text) }
-                    }
-                }
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            }
-            onMain { [weak self] in
-                self?.process = nil
+        guard tool == nil else { return }
+        do {
+            tool = try ToolRun.start(["speech-model"] + action, line: line) { [weak self] ok in
+                self?.tool = nil
                 end(ok)
             }
+        } catch {
+            available = false
+            end(false)
         }
     }
 }
