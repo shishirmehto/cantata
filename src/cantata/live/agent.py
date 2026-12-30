@@ -192,6 +192,7 @@ class Seen:
     """The screen a model that looks wrote its lines from: one per step."""
 
     elements: ElementTable | None  # the numbered list the model got with it
+    pressed: list[dict] = field(default_factory=list)  # what the lines it wrote have pressed in that list
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -699,7 +700,8 @@ class LiveAgent:
             except TimeoutError:
                 pass  # no answer: stale, as below
         listed = list(now.elements.values()) if now is not None else []
-        if not listed or (el := found_again(el, then, listed)) is None:
+        mine = self.seen.pressed if self.seen is not None else ()
+        if not listed or (el := found_again(el, then, listed, mine)) is None:
             log("a target changed since it was found: looking again")
             return None
         x, y = centre(el)
@@ -746,6 +748,9 @@ class LiveAgent:
                 if at is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', []
                 landed += at.on
+        if self.seen is not None and self.seen.elements is not None and p.verb in ("click", "double", "drag"):
+            numbers = [int(m.group(4)[1:]) for m in refs(line) if m.group(4)]
+            self.seen.pressed += filter(None, map(self.seen.elements.shown, numbers))
         return resolved, None, landed
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:

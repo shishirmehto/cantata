@@ -414,8 +414,8 @@ def ran(client, n):
     return lambda: until(lambda: len(client().lines) == n)
 
 
-@pytest.mark.parametrize("n, calls", [(8, 2), (9, 2), (10, 3)])
-def test_a_long_form_takes_no_reply_for_each_field(n, calls):
+@pytest.mark.parametrize("n", [8, 9, 10])
+def test_a_long_form_is_filled_in_with_no_stale_pick(n):  # one `act` call runs 12 lines, so it takes 2 or 3 replies
     client = Fields(filled(n))
     todo = [step for i in range(1, n + 1) for step in (f"click #{i}", "press cmd+a", 'type "new"')]
 
@@ -427,7 +427,8 @@ def test_a_long_form_takes_no_reply_for_each_field(n, calls):
             yield "done"
 
     _, asked = asyncio.run(request(client, Fills("")))
-    assert [e["value"] for e in client.elements[:n]] == ["new"] * n and len(asked) <= calls
+    assert [e["value"] for e in client.elements[:n]] == ["new"] * n
+    assert len(asked) <= 3 and "stale_target" not in "".join(asked)
 
 
 @pytest.mark.parametrize("role", ["AXSlider", "AXProgressIndicator", "AXTextField"])

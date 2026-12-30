@@ -20,7 +20,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from .commands import element_name, element_role, quote
 
@@ -199,20 +199,27 @@ def pressed(el: dict, listed: Iterable[dict], x: int, y: int) -> list[dict]:
     return [names_at(x, y, e) for e in (el, *parts_at(el, listed, x, y))]
 
 
-def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | None:
+def found_again(el: dict, then: Iterable[dict], now: Iterable[dict], mine: Sequence[dict] = ()) -> dict | None:
     """`el`, listed among `then`, as it is listed `now`: with the same role, names and frame (within a pixel, as in
     the client's ElementCheck), and nothing new where a press on it lands. Else None. None too when it may belong to
     something else now, as in a list that a new row pushed on:
     - It has a twin, of the same role and visible names: its value and all text on the screen, also in text fields,
       must be the same, in the same place.
-    - It is the only one of its kind: the words on its line must be the same."""
+    - It is the only one of its kind: the words on its line must be the same.
+    What Live pressed itself since (`mine`, of `then`) may have another value: Live typed or ticked it."""
 
     def named(e: dict) -> dict:
+        """The names of `e`. A value is one when it has words and nothing else names `e`."""
         names = names_at(0, 0, e)
-        has_name = e["role"] not in ("AXButton", "AXLink", "AXMenuItem") or element_name({**names, "id": ""})
-        if e["role"] not in CONTENT and has_name:
-            names.pop("value", None)  # typing or a choice changes it
-        return names
+        words = any(c.isalpha() for c in names.get("value", "")) and not element_name({**names, "id": ""})
+        return names if e["role"] in CONTENT or words else {**names, "value": ""}
+
+    def same(a: dict, b: dict, value: bool = False) -> bool:
+        """Whether `b` now is `a` of `then`, by its names, or by its `value` whatever names it."""
+        a_names, b_names = (names_at(0, 0, e) if value else named(e) for e in (a, b))
+        return {**a_names, "value": ""} == {**b_names, "value": ""} and (
+            a in mine or a_names.get("value", "") == b_names.get("value", "")
+        )
 
     def near(a: dict, b: dict) -> bool:
         return all(abs(a[k] - b[k]) <= 1 for k in ("x", "y", "w", "h"))
@@ -223,21 +230,17 @@ def found_again(el: dict, then: Iterable[dict], now: Iterable[dict]) -> dict | N
         return not clock and e["y"] < y + reach and y - reach < e["y"] + e["h"]
 
     then, now = list(then), list(now)
-    again = next((e for e in now if named(e) == named(el) and near(e, el)), None)
+    again = next((e for e in now if near(el, e) and same(el, e)), None)
     if again is None:
         return None
     kind = {**named(el), "id": ""}
     twin = any(sum({**named(e), "id": ""} == kind for e in es) > 1 for es in (then, now))
-    was, are = ([e for e in es if e["role"] in (CONTENT | SURFACES if twin else CONTENT)] for es in (then, now))
-    if twin:
-        pairs = [(el, again), *zip(was, are)]
-        same = len(was) == len(are) and all(names_at(0, 0, a) == names_at(0, 0, b) and near(a, b) for a, b in pairs)
-    else:
-        same = [named(e) for e in was if on_line(e)] == [named(e) for e in are if on_line(e)]
-    if not same:
+    was, are = ([e for e in es if e["role"] in CONTENT | SURFACES and (twin or on_line(e))] for es in (then, now))
+    pairs = [(el, again), *zip(was, are)]
+    if len(was) != len(are) or not all(same(a, b, twin) and (near(a, b) or not twin) for a, b in pairs):
         return None
-    parts = [named(e) for e in parts_at(el, then, *centre(el))]
-    return again if all(named(e) in parts for e in parts_at(again, now, *centre(again))) else None
+    parts = parts_at(el, then, *centre(el))
+    return again if all(any(same(a, b) for a in parts) for b in parts_at(again, now, *centre(again))) else None
 
 
 def parse_table(data: dict) -> ElementTable:
