@@ -193,6 +193,9 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # The gate judged this line by a settled focus report: its `after_cmd`.
+    # The client runs the line only while that element still has focus.
+    focus_after: str | None = field(default=None, compare=False)
 
     def summary(self) -> str:
         return self.raw

@@ -105,11 +105,7 @@ public enum AXSearch {
     /// its role, name (title, description, placeholder, help, else its
     /// nearest named ancestor) and the dialog around it. Never a value.
     /// Call it off the main thread: an app that hangs answers late.
-    public static func focus(of a: NSRunningApplication?) -> (role: String, title: String, context: String)? {
-        guard let a else { return nil }
-        let root = AXNode.application(pid: a.processIdentifier)
-        AXUIElementSetMessagingTimeout(root.element, 0.1)
-        guard let f = root.focused else { return nil }
+    static func describe(focused f: AXNode) -> (role: String, title: String, context: String) {
         let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : f.role
         var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
                                         help: f.string(kAXHelpAttribute) ?? "")

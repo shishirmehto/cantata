@@ -251,9 +251,11 @@
         "drive_consent": {"type": "boolean"},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value.",
-                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}}}
+                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."},
+                                    "settled": {"type": "boolean", "description": "true only when the client has proof that the app had handled after_cmd before this read, and the element, a text field that is no password field, kept focus since. Proof: the click landed in this field and focus moved to it, the typed text moved the caret in this field by its own length, or accessibility did the command and the app confirmed it. The brain trusts a settled report at once. Any other report counts only 1.2 s after the command. Without proof the client leaves this out."}}}
       },
-      "examples": [{"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}}]
+      "examples": [{"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}},
+                   {"held": [], "frontmost_app": "Notes", "pointer": {"x": 600, "y": 400}, "ax_focus": {"role": "AXTextField", "title": "Search", "after_cmd": "c_000000000012", "settled": true}}]
     },
     "FrameMeta": {
       "x-events": ["media.frame.meta"], "x-direction": "client-to-brain", "x-swift": "FrameMeta",
@@ -372,6 +374,7 @@
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
+        "focus_after": {"type": "string", "description": "Only when the safety gate judged this line by a settled focus report: the after_cmd of that report. The client runs the line only while the same element has focus, else it answers stale_target and posts nothing."},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}

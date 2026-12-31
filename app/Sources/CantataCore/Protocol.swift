@@ -431,18 +431,21 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var context: String?
         /// cmd_id of the last command the client had run when it read this focus.
         public var after_cmd: String?
+        /// True: the app has proof that it handled `after_cmd` before this read (FocusWatch). Else left out.
+        public var settled: Bool?
     }
     public var held: [String]
     public var frontmost_app: String?
     public var pointer: Point
     public var ax_focus: Focus?
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+                focusContext: String? = nil, focusAfterCmd: String? = nil, focusSettled: Bool = false) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
         let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
+        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd,
+                                              settled: focusSettled ? true : nil) }
     }
 }
 
@@ -539,12 +542,17 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?
-    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil) {
+    /// The gate judged this line by the settled focus report with this `after_cmd`:
+    /// run it only while that element still has focus.
+    public var focus_after: String?
+    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
+                focusAfter: String? = nil) {
         self.cmd_id = cmdID
         self.line = line
         self.frame_seq = frameSeq
         self.mode = mode
         self.element = element
+        self.focus_after = focusAfter
     }
 }
 

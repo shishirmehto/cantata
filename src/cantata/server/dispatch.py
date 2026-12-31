@@ -128,6 +128,10 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    async def assess(self, cmd, frame=None, context="", targets=(), **kw):
+        cmd.focus_after = next((el["settled_after"] for el in targets if "settled_after" in el), None)
+        return await super().assess(cmd, frame, context, targets=targets, **kw)
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -241,6 +245,8 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+        if cmd.focus_after:
+            item["focus_after"] = cmd.focus_after
         decided = s.clock.now()
         await s.label("Working")
         try:
@@ -356,14 +362,16 @@ class SessionBrain(Brain):
         stale however recently it arrived (a slow read reports old focus).
         A report without `after_cmd` counts only before any line moved focus.
         Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-        that line ran."""
+        that line ran, unless the client says it is `settled`: it has proof
+        that the app had handled that line (protocol, ax_focus.settled)."""
         s = self.executor.s
-        if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-            return None
         f = s.state.get("ax_focus")
         if not isinstance(f, dict):
             return None
         after = _cmd_serial(f.get("after_cmd"))
+        settled = f.get("settled") is True
+        if not settled and getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
+            return None
         if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
@@ -376,6 +384,8 @@ class SessionBrain(Brain):
             el["title"] = title
         if context:
             el["dialog"] = context
+        if settled:
+            el["settled_after"] = f.get("after_cmd")
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None):
