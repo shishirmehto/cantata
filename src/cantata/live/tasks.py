@@ -115,7 +115,7 @@ class Tasks:
         if op == "add":
             return self._add(words)
         known = [*self.waiting, *(task for task in self.left if task.undone)]
-        fit = [task for task in known if places(spoken(words), task.title)]
+        fit = [task for task in known if places(words, task.title)]
         if len(fit) != 1:
             return f"these words fit {'more than one' if fit else 'no'} task. On the list: {titles(known)}"
         task, now = fit[0], self.now
@@ -136,27 +136,24 @@ class Tasks:
         return ""
 
     def _add(self, words: str) -> str:
-        """Split a task where `words` start in it. A model mends what the user said and leaves out an "uh", so their
-        beginning is enough, down to two words, when it is at one place only. Where a task starts is no such place:
-        "open the music" also begins like "open the settings, then open the, uh, music", and a split that is not made
-        must never look like one."""
-        parts = spoken(words)
-        for n in range(len(parts), min(len(parts), 2) - 1, -1):
-            found = [(i, at) for i, task in enumerate(self.open) for at in places(parts[:n], task.title, inside=True)]
-            if found and (n == len(parts) or len(found) == 1):
-                self._split(*found[0])
-                return ""
-            if n == len(parts) and any(parts == spoken(task.title) for task in self.open):
+        """Split a task where `words` start in it. Only the complete words, at one place, say where: a guess once lost a
+        job. The start of a task is no such place, for a split that is not made must never look like one."""
+        found = [
+            (i, at) for i, task in enumerate(self.open) for at in places(words, task.title) if spoken(task.title[:at])
+        ]
+        if len(found) != 1:
+            if not found and any(spoken(words) == spoken(task.title) for task in self.open):
                 return ""  # it is one already
-        return f"nothing was split off: copy the first words of the part exactly. On the list: {titles(self.open)}"
-
-    def _split(self, i: int, at: int) -> None:
+            where = "more than one place" if found else "no place"
+            return f"nothing was split off: these words are at {where} in what the user said. On the list: {titles(self.open)}"
+        [(i, at)] = found
         task = self.open[i]
         part = Task(task.title[at:], f"{task.words}\n{task.title}", told=True)
         task.title = task.title[:at].rstrip(" ,;")
         self.waiting.insert(i, part)
         self._changed(task, ACTIVE if task is self.now else QUEUED, "")
         self._changed(part, QUEUED, "")
+        return ""
 
 
 def titles(tasks: list[Task]) -> str:
@@ -168,10 +165,7 @@ def spoken(text: str) -> list[str]:
     return re.findall(r"\w+", text.lower())
 
 
-def places(parts: list[str], title: str, inside: bool = False) -> list[int]:
-    """Where these words are in `title`, one after the other. `inside`: only after its first word."""
-    if not parts:
-        return []
-    said = r"(?<![a-z0-9])" + r"\W*".join(map(re.escape, parts)) + r"(?![a-z0-9])"
-    found = [m.start() for m in re.finditer(said, title, re.IGNORECASE)]
-    return [at for at in found if spoken(title[:at])] if inside else found
+def places(words: str, title: str) -> list[int]:
+    """Where these words are in `title`, one after the other."""
+    said = r"(?<!\w)(?=" + r"\W+".join(map(re.escape, spoken(words))) + r"(?!\w))"
+    return [m.start() for m in re.finditer(said, title, re.IGNORECASE)] if spoken(words) else []

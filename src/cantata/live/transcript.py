@@ -484,7 +484,7 @@ CHECK = (
 )
 UNSPLIT = (  # what a task: add that split nothing off leads to, the first time and the second
     "Cantata could not split your task there, so all of it is still yours to do: {title}. To split off a later part, "
-    "write task: add with the first words of that part, exactly as they stand here. Or do it yourself. Write done only "
+    "write task: add with its first four to six words, exactly as they stand here. Or do it yourself. Write done only "
     "when every part is done.",
     "That did not split it either. Do not write task: add again. Do all of this yourself, and then write done: {title}.",
 )

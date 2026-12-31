@@ -657,6 +657,8 @@ def test_a_model_that_sends_early_for_a_waiting_task_asks():
 # ------------------------------------------------------------------ the list by itself
 MUSIC = "Open the settings and turn on dark mode, and then open the, uh, the music and play the third song."
 SONG = "open the, uh, the music and play the third song."
+THREE_AT_FIRST = "Turn on dark mode, open, open, uh, the music and play the third song, and"
+THREE = f"{THREE_AT_FIRST} open the preview and tell me the total of the invoice."
 
 
 def split(said, *adds):
@@ -670,25 +672,14 @@ def split(said, *adds):
 @pytest.mark.parametrize(
     "said, add, titles",
     [
-        ("Mute it, then play the third song.", "play the third song", ["Mute it, then", "play the third song."]),
-        ("Mute it, then play the third song.", "Play the third song please", ["Mute it, then", "play the third song."]),
+        ("Mute it, then play the third song.", "Play the third song", ["Mute it, then", "play the third song."]),
         ("Say it is OK, say it’s late", "say it's late", ["Say it is OK", "say it’s late"]),
-        # Fillers and repeats: the beginning of the task is not the place that the model means.
-        (MUSIC, "open the music and play the third song", ["Open the settings and turn on dark mode, and then", SONG]),
-        (
-            "Go to the settings and turn on dark mode, and then go to the um calendar and add a meeting.",
-            "go to the calendar and add a meeting",
-            ["Go to the settings and turn on dark mode, and then", "go to the um calendar and add a meeting."],
-        ),
-        (
-            "Turn on dark mode and turn on the, uh, large text.",
-            "turn on large text",
-            ["Turn on dark mode and", "turn on the, uh, large text."],
-        ),
-        ("Set a timer and then set a, a reminder.", "set a reminder", ["Set a timer and then", "set a, a reminder."]),
-        ("Go back and then go back again", "go back again", ["Go back and then", "go back again"]),
+        (MUSIC, "open the, uh, the", ["Open the settings and turn on dark mode, and then", SONG]),
+        ("Turn it on and turn on the, uh, text.", "turn on the uh text", ["Turn it on and", "turn on the, uh, text."]),
+        # The start of a task is not the place that the model means.
         ("Go back and then go back again", "go back", ["Go back and then", "go back again"]),
-        ("Restart the art show, art for all", "art", ["Restart the", "art show, art for all"]),
+        ("Next tab, next tab, next tab", "next tab, next tab", ["Next tab", "next tab, next tab"]),
+        ("Ouvre le modèle son, puis le son", "le son", ["Ouvre le modèle son, puis", "le son"]),
     ],
 )
 def test_a_part_splits_off_at_its_own_place(said, add, titles):
@@ -700,8 +691,9 @@ def test_a_part_splits_off_at_its_own_place(said, add, titles):
     [
         ("Mute it, then play the third song.", "go back"),  # nowhere
         ("Mute it, then play the third song.", "mute it"),  # only where the task starts
-        ("Open the settings and then the, uh, music.", "open the music"),
-        ("Go back, open the mail and open the, uh, music.", "open the music"),  # shortened, it fits two places
+        ("Mute it, then play the third song.", "play the third song please"),
+        (MUSIC, "open the music and play the third song"),  # mended: the user did not say it like that
+        ("Mute it, skip forward, lower the volume, and skip forward", "skip forward"),  # which one?
         ("Mute it", "..."),
     ],
 )
@@ -710,46 +702,95 @@ def test_a_part_that_cannot_be_split_off_is_an_error_with_the_users_words(said, 
     assert titles == [said] and f'"{said}"' in error
 
 
-def test_what_the_user_said_is_never_lost_whatever_the_model_splits():
-    """Random sentences with fillers and repeats, and a model that mends, shortens and repeats the words."""
-    done = {"split": 0, "whole": 0, "error": 0}
+@pytest.mark.parametrize(
+    "said, mended, copied, running",
+    [
+        (THREE, "open the music and play the third song", "open the preview and tell me", THREE_AT_FIRST),
+        (
+            "Turn on dark mode, then open, uh, the music, and then open the preview.",
+            "open the music",
+            "open the preview",
+            "Turn on dark mode, then open, uh, the music, and then",
+        ),
+        (
+            "Mute it, then play, um, the third song, and later play the radio.",
+            "play the third song",
+            "play the radio",
+            "Mute it, then play, um, the third song, and later",
+        ),
+        (
+            "Save it, reply, uh, to Sam that I'm in, and reply to Lena that I'm late.",
+            "reply to Sam that I'm in",
+            "reply to Lena that I'm late",
+            "Save it, reply, uh, to Sam that I'm in, and",
+        ),
+    ],
+)
+def test_of_three_jobs_the_one_with_mended_words_stays_with_the_running_task(said, mended, copied, running):
+    [error, other], titles = split(said, mended, copied)
+    assert error and not other and titles[0] == running and len(titles) == 2
+
+
+def test_a_whole_task_with_words_that_are_also_at_two_other_places_is_an_error():
+    said = "Mute it, go back, go up, go back, play it, go back"
+    errors, titles = split(said, "go back, go up", "go up", "go back")
+    assert titles == ["Mute it", "go back", "go up, go back, play it, go back"]
+    assert errors[:2] == ["", ""] and "more than one place" in errors[2]
+
+
+def test_a_job_is_lost_only_after_the_model_was_told_that_all_of_it_is_its_own():
+    """Three or four random jobs with fillers and repeats. The model copies or mends the first words of each later one,
+    and takes them for split off when no line of its reply was an error. One gap is known: it mends "go, uh, back",
+    and a later job has those words just like that."""
+    count = {"told": 0, "split": 0}
     for seed in range(4000):
         rnd = random.Random(seed)
-        jobs = [
-            rnd.choices(["open", "the", "go", "back", "to", "music", "mail", "it"], k=rnd.randint(1, 4)) for _ in "abc"
-        ]
-        said = " and then ".join(
-            " ".join(word + rnd.choice(["", "", "", ", uh,", " um", f", {word}"]) for word in job) for job in jobs
-        )
-        tasks = Tasks()
-        tasks.hear(said)
+        words = ["open", "the", "go", "back", "to", "music", "mail", "it", "play", "next", "song", "tab"]
+        jobs = [rnd.choices(words, k=rnd.randint(1, 6)) for _ in range(rnd.choice((3, 4)))]
+        said = [" ".join(w + rnd.choice(["", "", "", ", uh,", " um", f", {w}"]) for w in job) for job in jobs]
+        tasks, whole = Tasks(), " and then ".join(said)
+        tasks.hear(whole)
         tasks.begin()
-        for _ in range(4):
-            words = " ".join(word for word in rnd.choice(jobs) if rnd.random() < 0.9) or "it"
-            words += rnd.choice(["", "", " again"])
+        adds, told = [], False
+        for job, heard in zip(jobs[1:], said[1:], strict=True):
+            adds.append(rnd.choice([job, re.findall(r"\w+", heard)])[: rnd.randint(4, 6)])
             before = [task.title for task in tasks.open]
-            error = tasks.tell("add", words)
+            error = tasks.tell("add", " ".join(adds[-1]))
             after = [task.title for task in tasks.open]
-            assert re.findall(r"\w+", " ".join(after)) == re.findall(r"\w+", said), (seed, words)
-            assert all(re.search(r"\w", title) for title in after), (seed, words)
-            whole = any(re.findall(r"\w+", title) == words.split() for title in before)
-            assert after == before if error else len(after) == len(before) + 1 or (after == before and whole), (
-                seed,
-                words,
-            )
-            done["error" if error else "whole" if after == before else "split"] += 1
-    assert min(done.values()) > 200, done
+            assert re.findall(r"\w+", " ".join(after)) == re.findall(r"\w+", whole), seed
+            if after == before:
+                assert error or adds[-1] in [re.findall(r"\w+", title) for title in before], seed
+            else:
+                assert not error and len(after) == len(before) + 1, seed
+            told = told or bool(error)
+        count["told" if told else "split"] += 1
+        if not told and tasks.now.title.startswith(" and then ".join(said[:2]).rstrip(" ,")):
+            assert " ".join(adds[0]) in " ".join(re.findall(r"\w+", " ".join(said[2:]))), (seed, whole)
+    assert min(count.values()) > 500, count
 
 
-UNCLEAR = "Open the settings, open the mail and open the, uh, music."  # "open the music" fits two places
+UNCLEAR = "Open the settings, open the mail and open the, uh, music."  # nobody said "open the music"
 
 
 def test_a_sentence_with_a_filler_is_two_tasks():
     app = App()
-    model = Script("task: add open the music and play the third song\nact: press tab\ndone", "act: press down\ndone")
+    model = Script("task: add open the, uh, the music\nact: press tab\ndone", "act: press down\ndone")
     play(app, model, MUSIC)
     assert app.lines == ["press tab", "press down"]
     assert app.list == [("Open the settings and turn on dark mode, and then", "done"), (SONG, "done")]
+
+
+def test_of_three_jobs_none_is_lost_when_the_model_mends_the_words_of_one():
+    app = App()
+    model = Script(
+        "task: add open the music and play the third song\ntask: add open the preview and tell me\nact: press tab\ndone",
+        "act: press down\ndone",
+        "say: It is 1,284.50\ndone",
+    )
+    play(app, model, THREE)
+    assert app.lines == ["press tab", "press down"] and app.shown == ["It is 1,284.50"]
+    assert [state for _, state in app.list] == ["done", "done"] and app.list[0][0] == THREE_AT_FIRST
+    assert f'all of it is still yours to do: "{THREE_AT_FIRST}"' in model.asked[1]
 
 
 def test_after_a_split_that_failed_done_is_not_the_end_and_the_model_can_copy_the_words():
