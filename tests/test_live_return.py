@@ -163,6 +163,7 @@ class Text(TranscriptLiveBackend):
     """The transcript core. The test is the text model: it makes the calls and ends the turn."""
 
     served_model = ""
+    works = False  # on a task: a command that is said now waits for its end
 
     def __init__(self):
         self.inbox, self.results, self.answered = asyncio.Queue(), [], asyncio.Event()
@@ -175,13 +176,15 @@ class Text(TranscriptLiveBackend):
     async def warm(self):
         return None
 
-    async def turn(self, text, frame, notes=()):
+    async def turn(self, tasks, frame, notes=()):
+        self.works = True
         while (call := await self.inbox.get()) is not None:
             self.answered.clear()
             yield LiveEvent("tool_call", call_id=f"c{len(self.results)}", name=call[0], args=call[1])
             await self.answered.wait()
+        self.works = False
 
-    async def tool_result(self, call_id, name, result, frame, said="", notes=()):
+    async def tool_result(self, call_id, name, result, frame):
         self.results.append(result)
         self.answered.set()
 
@@ -277,10 +280,9 @@ def live(
                 await until(lambda: seen.count("activity") >= n)  # noqa: B023 - awaited here
                 model.voice_gate = None
             elif isinstance(step, str):
-                ran = len(agent.metrics.tool_calls)
                 await says(step)
-                if backend == "text" and instant.match(step) and model._turn is None:  # else it waits for the turn
-                    await until(lambda: len(agent.metrics.tool_calls) > ran)  # noqa: B023 - awaited here
+                if backend == "text" and instant.match(step):
+                    await until(lambda: model.works or model._turn is None)
             else:
                 n = len(model.results) + 1
                 await model.calls("act", {"lines": step})

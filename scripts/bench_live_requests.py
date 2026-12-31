@@ -1,10 +1,12 @@
 """Live on the Claude plan, end to end: from the end of speech to the first right action, and to the end.
 
 Eight spoken requests (scripts/live_bench_apps.py) on eight small drawn apps with the accessibility
-elements a real app reports, which for icon buttons and some switches is nothing. From the repo root:
+elements a real app reports, which for icon buttons and some switches is nothing, and seven conversations
+(--cases talks) with several tasks. From the repo root:
 
     .venv/bin/python scripts/bench_live_requests.py --rounds 1 --before-ref origin/main
     .venv/bin/python scripts/bench_live_requests.py --rounds 1 --cases mute,switch
+    .venv/bin/python scripts/bench_live_requests.py --cases talks --typed --before-ref origin/main
     .venv/bin/python scripts/bench_live_requests.py --oracle      # offline: no model, no speech model
 
 It makes real calls on your own Claude Code sign-in and prints how many. Nothing touches the real
@@ -20,6 +22,8 @@ with this checkout's (the order alternates), so both see the same network and AP
 A request counts as done when the app reached the asked state with nothing wrong done on the way.
 Times are from the last voiced sample. "first" is the first action that brought the request closer,
 "finished" is when the app reached the asked state, "calls" the model calls of the request.
+"goals" is how many of the things asked for in a conversation were done. After "Stop" none may follow.
+--typed gives Live the words themselves, with a stand-in for the voice, so it needs no speech model.
 """
 
 from __future__ import annotations
@@ -72,6 +76,9 @@ class Desk:
         if self.app.done() and not any(e.get("done") for e in self.events):
             self.events[-1]["done"] = True
 
+    def note_say(self, text: str, effect: str, done: bool = False) -> None:
+        self.events.append({"t": time.monotonic(), "say": text, "effect": effect, "done": done or self.app.done()})
+
     async def tell(self, kind: str, **data) -> None:
         await self.session.receive(json.dumps({"type": kind, "data": data}))
 
@@ -82,8 +89,11 @@ class Desk:
         kind, data = ev["type"], ev["data"]
         if kind == "say":
             text = data["text"]
-            told = any(a in text for a in self.app.answers)
-            self.events.append({"t": time.monotonic(), "say": text, "effect": "right" if told else "", "done": told})
+            if hasattr(self.app, "tell"):
+                self.note_say(text, self.app.tell(text))
+            else:
+                told = any(a in text for a in self.app.answers)
+                self.note_say(text, "right" if told else "", told)
         elif answer := {
             "computer.commands": self.run,
             "ax.query": self.look,
@@ -126,7 +136,7 @@ class Desk:
             effect = app.type(a["text"])
         elif cmd.verb == "press":
             effect = app.press(tuple(a["keys"]))
-        elif cmd.verb == "open" and a["text"].lower() != app.app.lower():
+        elif cmd.verb == "open" and not app.open(a["text"]):
             self.note(line, "")
             return "open_not_found: no app or folder has that name"
         else:
@@ -210,9 +220,13 @@ def picked(line: str, seen) -> str:
 
 
 def oracle(provider, desk: Desk) -> None:
-    from live_bench_apps import ORACLE
+    from live_bench_apps import ORACLE, Talk
 
     async def stream(messages, **kw):
+        if isinstance(desk.app, Talk):
+            async for line in follow(desk, messages):
+                yield line
+            return
         for line in (*ORACLE[desk.app.name], "done"):
             line = picked(line, desk.session.live.seen)
             verb, _, rest = line.partition(" ")
@@ -220,6 +234,50 @@ def oracle(provider, desk: Desk) -> None:
             await asyncio.sleep(0.02)
 
     provider.stream = stream
+
+
+async def follow(desk: Desk, messages):
+    """A model that does what the user said in a Talk, one goal after the other, in the grammar it is offered."""
+    from live_bench_apps import CANADA, Form, Setup
+
+    talk, system, user = desk.app, messages[0].content, messages[-1].content
+    asked = user.partition("What the user said (transcribed on the Mac):\n")[2]
+    asked = asked.partition("\n")[0] + "".join(l for l in asked.splitlines() if l.startswith("Said while you worked"))
+    keeps_a_list = "add|now|drop" in system
+    news = user.partition("The user just said ")[2] if keeps_a_list else ""
+    for words in ("No, make it Denmark", "What is left?"):
+        if words in news:
+            yield f"task: now {words}\n"
+            asked += f" {words}"
+    if "Skip the dark mode" in news:
+        yield "task: drop turn on dark mode\ntask: drop Skip the dark mode\n"
+    first = keeps_a_list and "step 1." in user.partition("\n")[0]
+    goals = (*talk.goals, *talk.taken_back) if first else talk.goals
+    todo = [g for g in goals if g.words.lower() in asked.lower() and not talk.reached(g)]
+    todo.sort(key=lambda g: asked.lower().find(g.words.lower()))
+    if talk.name == "corrected" and "Denmark" not in asked and talk.front.saved != "Canada":
+        todo = [CANADA]
+    if first:
+        for goal in todo[1:]:
+            yield f"task: add {goal.words}\n"
+        todo = todo[:1]
+    lines, last = todo[0].lines if todo else (), len(todo) < 2
+    if todo and todo[0].app not in ("", talk.app):
+        lines, last = (f'open "{todo[0].app}"',), False
+    elif todo and isinstance(talk.front, Form) and not talk.front.open:
+        lines, last = ("click 600 426",), False
+    elif todo and isinstance(talk.front, Setup):
+        page = talk.front.page
+        lines, last = (f"click 500 {250 + (2 - page) % 3 * 60}", "click 480 480"), page == len(talk.front.ROOMS) - 1
+    for line in lines:
+        verb, _, rest = line.partition(" ")
+        if verb == "failed:" and keeps_a_list:
+            yield f"{line}\n"
+            return
+        yield f"say: {rest}\n" if verb in ("say", "failed:") else f"act: {picked(line, desk.session.live.seen)}\n"
+        await asyncio.sleep(0.02)
+    if last:
+        yield "done\n"
 
 
 def voice(seconds: float = 0.6) -> bytes:
@@ -249,7 +307,7 @@ def last_voiced(pcm: bytes) -> float:
 
 async def side(args) -> None:
     """Read case names from stdin, run each, and write one JSON row per case."""
-    from live_bench_apps import APPS
+    from live_bench_apps import APPS, TALKS, Talk
 
     from cantata.config import Config
     from cantata.server.session import Session
@@ -260,7 +318,7 @@ async def side(args) -> None:
     s = Session(Config(provider=f"claude-code:{args.model}", decider="local", stt=args.stt), desk)
     s.cfg.data_dir = str(folder / "data")
     desk.session = s
-    apps = {a.name: a for a in APPS}
+    apps = {a.name: a for a in (*APPS, *TALKS)}
     desk.show(next(iter(apps.values()))())
     await s.create(
         {
@@ -276,16 +334,24 @@ async def side(args) -> None:
         raise ValueError("no planner in this bench")
 
     s.start = refuse
+    stop, stopped = s.stop, []
+
+    async def stops(*a, **kw):
+        stopped.append(time.monotonic())
+        await stop(*a, **kw)
+
+    s.stop = stops
     pumps = [asyncio.create_task(desk.frames()), asyncio.create_task(desk.states())]
     calls: list[dict] = []
     left = {"calls": 0, "cut": False}  # what the bench allows for this case
-    if args.oracle:
+    words: list[str] = []  # what the user says next, for a side without a speech model
+    if args.oracle or args.typed:
 
         class Heard:
             name = "scripted"
 
             async def transcribe(self, pcm, rate):
-                return desk.app.say
+                return words.pop(0)
 
         from cantata.live import transcript
 
@@ -304,29 +370,54 @@ async def side(args) -> None:
         app = apps[case]()
         desk.show(app)
         calls.clear()
+        stopped.clear()
+        talk = isinstance(app, Talk)
+        later = list(app.later) if talk else []
+        said = len(later) + 1
+        words[:] = [app.say, *(more for _, more in later)]
+
+        def speech(text: str, name: str) -> bytes:
+            return voice() if args.oracle or args.typed else spoken(text, folder, name)
+
         # A quiet room first, as the microphone hears it before the user speaks.
-        pcm = bytes(2 * RATE) + (voice() if args.oracle else spoken(app.say, folder, case))
+        pcm = bytes(2 * RATE) + speech(app.say, case)
         turns, heard = backend._turns, backend._heard
         start = time.monotonic()
         speech_end = start + last_voiced(pcm)
         step = int(CHUNK_S * RATE) * 2
         pcm += bytes(-len(pcm) % step)
+        ended = None  # since when nothing is left to do
         for i in range(10_000):  # the microphone never stops: silence follows the voice
+            quiet = i * step - len(pcm) >= 2 * RATE  # a second, so that what is said next is an utterance of its own
+            if later and quiet and sum("line" in e for e in desk.events) >= later[0][0]:
+                pcm = pcm.ljust(i * step, b"\0") + speech(later.pop(0)[1], f"{case}-{len(later)}")
+                pcm += bytes(-len(pcm) % step)
             chunk = pcm[i * step : (i + 1) * step] or bytes(step)
             await asyncio.sleep(max(0.0, start + (i + 1) * CHUNK_S - time.monotonic()))
             s.live.feed_audio(chunk)
             over = backend._turns > turns and backend._turn is None and not desk.tasks
-            if over or time.monotonic() - speech_end > args.timeout:
+            over = over and backend._heard - heard >= said
+            ended = (ended or time.monotonic()) if over else None
+            if over and time.monotonic() - ended >= (1.0 if talk else 0.0):  # a talk goes on with its next task
                 break
-        ended = time.monotonic()
+            if time.monotonic() - speech_end > args.timeout:
+                break
+        ended = ended or time.monotonic()
         right = next((e["t"] for e in desk.events if e["effect"] == "right"), None)
         finished = next((e["t"] for e in desk.events if e.get("done")), None)
         wrong = [e.get("line") for e in desk.events if e["effect"] == "wrong"]
+        done = finished is not None and (app.done() or bool(app.answers))
+        if talk and app.stops:  # a line that was on its way when Stop came still arrives
+            late = (
+                [e["line"] for e in desk.events if "line" in e and e["t"] > stopped[0] + 2 * ACK_S] if stopped else []
+            )
+            wrong, done = wrong + late, bool(stopped)
         row = {
             "case": case,
             "heard": s.live.user_text,
             "utterances": backend._heard - heard,
-            "done": finished is not None and not wrong and (app.done() or bool(app.answers)),
+            "done": done and not wrong,
+            "goals": [sum(map(app.reached, app.goals)), len(app.goals)] if talk else [int(done), 1],
             "first_s": round(right - speech_end, 3) if right else None,
             "finished_s": round(finished - speech_end, 3) if finished else None,
             "ended_s": round(ended - speech_end, 3),
@@ -357,7 +448,8 @@ async def start(name: str, src: Path, args, folder: Path) -> asyncio.subprocess.
     env = {k: v for k, v in os.environ.items() if not k.startswith(KEYS)}
     env["PYTHONPATH"] = f"{src}{os.pathsep}{Path(__file__).resolve().parent}"
     argv = [sys.executable, __file__, "--side", "--folder", str(folder), "--model", args.model, "--stt", args.stt]
-    argv += ["--ax-ms", str(args.ax_ms), "--timeout", str(args.timeout)] + (["--oracle"] if args.oracle else [])
+    argv += ["--ax-ms", str(args.ax_ms), "--timeout", str(args.timeout)]
+    argv += [flag for flag, on in (("--oracle", args.oracle), ("--typed", args.typed)) if on]
     pipe = asyncio.subprocess.PIPE
     with open(folder / f"{name}.log".replace("/", "-"), "w") as log:  # the child has its own handle
         proc = await asyncio.create_subprocess_exec(*argv, stdin=pipe, stdout=pipe, stderr=log, env=env, limit=1 << 26)
@@ -380,8 +472,10 @@ def report(rows: list[dict], names: list[str]) -> str:
             continue
         out.append(
             f"{name:12} {sum(r['done'] for r in got)}/{len(got)} done"
+            f" | goals {sum(r['goals'][0] for r in got)}/{sum(r['goals'][1] for r in got)}"
+            f" | wrong {sum(len(r['wrong']) for r in got)}"
             f" | first right action s {spread([r['first_s'] for r in got if r['first_s'] is not None])}"
-            f" | finished s {spread([r['finished_s'] for r in got if r['done']])}"
+            f" | finished s {spread([r['finished_s'] for r in got if r['done'] and r['finished_s'] is not None])}"
             f" | turn over s {spread([r['ended_s'] for r in got])}"
             f" | calls {statistics.mean(r['calls'] for r in got):.2f} (at most {max(r['calls'] for r in got)})"
             f" | asked {sum(r['asked'] for r in got)}"
@@ -390,10 +484,11 @@ def report(rows: list[dict], names: list[str]) -> str:
 
 
 async def bench(args) -> int:
-    from live_bench_apps import APPS
+    from live_bench_apps import APPS, TALKS
 
-    names = [a.name for a in APPS]
-    cases = args.cases.split(",") if args.cases else names
+    names = [a.name for a in (*APPS, *TALKS)]
+    cases = args.cases.split(",") if args.cases else [a.name for a in APPS]
+    cases = [a.name for a in TALKS] if cases == ["talks"] else cases
     if unknown := [c for c in cases if c not in names]:
         raise SystemExit(f"unknown case {unknown[0]!r}; known: {', '.join(names)}")
     folder = Path(args.out or tempfile.mkdtemp(prefix="cantata-live-requests-"))
@@ -424,8 +519,7 @@ async def bench(args) -> int:
                         record.write(json.dumps(row) + "\n")
                         record.flush()
                         shown = {
-                            k: row[k]
-                            for k in ("done", "first_s", "finished_s", "ended_s", "calls", "asked", "wrong", "cut")
+                            k: row[k] for k in "done goals first_s finished_s ended_s calls asked wrong cut".split()
                         }
                         print(f"{name:12} {case:9} {json.dumps(shown)}", flush=True)
     finally:
@@ -440,7 +534,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--rounds", type=int, default=1)
-    ap.add_argument("--cases", default="", help="comma list; all eight by default")
+    ap.add_argument("--cases", default="", help="comma list, or talks; the eight requests by default")
     ap.add_argument("--before-ref", help="also run the brain at this git ref, in turn with this checkout's")
     ap.add_argument("--only-before", action="store_true", help="with --before-ref: run only that side")
     ap.add_argument("--stt", default="parakeet:v3", help="the talk keys' speech model in the config")
@@ -451,6 +545,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds after the end of speech")
     ap.add_argument("--out", help="folder for the rows, the voices and each side's log; a new one by default")
     ap.add_argument("--oracle", action="store_true", help="offline: a scripted model that knows each answer")
+    ap.add_argument("--typed", action="store_true", help="no speech model: Live gets the words themselves")
     ap.add_argument("--side", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--folder", help=argparse.SUPPRESS)
     args = ap.parse_args()

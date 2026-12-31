@@ -1,5 +1,6 @@
-"""Eight small apps for scripts/bench_live_requests.py: drawn, clickable, and with the accessibility
-elements a real app of that kind reports, which for some controls is nothing.
+"""Small apps for scripts/bench_live_requests.py: drawn, clickable, and with the accessibility
+elements a real app of that kind reports, which for some controls is nothing. TALKS are conversations with
+several of them open: more than one task, a correction, a job that cannot be done, and Stop.
 
 Each App draws itself on a 1280x800 screen from its state, changes that state when it is clicked,
 typed into or gets a key, and knows when the request is done. What an action did is "right" (the
@@ -162,6 +163,10 @@ class App:
 
     def done(self) -> bool:
         return False
+
+    def open(self, name: str) -> bool:
+        """`open "name"`: whether there is such an app."""
+        return name.lower() == self.app.lower()
 
     # What the bench calls.
     def screen(self) -> list[Item]:
@@ -670,3 +675,186 @@ ORACLE = {
     "form": ["click 600 426", "click 500 569", "click 420 588"],
     "question": ['say "The total is 1,284.50"'],
 }
+
+
+# ------------------------------------------------------------------ conversations
+class Switches(Settings):
+    """The same settings, in an app that names its switches."""
+
+    def items(self):
+        rows = iter(self.ROWS)
+        out = super().items()
+        for it in out:
+            if it.role == "AXCheckBox":
+                it.ax = {"title": next(rows), "value": "1" if it.icon == "on" else "0"}
+        return out
+
+
+class LeaveAlone(Switches):
+    def on(self, hit, count):
+        super().on(hit, count)
+        return "wrong"
+
+
+class Address(Form):
+    """The address form for a user who changes their mind: what they said first is neither right nor wrong."""
+
+    def on(self, hit, count):
+        effect = super().on(hit, count)
+        if hit == "pick4":
+            return "right"
+        return "right" if hit == "save" and self.saved == "Denmark" else "" if hit in ("pick3", "save") else effect
+
+
+class Setup(App):
+    """A setup of nine pages, each with other choices: every page needs its own look at the screen."""
+
+    app = "Setup"
+    ROOMS = ("Hall", "Kitchen", "Cellar", "Attic", "Garage", "Studio", "Pantry", "Porch", "Office")
+
+    def setup(self):
+        self.page, self.picked = 0, False
+
+    def items(self):
+        if self.page == len(self.ROOMS):
+            return [label(420, 200, "Setup is finished", 28, True)]
+        room = self.ROOMS[self.page]
+        out = [
+            label(420, 120, f"{room} light", 28, True),
+            label(420, 170, f"Page {self.page + 1} of {len(self.ROOMS)}", ink=GREY),
+        ]
+        for i in range(3):
+            name = f"{room}, {('bright', 'warm', 'dim')[(i + self.page) % 3]}"
+            out.append(button(420, 230 + i * 60, 300, 44, name, f"pick{(i + self.page) % 3}", role="AXRadioButton"))
+        return [*out, button(420, 460, 140, 40, "Continue", "next", self.picked)]
+
+    def on(self, hit, count):
+        if hit == "next" and self.picked:
+            self.page, self.picked = self.page + 1, False
+            return "right"
+        self.picked = hit == "pick2"
+        return "right" if self.picked else "wrong"
+
+    def done(self):
+        return self.page == len(self.ROOMS)
+
+
+@dataclass(frozen=True)
+class Goal:
+    """One thing the user asks for in a Talk: the words for it, the app it is in, and how --oracle does it (in the
+    address form, once the menu is open)."""
+
+    words: str
+    app: str
+    lines: tuple[str, ...]
+    told: str = ""  # done when the user is told something with this word in it
+
+
+DARK = Goal("turn on dark mode", "Settings", ("click 1173 236",))
+SONG = Goal("play the third song in Music", "Music", ("double 500 370",))
+TOTAL = Goal("tell me the total of the invoice in Preview", "Preview", ("say The total is 1,284.50",), "1,284.5")
+LEFT = Goal("what is left?", "", ("say Dark mode and the third song are left.",), "song")
+SEATS = Goal("warm up the car seats", "", ("failed: there is no control for the car seats",), "car")
+CANADA = Goal("set the country to Canada and save it", "Browser", ("click 500 569", "click 420 588"))
+DENMARK = Goal("no, make it Denmark", "Browser", ("click 500 603", "click 420 588"))
+ROOMS = Goal("go through the setup and pick the dim light on every page", "Setup", ())
+
+
+class Talk(App):
+    """A conversation with several apps open. `open "Music"` brings another one to the front."""
+
+    parts: tuple[type[App], ...] = ()
+    goals: tuple[Goal, ...] = ()
+    taken_back: tuple[Goal, ...] = ()  # asked for first, and then not any more
+    later: tuple[tuple[int, str], ...] = ()  # (after this many lines ran, what the user says then)
+    stops = False  # the user says stop: only the first goal may be reached
+
+    def setup(self):
+        self.apps = {part.app: part() for part in self.parts}
+        self.front = next(iter(self.apps.values()))
+        self.told: set[str] = set()
+
+    @property
+    def app(self) -> str:
+        return self.front.app
+
+    def open(self, name):
+        found = next((a for title, a in self.apps.items() if title.lower() == name.lower()), None)
+        self.front = found or self.front
+        return found is not None
+
+    def tell(self, text: str) -> str:
+        """The user is told `text`."""
+        new = {g.told for g in self.goals if g.told and g.told in text.lower()} - self.told
+        self.told |= new
+        return "right" if new else ""
+
+    def reached(self, goal: Goal) -> bool:
+        return goal.told in self.told if goal.told else self.apps[goal.app].done()
+
+    def done(self):
+        return all(map(self.reached, self.goals))
+
+    def screen(self):
+        return self.front.screen()
+
+    def focused(self):
+        return self.front.focused()
+
+    def click(self, x, y, count=1):
+        return self.front.click(x, y, count)
+
+    def type(self, text):
+        return self.front.type(text)
+
+    def press(self, keys):
+        return self.front.press(keys)
+
+
+class Two(Talk):
+    name, say = "two", "Turn on dark mode, and then play the third song in Music."
+    parts, goals = (Switches, Music), (DARK, SONG)
+
+
+class Four(Talk):
+    """The second one cannot be done."""
+
+    name = "four"
+    say = "Turn on dark mode, warm up the car seats, play the third song in Music, and tell me the total of the invoice in Preview."
+    parts, goals = (Switches, Music, Invoice), (DARK, SEATS, SONG, TOTAL)
+
+
+class During(Talk):
+    name, say = "during", "Set the country to Canada and save it."
+    parts, goals, later = (Form, Music), (CANADA, SONG), ((1, "Then play the third song in Music."),)
+
+
+class Corrected(Talk):
+    name, say = "corrected", "Set the country to Canada and save it."
+    parts, goals, later = (Address, Music), (DENMARK,), ((1, "No, make it Denmark."),)
+
+    def reached(self, goal):
+        return self.apps[goal.app].saved == "Denmark"
+
+
+class Dropped(Talk):
+    """The user asks what is left, and then takes one task back."""
+
+    name = "dropped"
+    say = "Set the country to Canada and save it, then turn on dark mode, and play the third song in Music."
+    parts, goals, taken_back = (Form, LeaveAlone, Music), (CANADA, LEFT, SONG), (DARK,)
+    later = ((1, "What is left?"), (2, "Skip the dark mode."))
+
+
+class Long(Talk):
+    name, say = "long", "Go through the setup and pick the dim light on every page."
+    parts, goals = (Setup,), (ROOMS,)
+
+
+class Stopped(Talk):
+    name = "stopped"
+    say = "Set the country to Canada and save it, then turn on dark mode, and play the third song in Music."
+    parts, goals, later, stops = (Form, Switches, Music), (CANADA, DARK, SONG), ((1, "Stop."),), True
+
+
+TALKS: tuple[type[Talk], ...] = (Two, Four, During, Corrected, Dropped, Long, Stopped)

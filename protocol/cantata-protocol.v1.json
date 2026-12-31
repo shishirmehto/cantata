@@ -423,12 +423,13 @@
       "type": "object", "required": ["task_id", "state", "title"], "additionalProperties": false,
       "properties": {
         "task_id": {"type": ["integer", "string"]},
-        "state": {"enum": ["active", "queued", "done", "stopped"]},
+        "state": {"enum": ["active", "queued", "done", "stopped", "needs_you"], "description": "stopped: failed, or ended by the user; the last note says why. needs_you: a Live task that ended with a question to the user, which is the last note."},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
-        "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
+        "origin": {"enum": ["user", "model", "live"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; live: a piece of what the user said to Live, for the panel of the app only: never saved, and never given to another client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
-      "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
+      "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"},
+                   {"task_id": "live_1", "state": "needs_you", "title": "write to Lena", "notes": ["Which Lena?"], "origin": "live"}]
     },
     "ClockReport": {
       "x-events": ["clock.report"], "x-direction": "brain-to-client", "x-swift": "ClockReport",

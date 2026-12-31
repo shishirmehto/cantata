@@ -13,6 +13,7 @@ from test_live_transcript import (
     MacClient,
     ScriptedProvider,
     ScriptedSTT,
+    asked_for,
     drive,
     frame,
     jpeg,
@@ -113,7 +114,7 @@ async def request(client, provider, words="do it", screen=None, requests=1, grou
     await until(lambda: agent.backend.frame is not None)
     for n in range(1, requests + 1):
         await say(agent)
-        await until(lambda: len(turns.history) == n, 10)  # noqa: B023 - awaited here
+        await until(lambda: len(turns.history) >= n, 10)  # noqa: B023 - awaited here
     await until(lambda: agent.backend.q.empty())
     await asyncio.sleep(0.02)
     await agent.close()
@@ -729,35 +730,33 @@ def test_the_model_is_asked_for_a_line_once_and_then_the_user_is_told(first, rep
     client = Desktop([MUTE])
     _, asked = asyncio.run(request(client, Writer(*first, reply, reply, "act: press escape\ndone")))
     assert client.lines == ["press tab"][: len(first)] and len(asked) == len(first) + 2
-    steps = len(asked)
-    assert client.shown == [f"Cantata stopped after {steps} steps and may not have finished. Say what is left to do."]
+    assert client.shown == ['Cantata did not finish "do it": the model wrote nothing that Cantata can run.']
 
 
 def test_what_the_user_says_while_an_action_settles_is_in_the_next_step():
-    provider = ScriptedProvider("act: press tab", "act: press escape\ndone", "done")
-    turns = opened(provider)
-    words = ["no, the other field"]
+    provider = ScriptedProvider("act: press tab", "done")
+    turns, tasks = opened(provider), asked_for("next field")
 
     async def run():
         looks = 0
-        async for ev in turns.turn("next field", frame(1)):
+        async for ev in turns.turn(tasks, frame(1)):
             if ev.kind == "look":
                 looks += 1
-                said = words.pop() if looks == 2 else ""
-                await turns.tool_result(ev.call_id, "", {"ok": True}, frame(looks), said)
+                if looks == 2:
+                    tasks.hear("no, the other field")
+                await turns.tool_result(ev.call_id, "", {"ok": True}, frame(looks))
             elif ev.kind == "tool_call":
                 await turns.tool_result(ev.call_id, ev.name, {"ok": True}, None)
 
     asyncio.run(run())
-    assert "Said while you worked: no, the other field" in provider.calls[1][0][1].content
-    assert '"no, the other field"' in provider.calls[2][0][1].content.splitlines()[-1]  # asked before it ends
+    assert '"no, the other field"' in provider.calls[1][0][1].content.splitlines()[-1]
 
 
 def test_the_user_is_told_when_a_request_runs_out_of_steps():
     client, provider = Desktop(), Writer(*["act: press tab\n"] * 8)
     asyncio.run(request(client, provider))
     assert len(client.lines) == 8
-    assert client.shown == ["Cantata stopped after 8 steps and may not have finished. Say what is left to do."]
+    assert client.shown == ['Cantata did not finish "do it": the last 8 steps changed nothing on the screen.']
 
 
 def test_the_user_is_told_once_when_the_model_keeps_them_waiting_and_not_while_an_action_runs(monkeypatch):

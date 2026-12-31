@@ -7,7 +7,7 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from test_live_transcript import SAID, PauseSTT, ScriptedSTT, mac_session, speech, until
+from test_live_transcript import SAID, PauseSTT, ScriptedSTT, asked_for, mac_session, speech, until
 
 from cantata.config import Config
 from cantata.live import make_backend
@@ -94,12 +94,12 @@ async def one_request(turns, text: str) -> list[tuple]:
     """Run one request as LiveAgent does: answer each tool call with ok and the same screen."""
     seen = []
     async with asyncio.timeout(20):
-        async for ev in turns.turn(text, screen()):
+        async for ev in turns.turn(asked_for(text), screen()):
             if ev.kind == "look":
                 await turns.tool_result(ev.call_id, "", {"ok": True}, screen())
             elif ev.kind == "tool_call":
                 seen.append((ev.name, ev.args))
-                await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screen(), "")
+                await turns.tool_result(ev.call_id, ev.name, {"ok": True}, screen())
     return seen
 
 

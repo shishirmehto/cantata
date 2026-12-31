@@ -114,7 +114,8 @@ enum Shots {
         let t2 = TaskRecord(id: "7", title: "Rename the Q4 deck in Finder", state: "done", started: now.addingTimeInterval(-7200), ended: now.addingTimeInterval(-7186), mode: "background")
         let t3 = TaskRecord(id: "6", title: "Find the Kitehouse invoice in Mail", state: "done", started: now.addingTimeInterval(-14400), ended: now.addingTimeInterval(-14378), mode: "dry-run")
         let t4 = TaskRecord(id: "5", title: "Book Thursday 3 pm with Sam", state: "stopped", started: now.addingTimeInterval(-90000), ended: now.addingTimeInterval(-89991), mode: "background")
-        s.tasks = [current, t1, t2, t3, t4]
+        let t5 = TaskRecord(id: "4", run: "/4", title: "Then open the first result", state: "queued", started: now, mode: "background")
+        s.tasks = [t5, current, t1, t2, t3, t4]
         return s
     }
 }
